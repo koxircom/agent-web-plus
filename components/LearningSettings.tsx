@@ -7,6 +7,8 @@ import styles from "./LearningSettings.module.css";
 
 interface Props {
   cwd: string | null;
+  engine?: "pi" | "codex";
+  preferredPiCwd?: string | null;
 }
 
 type ReviewState = LearningReview["status"];
@@ -34,9 +36,14 @@ function isLearningStatus(value: unknown): value is LearningStatus {
   return typeof data.enabled === "boolean" && Array.isArray(data.lessons);
 }
 
-export function LearningSettings({ cwd }: Props) {
+export function LearningSettings({ cwd: currentCwd, engine = "pi", preferredPiCwd = null }: Props) {
   const descriptionId = useId();
   const idPrefix = useId();
+  const [view, setView] = useState<"pi" | "codex">(engine);
+  const [piProjects, setPiProjects] = useState<string[] | null>(null);
+  const [piProjectError, setPiProjectError] = useState(false);
+  const [selectedPiCwd, setSelectedPiCwd] = useState<string | null>(preferredPiCwd);
+  const cwd = engine === "pi" ? currentCwd : selectedPiCwd;
   const loadSequenceRef = useRef(0);
   const contextGenerationRef = useRef(0);
   const previousCwdRef = useRef(cwd);
@@ -48,6 +55,32 @@ export function LearningSettings({ cwd }: Props) {
   const [pendingWrite, setPendingWrite] = useState<number | null>(null);
   const [previewingId, setPreviewingId] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
+
+  useEffect(() => { setView(engine); }, [engine]);
+
+  useEffect(() => {
+    if (engine !== "codex" || view !== "pi") return;
+    const controller = new AbortController();
+    setPiProjectError(false);
+    void (async () => {
+      try {
+        const response = await fetch("/api/sessions?engine=pi&summary=1", { cache: "no-store", signal: controller.signal });
+        const data: unknown = await response.json();
+        if (!response.ok || !data || typeof data !== "object" || !Array.isArray((data as { sessions?: unknown }).sessions)) throw new Error("Invalid Pi sessions");
+        const sessions = (data as { sessions: Array<{ id?: unknown; cwd?: unknown }> }).sessions;
+        const paths = Array.from(new Set(sessions.filter((session) => session && typeof session.id === "string"
+          && !session.id.startsWith("codex:") && typeof session.cwd === "string" && session.cwd.length > 0)
+          .map((session) => session.cwd as string)));
+        if (preferredPiCwd && !paths.includes(preferredPiCwd)) paths.unshift(preferredPiCwd);
+        if (controller.signal.aborted) return;
+        setPiProjects(paths);
+        setSelectedPiCwd((current) => current && paths.includes(current) ? current : preferredPiCwd && paths.includes(preferredPiCwd) ? preferredPiCwd : paths[0] ?? null);
+      } catch {
+        if (!controller.signal.aborted) setPiProjectError(true);
+      }
+    })();
+    return () => controller.abort();
+  }, [engine, view, preferredPiCwd, reloadKey]);
 
   useEffect(() => {
     if (previousCwdRef.current !== cwd) {
@@ -170,17 +203,20 @@ export function LearningSettings({ cwd }: Props) {
         <div className={styles.heading}>
           <h2 id={`${idPrefix}-title`}>自动复盘</h2>
           <p id={descriptionId}>
-            启用后，任务结束会使用该会话模型进行一次限量后台复盘，会产生额外模型调用费用；经验按项目保存，后续只作为参考。技能须确认采用，不覆盖已有技能。
+            适用于 Pi Agent 会话。符合条件的任务结束后，会使用该会话模型进行限量后台复盘并产生额外费用；经验按项目保存，技能须确认采用。
           </p>
         </div>
-        <ConfigSwitch
-          checked={status?.enabled ?? false}
-          disabled={!status || loading || busy}
-          loading={loading || pendingWrite !== null}
-          label="启用自动复盘"
-          describedBy={descriptionId}
-          onChange={(enabled) => void toggleEnabled(enabled)}
-        />
+        <div className={styles.toggle}>
+          <span className={styles.toggleState} role="status">{loading ? "读取中" : status ? (status.enabled ? "已开启" : "已关闭") : "状态未确认"}</span>
+          <ConfigSwitch
+            checked={status?.enabled ?? false}
+            disabled={!status || loading || busy}
+            loading={loading || pendingWrite !== null}
+            label="启用自动复盘"
+            describedBy={descriptionId}
+            onChange={(enabled) => void toggleEnabled(enabled)}
+          />
+        </div>
       </header>
 
       {error && <p className={styles.error} role="alert">{error}</p>}
@@ -193,7 +229,31 @@ export function LearningSettings({ cwd }: Props) {
           </ConfigButton>
         </div>
 
-        {!cwd ? (
+        <div className={styles.tabs} role="tablist" aria-label="复盘来源">
+          {(["pi", "codex"] as const).map((item) => (
+            <button key={item} type="button" role="tab" aria-selected={view === item}
+              className={styles.tab} onClick={() => setView(item)}>
+              {item === "pi" ? "Pi Agent" : "Codex"}
+            </button>
+          ))}
+        </div>
+        {view === "pi" && engine === "codex" && (
+          <div className={styles.projectPicker}>
+            <label htmlFor={`${idPrefix}-project`}>Pi Agent 项目</label>
+            <select id={`${idPrefix}-project`} value={selectedPiCwd ?? ""} disabled={!piProjects?.length || busy}
+              onChange={(event) => setSelectedPiCwd(event.target.value || null)}>
+              {!selectedPiCwd && <option value="">选择项目</option>}
+              {piProjects?.map((project) => <option key={project} value={project}>{project}</option>)}
+            </select>
+          </div>
+        )}
+        {view === "codex" ? (
+          <p className={styles.empty} role="status">Codex 会话暂不支持自动复盘。</p>
+        ) : engine === "codex" && piProjectError ? (
+          <p className={styles.empty} role="alert">读取 Pi Agent 项目失败，请手动刷新重试。</p>
+        ) : engine === "codex" && !piProjects ? (
+          <p className={styles.empty} role="status">正在读取 Pi Agent 项目…</p>
+        ) : !cwd ? (
           <p className={styles.empty} role="status">请先打开项目，再查看该项目的复盘记录。</p>
         ) : loading && !status ? (
           <p className={styles.empty} role="status" aria-live="polite">正在读取复盘记录…</p>

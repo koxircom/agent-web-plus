@@ -1,4 +1,6 @@
+import { pageStreamLabel, registerPageStream } from "@/lib/page-stream-registry";
 import { hasTerminal, subscribeTerminal, type TerminalEvent } from "@/lib/terminal-manager";
+import { authorizeRequestTerminalAccess } from "@/lib/web-access-guards";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -8,10 +10,31 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
+  if (authorizeRequestTerminalAccess(req, id).denied) return new Response("Forbidden", { status: 403 });
   if (!hasTerminal(id)) return new Response("Terminal not found", { status: 404 });
-  const cursor = req.headers.get("last-event-id") ?? new URL(req.url).searchParams.get("after");
+  const url = new URL(req.url);
+  const cursor = req.headers.get("last-event-id") ?? url.searchParams.get("after");
   const after = cursor !== null && /^\d+$/.test(cursor) && Number.isSafeInteger(Number(cursor))
     ? Number(cursor) : undefined;
+
+  const isBatch = url.searchParams.get("format") === "batch"
+    || req.headers.get("accept")?.includes("application/json");
+
+  if (isBatch) {
+    const subscription = subscribeTerminal(id, () => {}, after);
+    if (!subscription) return new Response("Terminal not found", { status: 404 });
+    const payload = {
+      output: subscription.output,
+      exited: subscription.exited,
+      exitCode: subscription.exitCode,
+    };
+    subscription.unsubscribe();
+    return Response.json(payload, {
+      headers: {
+        "Cache-Control": "no-cache, no-store, no-transform",
+      },
+    });
+  }
 
   let closeStream: (closeController: boolean) => void = () => {};
   const stream = new ReadableStream<Uint8Array>({
@@ -20,9 +43,11 @@ export async function GET(
       let closed = false;
       let heartbeat: ReturnType<typeof setInterval> | null = null;
       let unsubscribe: (() => void) | null = null;
+      const releasePage = registerPageStream(pageStreamLabel("terminal", req));
       const cleanup = (closeController: boolean) => {
         if (closed) return;
         closed = true;
+        releasePage();
         if (heartbeat) clearInterval(heartbeat);
         unsubscribe?.();
         req.signal.removeEventListener("abort", abort);

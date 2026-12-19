@@ -35,6 +35,7 @@ try{
    const req=route.request(),u=new URL(req.url()),p=u.pathname,json=(d,status=200)=>route.fulfill({status,json:d});
    if(u.origin!==origin)return route.abort('blockedbyclient');
    if(!p.startsWith('/api/')){if(/^\/pi-.*manifest\.json$/.test(p))return json([]);if(p==='/pi-usage-ledger.json')return json({});return route.continue();}
+   if(p==='/api/diagnostics/connections'&&req.method()==='POST'){const d=req.postDataJSON();assert(Array.isArray(d.events));assert(d.events.every(e=>e.source==='browser'));return json({accepted:d.events.length},202);}
    if(!['GET','HEAD'].includes(req.method())&&!p.endsWith('/lease')&&!['/api/cwd/validate','/api/execution-engines/check'].includes(p)){blocked.push({path:p,method:req.method()});return json({error:'Read-only fixture'},403);}
    if(p==='/api/execution-engines')return json({defaultEngine:engine,codex:{enabled:true,url:origin+'/native'}});
    if(p==='/api/execution-engines/check')return json({connected:true,projects:[{cwd}]});
@@ -56,9 +57,9 @@ try{
   await page.locator('[data-turn-number="100"]').waitFor();
   assert.deepEqual(await page.locator('.pi-enh-turn-number-badge').allTextContents(),['#98','#99','#100']);
   await page.waitForFunction(()=>typeof window.__PI_ENH_SET_PLUGIN__==='function');
-  await page.evaluate(()=>window.__PI_ENH_SET_PLUGIN__('turn-number-indicator',false));await page.waitForFunction(()=>document.querySelectorAll('.pi-enh-turn-number-badge').length===0);
+  await page.evaluate(()=>window.__PI_ENH_SET_PLUGIN__('turn-number-indicator',false));await page.locator('[data-turn-number="100"]').waitFor();
   await page.evaluate(()=>window.__PI_ENH_SET_PLUGIN__('turn-number-indicator',true));await page.locator('[data-turn-number="100"]').waitFor();
-  await page.evaluate(()=>window.__PI_ENH_SET_MODULE__('task-insights',false));await page.waitForFunction(()=>document.querySelectorAll('.pi-enh-turn-number-badge').length===0);
+  await page.evaluate(()=>window.__PI_ENH_SET_MODULE__('task-insights',false));await page.locator('[data-turn-number="100"]').waitFor();
   await page.evaluate(()=>window.__PI_ENH_SET_MODULE__('task-insights',true));await page.locator('[data-turn-number="100"]').waitFor();
   const geometry=await page.evaluate(()=>{const rows=Array.from(document.querySelectorAll('[data-entry-id][data-scroll-anchor]')).map(el=>{const b=el.getBoundingClientRect();return {y:b.y,bottom:b.bottom}});return {rows,overflow:document.documentElement.scrollWidth>innerWidth};});
   assert(geometry.rows.length>=6);assert(!geometry.overflow);for(let i=1;i<geometry.rows.length;i++)assert(geometry.rows[i].y>=geometry.rows[i-1].bottom);

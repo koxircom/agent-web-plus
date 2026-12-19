@@ -4,6 +4,7 @@
 
 import { createRequire } from "node:module";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -114,7 +115,7 @@ export async function captureRuntimeBootstrap() {
     if (typeof sdk.getAgentDir === "function") {
       agentDir = sdk.getAgentDir();
     } else {
-      agentDir = path.join(process.env.HOME || "/root", ".pi", "agent");
+      agentDir = process.env.PI_CODING_AGENT_DIR || path.join(os.homedir() || process.env.HOME || "/root", ".pi", "agent");
     }
 
     const entryBuffer = fs.readFileSync(entryRealpath);
@@ -145,7 +146,7 @@ export async function captureRuntimeBootstrap() {
   } catch (error) {
     // 失败写 error 证据且不阻止 Next 既有启动
     try {
-      const fallbackDir = agentDir || path.join(process.env.HOME || "/root", ".pi", "agent");
+      const fallbackDir = agentDir || process.env.PI_CODING_AGENT_DIR || path.join(os.homedir() || process.env.HOME || "/root", ".pi", "agent");
       const targetFile = path.join(fallbackDir, "state", `pi-agent-runtime-${portNumber}.json`);
       const errorEvidence = {
         schema: 1,

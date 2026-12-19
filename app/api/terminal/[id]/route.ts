@@ -1,11 +1,16 @@
 import { NextResponse } from "next/server";
 import { getTerminalCwd, killTerminal, resizeTerminal, writeTerminal } from "@/lib/terminal-manager";
+import { authorizeRequestTerminalAccess } from "@/lib/web-access-guards";
+import { deleteTerminalOwner } from "@/lib/web-session-owners";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  if (authorizeRequestTerminalAccess(req, id).denied) {
+    return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  }
   const cwd = getTerminalCwd(id);
   return cwd
     ? NextResponse.json({ id, cwd })
@@ -18,6 +23,9 @@ export async function POST(
 ) {
   try {
     const { id } = await params;
+    if (authorizeRequestTerminalAccess(req, id).denied) {
+      return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
     const body = await req.json() as { type?: unknown; data?: unknown; cols?: unknown; rows?: unknown };
     if (body.type === "input" && typeof body.data === "string" && body.data.length <= 64 * 1024) {
       return writeTerminal(id, body.data)
@@ -38,10 +46,14 @@ export async function POST(
 }
 
 export async function DELETE(
-  _req: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
+  if (authorizeRequestTerminalAccess(req, id).denied) {
+    return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  }
   killTerminal(id);
+  deleteTerminalOwner(id);
   return NextResponse.json({ success: true });
 }

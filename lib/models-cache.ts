@@ -47,6 +47,22 @@ export function invalidateModelsCache(): void {
   state.generation += 1;
   state.entries.clear();
   state.inFlight.clear();
+  (globalThis as { __piOnModelsCacheInvalidate?: () => void }).__piOnModelsCacheInvalidate?.();
+}
+
+export function getCachedModelNamesSnapshot(): Record<string, string> {
+  const state = getModelsCacheState();
+  const now = Date.now();
+  const names: Record<string, string> = {};
+  for (const entry of state.entries.values()) {
+    if (entry.expiresAt + MODELS_CACHE_STALE_MS <= now) continue;
+    for (const [key, value] of Object.entries(entry.data.models ?? {})) {
+      if (typeof value === "string" && value.trim()) {
+        names[key] = value.trim();
+      }
+    }
+  }
+  return names;
 }
 
 export function withModelRuntimeError(data: ModelsData, modelError: string | undefined): ModelsData {

@@ -47,3 +47,10 @@ export function buildSessionTree(sessions: SessionInfo[]): SessionTreeNode[] {
   }
   return roots;
 }
+
+export function projectNameOf(cwd: string): string {
+  const trimmed = cwd.replace(/[\\/]+$/, "");
+  if (!trimmed) return cwd || "/";
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts.at(-1) ?? trimmed;
+}

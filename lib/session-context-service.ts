@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
-import { resolveSessionPath, buildSessionContext } from "./session-reader";
+import { resolveSessionPath, buildSessionContext, openSessionManager, readSessionHeader } from "./session-reader";
+import { attachTranscriptNotices, hasAnyNoticeSetting, readSessionTranscriptNotices } from "./transcript-notices-server";
+import type { SessionEntry } from "./types";
 import { getRpcSession } from "./rpc-manager";
 import { getSessionHistoryPool, SessionHistoryPool } from "./session-history-pool";
 import { isSessionReadStable, selectSessionReadRuntime } from "./session-read-source";
@@ -72,7 +74,7 @@ export async function handleSessionContextRequest(
           status: 404, headers: { "Cache-Control": "private, no-store", "Content-Type": "application/json" },
         });
       }
-      const context = buildSessionContext(entries as never, before ?? leafId ?? sm.getLeafId(), {
+      const rawContext = buildSessionContext(entries as never, before ?? leafId ?? sm.getLeafId(), {
         deferThinking,
         deferToolResultImages,
         tail,
@@ -80,6 +82,15 @@ export async function handleSessionContextRequest(
         before: before ?? null,
         sessionId: id,
       });
+      const contextCwd = sm.getCwd();
+      const context = contextCwd && hasAnyNoticeSetting(contextCwd)
+        ? attachTranscriptNotices(rawContext, readSessionTranscriptNotices({
+            entries: entries as unknown as SessionEntry[],
+            cwd: contextCwd,
+            leafId: before ?? leafId ?? sm.getLeafId(),
+            models: liveRpc.inner.modelRuntime,
+          }))
+        : rawContext;
       const currentRpc = getRpc(id);
       if (currentRpc !== liveRpc || selectSessionReadRuntime(liveRpc) !== liveRpc) {
         const error = new Error("读取会话历史时运行中的写入状态发生变化，请重试。") as Error & { statusCode?: number };
@@ -117,6 +128,23 @@ export async function handleSessionContextRequest(
       } else {
         // Dependency-injected legacy pools retain the old string-only contract.
         jsonString = await pool.queryContext(filePath, queryOptions);
+      }
+      if (method === "GET") {
+        const noticeHeader = readSessionHeader(filePath);
+        if (noticeHeader?.cwd && hasAnyNoticeSetting(noticeHeader.cwd)) {
+          const parsed = JSON.parse(jsonString) as { context: { messages: unknown[]; entryIds: string[] }; tail: number; before: string | null };
+          const sm = openSessionManager(filePath);
+          const notices = readSessionTranscriptNotices({
+            entries: sm.getEntries() as unknown as SessionEntry[],
+            cwd: noticeHeader.cwd,
+            leafId: before ?? leafId ?? sm.getLeafId(),
+          });
+          if (notices && notices.size > 0) {
+            parsed.context = attachTranscriptNotices(parsed.context, notices);
+            jsonString = JSON.stringify(parsed);
+            workerFingerprint = undefined;
+          }
+        }
       }
       if (!isSessionReadStable(initialRpc, getRpc(id))) {
         const error = new Error("读取会话历史时运行中的写入状态发生变化，请重试。") as Error & { statusCode?: number };

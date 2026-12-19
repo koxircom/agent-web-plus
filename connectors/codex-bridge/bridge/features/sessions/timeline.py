@@ -9,7 +9,7 @@ import re
 import uuid
 from collections import OrderedDict
 
-from bridge.features.sessions.model import normalize_timestamp
+from bridge.features.sessions.model import inline_image_attachment, normalize_timestamp
 
 PAGE_BYTES = 192 * 1024
 TEXT_PREVIEW = 8000
@@ -31,6 +31,27 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
 
 
+def project_attachments(attachments):
+    """Keep only bounded display metadata; inline payloads become SHA refs."""
+    if not isinstance(attachments, list):
+        return []
+    result = []
+    for attachment in attachments[:20]:
+        if not isinstance(attachment, dict):
+            continue
+        inline = inline_image_attachment(attachment)
+        if inline is not None:
+            result.append(inline)
+            continue
+        if attachment.get('type') == 'input_image':
+            result.append({'type': 'image'})
+            continue
+        result.append({k: str(attachment[k])[:300]
+                       for k in ('type', 'name', 'path', 'uploadId', 'mime', 'thumb', 'desktopId')
+                       if k in attachment})
+    return result
+
+
 class Timeline:
     def __init__(self):
         self.epoch = uuid.uuid4().hex
@@ -40,6 +61,7 @@ class Timeline:
         self.details = {}
         self.positions = {}
         self.versions = OrderedDict()
+        self.content_versions = {}
         self.meta = {}
 
     def update(self, view):
@@ -49,7 +71,7 @@ class Timeline:
             return
         old_timestamps = {row['key']: row['timestamp'] for row in self.rows if 'timestamp' in row}
         activation_ids = set(view.get('goalActivationIds') or ())
-        rows, details = [], {}
+        rows, details, content_versions = [], {}, {}
         for turn in view['turns']:
             occurrences = {}
             first_user = next((m for m in turn['messages'] if m['role'] == 'user'), None)
@@ -67,6 +89,12 @@ class Timeline:
                 text = visible_text(message)
                 activity = message['role'] == 'activity'
                 row = {k: message[k] for k in ('role', 'kind', 'status', 'title', 'phase', 'requestId', 'deliveryConfirmed', 'timestamp') if k in message}
+                native_submission_id = message.get('nativeSubmissionId')
+                if message.get('role') == 'user' and isinstance(native_submission_id, str) and native_submission_id:
+                    row['nativeSubmissionId'] = native_submission_id
+                generation = message.get('connectionGeneration')
+                if message.get('role') == 'user' and isinstance(generation, str) and generation.strip():
+                    row['connectionGeneration'] = generation
                 if 'timestamp' in row:
                     normalized = normalize_timestamp(row['timestamp'])
                     if normalized is not None:
@@ -75,9 +103,24 @@ class Timeline:
                         row.pop('timestamp', None)
                 if 'timestamp' not in row and key in old_timestamps:
                     row['timestamp'] = old_timestamps[key]
-                version = hashlib.sha256(encoded([text, turn.get('model'), turn.get('effort'),
-                                                 message.get('requestId'), message.get('attachments'), message.get('deliveryConfirmed'),
-                                                 row.get('timestamp')])).hexdigest()[:24]
+                attachments = project_attachments(message.get('attachments'))
+                metadata = encoded([turn.get('model'), turn.get('effort'), message.get('requestId'),
+                                    row.get('nativeSubmissionId'), attachments,
+                                    message.get('deliveryConfirmed'), row.get('timestamp')])
+                previous = self.content_versions.get(key)
+                if previous is not None and previous[:2] == (text, metadata):
+                    version = previous[2]
+                else:
+                    # Large tool bodies stay in details. JSON-encoding every
+                    # saved body on each live delta monopolizes the interpreter
+                    # and delays unrelated status/event requests. Reuse stable
+                    # versions; hash changed text in bounded UTF-8 chunks.
+                    digest = hashlib.sha256(metadata)
+                    digest.update(b'\0')
+                    for offset in range(0, len(text), 65536):
+                        digest.update(text[offset:offset + 65536].encode())
+                    version = digest.hexdigest()[:24]
+                content_versions[key] = (text, metadata, version)
                 row.update(key=key, turnId=turn['id'], order=len(rows), version=version,
                            text=text[:180 if activity else TEXT_PREVIEW],
                            truncated=(activity and bool(text)) or len(text) > TEXT_PREVIEW, turnStatus=turn.get('status'),
@@ -85,9 +128,8 @@ class Timeline:
                            forkable=bool(turn.get('actionable', True) and turn.get('id') and turn.get('id') != 'history' and message is first_user and message.get('kind') == 'userMessage' and message.get('role') == 'user'))
                 if message['role'] == 'assistant':
                     row.update({k:turn[k] for k in ('model','effort') if turn.get(k)})
-                if message.get('attachments'):
-                    row['attachments'] = [{k: str(a[k])[:300] for k in ('type', 'name', 'path', 'uploadId', 'mime', 'thumb', 'desktopId') if k in a}
-                                          for a in message['attachments'][:20]]
+                if attachments:
+                    row['attachments'] = attachments
                 rows.append(row)
                 details[key] = text
             if turn.get('error'):
@@ -114,6 +156,7 @@ class Timeline:
             row['order'] = self.order_origin + index
         self.sequence = view['sequence']
         self.rows, self.details = rows, details
+        self.content_versions = content_versions
         self.positions = {row['key']: i for i, row in enumerate(rows)}
         self.meta = {k: v for k, v in view.items() if k != 'turns'}
         self.meta['latestUserTurnId'] = next((t['id'] for t in reversed(view['turns'])

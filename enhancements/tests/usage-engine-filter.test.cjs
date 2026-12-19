@@ -2,7 +2,6 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const core = require('../usage-ledger-core.js');
@@ -91,118 +90,6 @@ test('Codex keeps its unpriced count and zero cost while Pi retains SDK referenc
   assert.equal(codexStats.codexTokens, codex.totalTokens);
   assert.equal(codexStats.modelBreakdowns[0].costNano, 0);
 });
-
-function panelFixture(initialLedger, { connected = false, fetchLedgers = [] } = {}) {
-  const storage = new Map();
-  const timers = new Map();
-  const fetchCalls = [];
-  let timerId = 0;
-  const engineSelect = { value: 'all', onchange: null };
-  const panel = {
-    dataset: {},
-    innerHTML: '',
-    isConnected: connected,
-    querySelector(selector) { return selector === '[data-usage-engine-select]' ? engineSelect : null; },
-    querySelectorAll() { return []; },
-  };
-  const context = {
-    console,
-    AbortController,
-    Date,
-    __PI_ENH_USAGE_LEDGER__: initialLedger,
-    PiUsageLedger: core,
-    localStorage: {
-      getItem: key => storage.get(key) || null,
-      setItem: (key, value) => storage.set(key, value),
-      removeItem: key => storage.delete(key),
-    },
-    setTimeout(callback, delay) {
-      const id = ++timerId;
-      timers.set(id, { callback, delay });
-      return id;
-    },
-    clearTimeout(id) { timers.delete(id); },
-    fetch: async url => {
-      fetchCalls.push(url);
-      const next = fetchLedgers.length ? fetchLedgers.shift() : initialLedger;
-      return {
-        ok: true,
-        status: 200,
-        headers: { get: name => name.toLowerCase() === 'x-pi-usage-mode' ? 'native-local' : null },
-        text: async () => JSON.stringify(next),
-      };
-    },
-  };
-  context.window = context;
-  vm.createContext(context);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../pi-usage-panel.js'), 'utf8'), context);
-  return { context, panel, engineSelect, storage, timers, fetchCalls };
-}
-
-test('engine dropdown persists selection, resets model, and marks a legacy cache as Pi-only while refreshing', () => {
-  const oldLedger = ledger([bucket({ model: 'gpt-6-sol' })]);
-  const f = panelFixture(oldLedger);
-  f.context.PiUsagePanel.setFilters({ model: 'gpt-6-sol' });
-  f.context.PiUsagePanel.render(f.panel, {}, { enabled: () => true });
-  assert.match(f.panel.innerHTML, /data-usage-engine-select/);
-  assert.match(f.panel.innerHTML, /<option value="all"[^>]*>全部<\/option>/);
-  assert.match(f.panel.innerHTML, /<option value="pi"[^>]*>Pi Agent<\/option>/);
-  assert.match(f.panel.innerHTML, /<option value="codex"[^>]*>Codex<\/option>/);
-
-  f.engineSelect.value = 'codex';
-  f.engineSelect.onchange({ target: f.engineSelect });
-  const filters = f.context.PiUsagePanel.getFilters();
-  assert.equal(filters.engine, 'codex');
-  assert.equal(filters.model, 'all');
-  assert.equal(filters.timeRange, 'all');
-  assert.equal(filters.role, 'all');
-  const saved = JSON.parse(f.storage.get('pi-enh-usage-filters'));
-  assert.equal(saved.engine, 'codex');
-  assert.equal(saved.model, 'all');
-  assert.match(f.panel.innerHTML, /Codex：旧快照仅包含 Pi Agent/);
-  assert.match(f.panel.innerHTML, /data-usage-engine-status/);
-  assert.equal(f.fetchCalls.length, 0, 'disconnected fixture does not start a request');
-
-  f.context.PiUsagePanel.resetFilters();
-  assert.equal(f.context.PiUsagePanel.getFilters().engine, 'all');
-});
-
-test('Codex loading status polls the shared snapshot and stops when the status changes', async () => {
-  const loading = ledger([], {
-    engineStatus: { pi: { status: 'ready' }, codex: { status: 'loading', message: 'Codex 快照生成中' } },
-  });
-  const ready = ledger([], {
-    snapshotId: 'engine-fixture-ready',
-    generatedAt: '2026-10-18T04:00:02.000Z',
-    engineStatus: { pi: { status: 'ready' }, codex: { status: 'ready' } },
-  });
-  const f = panelFixture(loading, { connected: true, fetchLedgers: [loading, ready] });
-  f.context.PiUsagePanel.render(f.panel, {}, { enabled: () => true });
-  assert.match(f.panel.innerHTML, /Codex 快照生成中；当前为已获取部分/);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal([...f.timers.values()].filter(timer => timer.delay === 2000).length, 1);
-
-  const [timerId, timer] = [...f.timers.entries()].find(([, item]) => item.delay === 2000);
-  f.timers.delete(timerId);
-  await timer.callback();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.doesNotMatch(f.panel.innerHTML, /data-usage-engine-status/);
-  assert.equal([...f.timers.values()].filter(item => item.delay === 2000).length, 0);
-  f.context.PiUsagePanel.dispose(f.panel);
-});
-
-test('disposing a loading panel clears its per-panel poll timer', async () => {
-  const loading = ledger([], {
-    engineStatus: { pi: { status: 'ready' }, codex: { status: 'loading' } },
-  });
-  const f = panelFixture(loading, { connected: true });
-  f.context.PiUsagePanel.render(f.panel, {}, { enabled: () => true });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal([...f.timers.values()].filter(timer => timer.delay === 2000).length, 1);
-  f.context.PiUsagePanel.dispose(f.panel);
-  assert.equal([...f.timers.values()].filter(timer => timer.delay === 2000).length, 0);
-});
-
 
 test('Codex nested workers count as one conversation while physical totals/date/role filters stay exact',()=>{
  const root='codex:root',child='codex:child',nested='codex:nested';

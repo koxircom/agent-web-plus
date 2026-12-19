@@ -9,7 +9,9 @@ import type {
 } from "@/lib/api-types";
 import { readProjectMcpServers } from "@/lib/mcp-config-read";
 import { isMcpEntryRefusal, validateMcpProject } from "@/lib/mcp-entry-request";
+import { clearAdminSkillsCatalogCache } from "@/lib/admin-skills-catalog";
 import { invalidateModelsCache } from "@/lib/models-cache";
+import { invalidateSkillsCache } from "@/lib/skills-service";
 import { getProjectTrustStatus, trustProject } from "@/lib/project-trust";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { destroyRpcSessionsForCwd, hasBusyRpcSessionForCwd } from "@/lib/rpc-manager";
@@ -31,10 +33,10 @@ function refusal(status: number, reason: McpRefusalReason, error: string) {
  * server process's own folder, and a folder outside the roots gets 403
  * whether or not it exists.
  */
-async function validateCwd(value: unknown): Promise<
+async function validateCwd(value: unknown, req?: Request): Promise<
   { cwd: string; allowedRoots: Set<string> } | { response: NextResponse }
 > {
-  const result = await validateMcpProject(value);
+  const result = await validateMcpProject(value, req);
   if (isMcpEntryRefusal(result)) return { response: NextResponse.json(result.body, { status: result.status }) };
   return result;
 }
@@ -54,7 +56,7 @@ async function listProjectMcpServers(agentDir: string, cwd: string, allowedRoots
 // the files only, like GET /api/mcp: no server is spawned, no value resolved,
 // no `!command` run, and env and header values never leave the server.
 export async function GET(req: Request) {
-  const result = await validateCwd(new URL(req.url).searchParams.get("cwd"));
+  const result = await validateCwd(new URL(req.url).searchParams.get("cwd"), req);
   if ("response" in result) return result.response;
   const agentDir = getAgentDir();
   // Listed whatever the trust store says: the listing does not depend on it,
@@ -78,7 +80,7 @@ export async function POST(req: Request) {
   try {
     // A body that is not JSON names no cwd.
     const body = await req.json().catch(() => null) as { cwd?: unknown } | null;
-    const result = await validateCwd(body?.cwd);
+    const result = await validateCwd(body?.cwd, req);
     if ("response" in result) return result.response;
 
     const agentDir = getAgentDir();
@@ -92,6 +94,8 @@ export async function POST(req: Request) {
 
     const status = trustProject(result.cwd, agentDir);
     invalidateModelsCache();
+    invalidateSkillsCache();
+    clearAdminSkillsCatalogCache();
     await destroyRpcSessionsForCwd(result.cwd);
     return NextResponse.json(status);
   } catch (error) {

@@ -5,85 +5,60 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
-const source = fs.readFileSync(path.join(__dirname, '../modules/08-settings-panels-and-lifecycle.js'), 'utf8');
-const start = source.indexOf('  let usageLedgerPrefetchCancel = null;');
-const end = source.indexOf('  async function checkScriptUpdate()', start);
-assert(start >= 0 && end > start, 'Usage lifecycle scheduler must remain in its owning module');
-const schedulerSource = source.slice(start, end);
+const settingsBridge = fs.readFileSync(path.join(__dirname, '../../lib/enhancements-runtime/settings-bridge.ts'), 'utf8');
+const folder = path.resolve(__dirname, '..');
 
-function fixture({ readyState = 'loading', visibilityState = 'visible', enabled = true } = {}) {
-  const windowEvents = new Map();
-  const documentEvents = new Map();
-  const idle = new Map();
-  const timers = new Map();
-  const calls = [];
-  const prefetchSignals = [];
-  let next = 0;
-  const document = {
-    readyState,
-    visibilityState,
-    addEventListener: (name, callback) => documentEvents.set(name, callback),
-    removeEventListener: (name, callback) => { if (documentEvents.get(name) === callback) documentEvents.delete(name); },
-  };
-  const window = {
-    requestIdleCallback: callback => {
-      const id = ++next;
-      idle.set(id, () => { idle.delete(id); callback(); });
-      return id;
-    },
-    cancelIdleCallback: id => idle.delete(id),
-    addEventListener: (name, callback) => windowEvents.set(name, callback),
-    removeEventListener: (name, callback) => { if (windowEvents.get(name) === callback) windowEvents.delete(name); },
-    __PI_ENH_LOAD_OPTIONAL__: async name => {
-      calls.push(name);
-      return { prefetch: async signal => { calls.push('snapshot'); prefetchSignals.push(signal); } };
-    },
-  };
-  const context = {
-    window, document, isDisposed: false,
-    AbortController,
-    isLoginPage: () => false,
-    isPluginEnabled: () => enabled,
-    setTimeout: callback => { timers.set(++next, callback); return next; },
-    clearTimeout: id => timers.delete(id),
-  };
-  vm.createContext(context);
-  vm.runInContext(schedulerSource, context);
-  return { context, window, document, windowEvents, documentEvents, idle, timers, calls, prefetchSignals };
-}
-
-test('Usage waits for load and one idle slot, then shares a one-shot optional-module prefetch', async () => {
-  const f = fixture();
-  f.context.scheduleUsageLedgerPrefetch();
-  assert.equal(f.idle.size, 0);
-  f.windowEvents.get('load')();
-  assert.equal(f.idle.size, 1);
-  assert.deepEqual(f.calls, []);
-  [...f.idle.values()][0]();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(f.calls, ['usage-panel', 'snapshot']);
-  assert.equal(f.prefetchSignals[0] instanceof AbortSignal, true);
-  f.context.scheduleUsageLedgerPrefetch();
-  assert.equal(f.idle.size, 0);
-  f.context.cancelUsageLedgerPrefetch();
-  assert.equal(f.prefetchSignals[0].aborted, true, 'disable cancels only the idle consumer');
+test('native startup keeps usage-panel cold and on-demand (no eager startup ledger prefetch)', () => {
+  assert.doesNotMatch(settingsBridge, /scheduleUsageLedgerPrefetch|__PI_ENH_LOAD_OPTIONAL__\(["']usage-panel["']\)/);
+  const settingsUiEngine = fs.readFileSync(path.join(__dirname, "../../lib/native-settings-ui-engine.ts"), "utf8");
+  assert.match(settingsUiEngine, /__PI_ENH_LOAD_OPTIONAL__\("usage-panel"\)/);
 });
 
-test('hidden pages defer work until visible and disabling cancels scheduled idle work', async () => {
-  const hidden = fixture({ readyState: 'complete', visibilityState: 'hidden' });
-  hidden.context.scheduleUsageLedgerPrefetch();
-  assert.equal(hidden.idle.size, 0);
-  hidden.document.visibilityState = 'visible';
-  hidden.documentEvents.get('visibilitychange')();
-  assert.equal(hidden.documentEvents.has('visibilitychange'), false);
-  [...hidden.idle.values()][0]();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(hidden.calls, ['usage-panel', 'snapshot']);
+test('on-demand PiUsagePanel.prefetch shares single flight, honors AbortSignal, and recovers after transient failure', async () => {
+  const snapshot = JSON.stringify({
+    version: 2,
+    generatedAt: '2026-10-02T00:00:00.000Z',
+    snapshotId: 'retry-recovered',
+    buckets: [],
+    engineStatus: { pi: { status: 'ready' }, codex: { status: 'disabled' } },
+  });
+  let attempts = 0;
+  const cache = new Map();
+  const ctx = {
+    location: { protocol: 'http:', hostname: '127.0.0.1' },
+    console,
+    AbortController,
+    setTimeout,
+    clearTimeout,
+    sessionStorage: {
+      getItem: (k) => cache.get(k) || null,
+      setItem: (k, v) => cache.set(k, v),
+      removeItem: (k) => cache.delete(k),
+    },
+    fetch: async () => {
+      attempts++;
+      if (attempts === 1) {
+        return { ok: false, status: 503, headers: { get: () => null }, text: async () => '{}' };
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (n) => n.toLowerCase() === 'x-pi-usage-mode' ? 'native-local' : null },
+        text: async () => snapshot,
+      };
+    },
+  };
+  ctx.window = ctx;
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(folder, 'usage-ledger-core.js'), 'utf8'), ctx);
+  vm.runInContext(fs.readFileSync(path.join(folder, 'pi-usage-panel.js'), 'utf8'), ctx);
 
-  const disabled = fixture();
-  disabled.context.scheduleUsageLedgerPrefetch();
-  disabled.context.cancelUsageLedgerPrefetch();
-  disabled.windowEvents.get('load')?.();
-  assert.equal(disabled.idle.size, 0);
-  assert.deepEqual(disabled.calls, []);
+  await assert.rejects(ctx.PiUsagePanel.prefetch());
+  assert.equal(attempts, 1);
+
+  const [a, b] = await Promise.all([ctx.PiUsagePanel.prefetch(), ctx.PiUsagePanel.prefetch()]);
+  assert.equal(attempts, 2, 'concurrent retry shares one in-flight request');
+  assert.equal(a.snapshotId, 'retry-recovered');
+  assert.equal(b.snapshotId, 'retry-recovered');
 });

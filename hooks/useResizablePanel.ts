@@ -33,10 +33,12 @@ interface UseResizablePanelOptions {
   cssVariable: `--${string}`;
   defaultWidth: number;
   getDefaultWidth?: () => number;
+  getInitialDragWidth?: () => number;
   getMaxWidth: () => number;
   growthDirection: "left" | "right" | "up" | "down";
   maxWidth: number;
   minWidth: number;
+  panelRef?: MutableRefObject<HTMLElement | null>;
   storageKey: string;
   widthRef: MutableRefObject<number>;
 }
@@ -74,14 +76,17 @@ export function useResizablePanel(options: UseResizablePanelOptions) {
     cssVariable,
     defaultWidth,
     getDefaultWidth,
+    getInitialDragWidth,
     getMaxWidth,
     growthDirection,
     maxWidth,
     minWidth,
+    panelRef: externalPanelRef,
     storageKey,
     widthRef,
   } = options;
-  const panelRef = useRef<HTMLDivElement>(null);
+  const internalPanelRef = useRef<HTMLDivElement>(null);
+  const panelRef = (externalPanelRef as unknown as MutableRefObject<HTMLDivElement | null>) ?? internalPanelRef;
   const dragRef = useRef<DragState | null>(null);
   const restoredRef = useRef(false);
   const tempTransitionSuppressedRef = useRef(false);
@@ -105,7 +110,7 @@ export function useResizablePanel(options: UseResizablePanelOptions) {
   const applyLiveWidth = useCallback((nextWidth: number) => {
     widthRef.current = nextWidth;
     panelRef.current?.style.setProperty(cssVariable, `${nextWidth}px`);
-  }, [cssVariable, widthRef]);
+  }, [cssVariable, panelRef, widthRef]);
 
   const commitWidth = useCallback((candidate: number, commitOptions: CommitOptions = {}) => {
     const { forcePersist = false, persist = true } = commitOptions;
@@ -154,11 +159,12 @@ export function useResizablePanel(options: UseResizablePanelOptions) {
     target.focus({ preventScroll: true });
     target.setPointerCapture(event.pointerId);
     const cancel = () => finishResize(event.pointerId);
+    const startWidth = getInitialDragWidth ? getInitialDragWidth() : widthRef.current;
     dragRef.current = {
       cancel,
       pointerId: event.pointerId,
       startPosition: axis === "vertical" ? event.clientY : event.clientX,
-      startWidth: widthRef.current,
+      startWidth,
       target,
       previousCursor: document.body.style.cursor,
       previousUserSelect: document.body.style.userSelect,
@@ -167,7 +173,7 @@ export function useResizablePanel(options: UseResizablePanelOptions) {
     document.body.style.cursor = axis === "vertical" ? "row-resize" : "col-resize";
     document.body.style.userSelect = "none";
     setIsResizing(true);
-  }, [axis, finishResize, widthRef]);
+  }, [axis, finishResize, getInitialDragWidth, widthRef]);
 
   const onPointerMove = useCallback((event: PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;

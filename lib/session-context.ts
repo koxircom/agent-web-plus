@@ -2,6 +2,9 @@ import type { AgentMessage, ImageContent, SessionEntry, SessionContext } from ".
 import { deferLargeToolResult } from "./session-tool-result";
 import { normalizeToolCalls } from "./normalize";
 import { getThinkingPreview } from "./message-display";
+import { buildNativeTurnDurations } from "./native-turn-duration";
+import { buildNativeTurnUsages, type TurnPricingRateResolver } from "./native-turn-usage";
+import { buildNativeTurnSpeeds } from "./native-model-speed";
 import { MAX_TOOL_RESULT_IMAGE_BYTES, TOOL_RESULT_IMAGE_MIMES } from "./tool-result-images";
 
 export interface BuildSessionContextOptions {
@@ -13,6 +16,7 @@ export interface BuildSessionContextOptions {
   before?: string | null;
   /** Session id used to build lazy URLs for historical tool-result images. */
   sessionId?: string;
+  resolveRate?: TurnPricingRateResolver;
 }
 
 export interface BranchNodeMetadata {
@@ -265,6 +269,29 @@ export function buildSessionContext(
   const sliced = effectiveCursor === null ? [] : sliceActiveBranch(
     entries, effectiveCursor ?? null, tail && tail > 0 ? tail : entries.length, excludeLeaf, byId,
   );
+  // Detail snapshots omit both paging controls. A raw window filled with model
+  // changes or orphaned results has no standalone row for the initial column.
+  if (before === undefined && excludeLeaf === undefined && tail === 50
+    && sliced.length === rawWindowCap(tail) && sliced[0].parentId
+    && sliced.every(entry => entry.type === "model_change"
+      || (entry.type === "message" && entry.message.role === "toolResult"))) {
+    const prefix: SessionEntry[] = [];
+    const seen = new Set(sliced.map(entry => entry.id));
+    let parentId: string | null = sliced[0].parentId;
+    // Probe at most one visible budget (up to 50 raw ancestors). Publish the
+    // contiguous prefix only when it reaches the prompt, preserving the cursor.
+    while (parentId && prefix.length < tail && !seen.has(parentId)) {
+      const parent = byId.get(parentId);
+      if (!parent) break;
+      prefix.push(parent);
+      if (parent.type === "message" && parent.message.role === "user") {
+        sliced.unshift(...prefix.reverse());
+        break;
+      }
+      seen.add(parentId);
+      parentId = parent.parentId;
+    }
+  }
   const hasMore = Boolean(tail && tail > 0 && sliced[0]?.parentId);
 
   // Pi records an auto-retried provider failure by omitting that failed
@@ -298,12 +325,57 @@ export function buildSessionContext(
   // Settings are always resolved from effectiveCursor itself, regardless of whether excludeLeaf empties the page.
   const settings = getSessionSettings(entries, effectiveCursor, byId);
 
+  // Compute turn metrics on the full active branch when tail slicing clips older turns or opening prompts.
+  let turnUsages: SessionContext["turnUsages"];
+  let turnDurations: SessionContext["turnDurations"];
+  let turnSpeeds: SessionContext["turnSpeeds"];
+  if (hasMore && entryIds.length > 0 && effectiveCursor !== null) {
+    const fullBranch = sliceActiveBranch(
+      entries,
+      effectiveCursor ?? null,
+      entries.length,
+      excludeLeaf,
+      byId,
+    );
+    const fullMessages: AgentMessage[] = [];
+    const fullEntryIds: string[] = [];
+    for (const branchEntry of fullBranch) {
+      const metricMessage = entryToTurnMetricMessage(branchEntry);
+      if (metricMessage) {
+        fullMessages.push(metricMessage);
+        fullEntryIds.push(branchEntry.id);
+      }
+    }
+    const visibleIds = new Set(entryIds);
+    const computedUsages = buildNativeTurnUsages(fullMessages, fullEntryIds, { hasEarlier: false, isRunning: false, resolveRate: options.resolveRate });
+    const computedDurations = buildNativeTurnDurations(fullMessages, fullEntryIds, { engine: "pi", hasEarlier: false, isRunning: false });
+    const computedSpeeds = buildNativeTurnSpeeds(fullMessages, fullEntryIds, { hasEarlier: false, isRunning: false });
+    const filteredUsages: NonNullable<SessionContext["turnUsages"]> = {};
+    for (const [id, value] of computedUsages) {
+      if (visibleIds.has(id)) filteredUsages[id] = value;
+    }
+    const filteredDurations: NonNullable<SessionContext["turnDurations"]> = {};
+    for (const [id, value] of computedDurations) {
+      if (visibleIds.has(id)) filteredDurations[id] = value;
+    }
+    const filteredSpeeds: NonNullable<SessionContext["turnSpeeds"]> = {};
+    for (const [id, value] of computedSpeeds) {
+      if (visibleIds.has(id)) filteredSpeeds[id] = value;
+    }
+    if (Object.keys(filteredUsages).length > 0) turnUsages = filteredUsages;
+    if (Object.keys(filteredDurations).length > 0) turnDurations = filteredDurations;
+    if (Object.keys(filteredSpeeds).length > 0) turnSpeeds = filteredSpeeds;
+  }
+
   return {
     messages,
     entryIds,
     oldestEntryId: sliced[0]?.id ?? null,
     hasMore,
     ...settings,
+    ...(turnUsages ? { turnUsages } : {}),
+    ...(turnDurations ? { turnDurations } : {}),
+    ...(turnSpeeds ? { turnSpeeds } : {}),
   };
 }
 
@@ -409,6 +481,42 @@ export function deferToolResultBase64Images(
     text: `[${omitted} tool result image${omitted === 1 ? "" : "s"} omitted from initial history payload${mimeText}, ~${bytes} bytes]`,
   });
   return { ...message, content };
+}
+
+export function entryToTurnMetricMessage(entry: SessionEntry): AgentMessage | null {
+  switch (entry.type) {
+    case "message": {
+      if (entry.message.role === "system") return null;
+      if (entry.message.role === "toolResult") {
+        return { ...entry.message, content: [] };
+      }
+      if (entry.message.role === "user") {
+        if (typeof entry.message.content === "string") return entry.message;
+        return {
+          ...entry.message,
+          content: entry.message.content.filter((block) => block.type === "text"),
+        };
+      }
+      const message = normalizeToolCalls(entry.message);
+      if (message.role !== "assistant") return message;
+      const rawContent = Array.isArray(message.content) ? message.content : [];
+      const lightContent = rawContent
+        .filter((block) => block.type === "toolCall")
+        .map((block) => ({ ...block, arguments: {} }));
+      const completedAt = resolveAssistantCompletedAt(entry.timestamp, message.timestamp);
+      return {
+        ...message,
+        content: lightContent,
+        ...(completedAt !== undefined ? { completedAt } : {}),
+      };
+    }
+    case "compaction":
+    case "branch_summary":
+    case "custom_message":
+      return entryToUiMessage(entry, {});
+    default:
+      return null;
+  }
 }
 
 // Convert a session entry on the active branch into a UI message.

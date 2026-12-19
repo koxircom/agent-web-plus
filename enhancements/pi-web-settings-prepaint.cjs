@@ -219,10 +219,27 @@ function extractEnhancementMetadata(sourceCodeOrPath) {
     throw new Error("[pi-web-settings-prepaint] 无法获取 02 模块源码");
   }
 
-  const pluginsRaw = extractArrayLiteral(source, "ENHANCEMENT_PLUGINS");
-  const modulesRaw = extractArrayLiteral(source, "ENHANCEMENT_MODULES");
-  const plugins = parseLiteralTokenStream(pluginsRaw);
-  const modules = parseLiteralTokenStream(modulesRaw);
+  let plugins;
+  let modules;
+  const catalogPath = path.join(__dirname, "..", "lib", "native-plugin-registry-catalog.json");
+  const isRetiredOrCatalog =
+    source.includes("Retired in v1.22.0") ||
+    (typeof sourceCodeOrPath === "string" && sourceCodeOrPath.endsWith("native-plugin-registry-catalog.json"));
+  if ((source.includes("/* @pi-catalog:plugins */") || source.includes("/* @pi-catalog:modules */") || isRetiredOrCatalog) && fs.existsSync(catalogPath)) {
+    const catalog = JSON.parse(fs.readFileSync(catalogPath, "utf8"));
+    plugins = (isRetiredOrCatalog || source.includes("/* @pi-catalog:plugins */"))
+      ? catalog.plugins
+      : parseLiteralTokenStream(extractArrayLiteral(source, "ENHANCEMENT_PLUGINS"));
+    const modSettings = catalog.moduleSettings || {};
+    modules = (isRetiredOrCatalog || source.includes("/* @pi-catalog:modules */"))
+      ? (catalog.modules || []).map((m) => ({ ...m, settings: Array.isArray(m.settings) ? m.settings : (modSettings[m.id] || []) }))
+      : parseLiteralTokenStream(extractArrayLiteral(source, "ENHANCEMENT_MODULES"));
+  } else {
+    const pluginsRaw = extractArrayLiteral(source, "ENHANCEMENT_PLUGINS");
+    const modulesRaw = extractArrayLiteral(source, "ENHANCEMENT_MODULES");
+    plugins = parseLiteralTokenStream(pluginsRaw);
+    modules = parseLiteralTokenStream(modulesRaw);
+  }
 
   const featureToModule = {};
   if (Array.isArray(modules)) {
@@ -245,6 +262,8 @@ function extractEnhancementMetadata(sourceCodeOrPath) {
       const modInfo = featureToModule[plug.id] || null;
       metadata[plug.id] = {
         defaultEnabled: plug.defaultEnabled !== false,
+        alwaysOn: plug.alwaysOn === true,
+        alwaysOff: plug.alwaysOff === true,
         moduleId: modInfo ? modInfo.moduleId : null,
         moduleDefaultEnabled: modInfo ? modInfo.moduleDefaultEnabled : true,
       };
@@ -274,6 +293,8 @@ function createFastPluginReader(storageGetter, metadata) {
   return function isPluginFastActive(pluginId) {
     if (!Object.prototype.hasOwnProperty.call(metadata, pluginId)) return true;
     const info = metadata[pluginId];
+    if (info.alwaysOn) return true;
+    if (info.alwaysOff) return false;
     const raw = read("pi-enh-settings-v1");
     if (raw !== lastRaw) {
       lastRaw = raw;
@@ -323,6 +344,8 @@ function buildNativePluginSettingsModuleCode(metadata) {
 
 export interface EnhancementPluginMetadataItem {
   defaultEnabled: boolean;
+  alwaysOn: boolean;
+  alwaysOff: boolean;
   moduleId: string | null;
   moduleDefaultEnabled: boolean;
 }
@@ -355,6 +378,8 @@ export function createFastPluginReader(
   return function isPluginFastActive(pluginId: string): boolean {
     if (!Object.prototype.hasOwnProperty.call(metadata, pluginId)) return true;
     const info = metadata[pluginId];
+    if (info.alwaysOn) return true;
+    if (info.alwaysOff) return false;
     const raw = read("pi-enh-settings-v1");
     if (raw !== lastRaw) {
       lastRaw = raw;

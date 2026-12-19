@@ -113,3 +113,18 @@ python3 scripts/publish-release.py \
 默认只预检；明确发布后添加 `--apply`。此入口仍检查源码、说明、实际视频副本、容器认证与标签，且只接受当前账号拥有的公开 Release 和一个新名称的 MP4。发布说明文件作为新增视频段落追加，保留原文。
 
 上传前后核对原有软件包的附件 ID、名称、大小和 GitHub 摘要；视频下载回读 SHA256 一致后才追加说明。不会覆盖同名附件、移动标签、改变 Latest 或重新上传软件包。视频追加不能在原 Release 中建立独立草稿，因此上传后立即可见；若回读或并发检查失败，停止并保留附件供核查，不自动覆盖或重传。
+
+## Windows 触控验收
+
+影响共享触控或右侧面板的版本，实例切换前必须完成[Windows 触控发布门禁](windows-release-gate.md)。部署须验证当前候选的 Windows 回执，不得以手势结束后的关闭状态、旧构建回执或 Linux contract 检查替代。
+
+## 切换时保留旧浏览器静态资源
+
+在独立暂存目录完成新版本构建、且启动 Next 服务之前，可使用以下命令保留仍需支持的旧版本静态文件：
+
+```sh
+node scripts/preserve-legacy-next-static.cjs prepare-many "$AWP_STAGED_APP/.next/static" "$AWP_STATIC_MANIFEST" "$AWP_OLD_APP/.next/static"
+node scripts/preserve-legacy-next-static.cjs verify-many "$AWP_STAGED_APP/.next/static" "$AWP_STATIC_MANIFEST" "$AWP_OLD_APP/.next/static"
+```
+
+可以在末尾继续指定其他旧版本目录。工具仅复制新构建中缺少的文件；同路径内容不同、存在符号链接或目录重叠时拒绝。清单放在静态目录之外并纳入恢复资料。失败后检查并丢弃不完整的暂存目录，再重新构建；不要修改运行中的构建目录。保留静态文件不能保证旧页面与新服务端接口兼容，升级仍须验证实际流程并保留旧版本。

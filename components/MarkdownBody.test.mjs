@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createJiti } from "jiti";
@@ -48,6 +49,14 @@ function renderServerMarkdownWithMath(markdown) {
   );
 }
 
+test("renders readable fallback before lazy MarkdownRenderer chunk mounts and full markdown after", async () => {
+  const pendingHtml = renderMarkdown("Hello **lazy** `world`");
+  assert.match(pendingHtml, /<div class="whitespace-pre-wrap">Hello \*\*lazy\*\* `world`<\/div>/);
+  await delay(60);
+  const mountedHtml = renderMarkdown("Hello **lazy** `world`");
+  assert.match(mountedHtml, /<p>Hello <strong>lazy<\/strong> <code[^>]*>world<\/code><\/p>/);
+});
+
 test("opens non-file markdown links in a safe new tab", () => {
   const html = renderMarkdown("[docs](https://example.com/docs)");
 
@@ -71,7 +80,7 @@ test("keeps local file markdown links in the app", () => {
 test("keeps file URLs inert without an in-app file handler", () => {
   const html = renderMarkdown("[report](file:///home/me/project/report.html)", { onOpenFile: undefined });
 
-  assert.match(html, /<a href="" target="_blank" rel="noopener noreferrer">report<\/a>/);
+  assert.match(html, /<a>report<\/a>/);
 });
 
 test("keeps single-tilde CJK numeric ranges literal instead of striking them", () => {
@@ -98,7 +107,7 @@ test("renders backslash-escaped backticks inside inline code", () => {
 test("keeps inline math readable in server markup before the browser loads KaTeX", () => {
   const html = renderMarkdown(String.raw`射线为 \(r_c = K^{-1}p\)。`);
 
-  assert.match(html, /<code class="[^"]*math-inline[^"]*">r_c = K\^\{-1\}p<\/code>/);
+  assert.match(html, /<code class="[^"]*math-inline[^"]*"[^>]*>r_c = K\^\{-1\}p<\/code>/);
   assert.doesNotMatch(html, /class="katex"/);
   assert.match(html, /r_c/);
 });
@@ -109,17 +118,17 @@ P(\lambda)=o_b+\lambda r_b
 \]`);
   const oneLineHtml = renderMarkdown(String.raw`\[P(\lambda)=o_b+\lambda r_b\]`);
 
-  assert.match(html, /<code class="[^"]*math-display[^"]*">[\s\S]*lambda[\s\S]*<\/code>/);
+  assert.match(html, /<code class="[^"]*math-display[^"]*"[^>]*>[\s\S]*lambda[\s\S]*<\/code>/);
   assert.doesNotMatch(html, /class="katex-display"/);
   assert.match(html, /lambda/);
   assert.match(oneLineHtml, /class="[^"]*math-display[^"]*"/);
 });
 
 test("retains the static server renderer pipeline with sanitization before KaTeX", () => {
-  assert.equal(markdownRehypePlugins.length, 3);
+  assert.equal(markdownRehypePlugins.length, 6);
   assert.equal(markdownRehypePlugins[0].name, "rehypeRaw");
-  assert.equal(markdownRehypePlugins[1][0].name, "rehypeSanitize");
-  assert.equal(markdownRehypePlugins[2][0].name, "rehypeKatex");
+  assert.equal(markdownRehypePlugins[2][0].name, "rehypeSanitize");
+  assert.equal(markdownRehypePlugins[5][0].name, "rehypeKatex");
 });
 
 test("the server compatibility entrypoint still renders math synchronously", () => {
@@ -146,8 +155,9 @@ test("detects only actual math AST nodes, not code nodes", () => {
 });
 
 test("keeps KaTeX and its stylesheet behind one dynamic client entrypoint", async () => {
-  const [bodySource, viewerSource, hookSource, runtimeSource, layoutSource, safeModuleSource] = await Promise.all([
+  const [bodySource, rendererSource, viewerSource, hookSource, runtimeSource, layoutSource, safeModuleSource] = await Promise.all([
     readFile(new URL("./MarkdownBody.tsx", import.meta.url), "utf8"),
+    readFile(new URL("./MarkdownRenderer.tsx", import.meta.url), "utf8"),
     readFile(new URL("./FileViewer.tsx", import.meta.url), "utf8"),
     readFile(new URL("./useMarkdownMathPlugins.ts", import.meta.url), "utf8"),
     readFile(new URL("./MarkdownKatexRuntime.ts", import.meta.url), "utf8"),
@@ -155,9 +165,12 @@ test("keeps KaTeX and its stylesheet behind one dynamic client entrypoint", asyn
     readFile(new URL("../lib/markdown-math.ts", import.meta.url), "utf8"),
   ]);
 
-  assert.match(bodySource, /useMarkdownMathPlugins/);
+  assert.match(bodySource, /lazy\(\s*\(\)\s*=>[\s\S]*import\(["']\.\/MarkdownRenderer["']\)/);
+  assert.doesNotMatch(bodySource, /from\s+["']react-markdown["']|from\s+["']\.\/MermaidBlock["']|useMarkdownMathPlugins/);
+  assert.match(rendererSource, /useMarkdownMathPlugins/);
   assert.match(viewerSource, /useMarkdownMathPlugins/);
   assert.doesNotMatch(bodySource, /rehype-katex|@\/lib\/markdown["']/);
+  assert.doesNotMatch(rendererSource, /rehype-katex|@\/lib\/markdown["']/);
   assert.doesNotMatch(viewerSource, /rehype-katex|@\/lib\/markdown["']/);
   assert.match(hookSource, /import\(["']\.\/MarkdownKatexRuntime["']\)/);
   assert.doesNotMatch(hookSource, /\bfrom\s*["']\.\/MarkdownKatexRuntime["']/);
@@ -277,6 +290,81 @@ test("leaves commands, code blocks and non-HTTP schemes as code", () => {
 test("does not nest links when an inline-code URL is already a link label", () => {
   const html = renderMarkdown("[`http://example.com`](https://example.com/docs)");
   assert.equal((html.match(/<a\b/g) ?? []).length, 1);
-  assert.match(html, /href="https:\/\/example.com\/docs"/);
-  assert.match(html, /<code class="markdown-inline-code">http:\/\/example.com<\/code>/);
+  assert.match(html, /href="https:\/\/example\.com\/docs"/);
+  assert.match(html, /<code class="markdown-inline-code"[^>]*>http:\/\/example.com<\/code>/);
+});
+
+test("markdown image file requests follow their message session, including existing file API URLs", () => {
+  const sessionId = "codex:connection-A:thread-A";
+  const html = renderMarkdown("![local](file:///home/me/project/docs/a.png) ![relative](docs/b.png) ![api](/api/files/home/me/project/c.png?type=read)", { sessionId });
+  const session = "sessionId=codex%3Aconnection-A%3Athread-A";
+  assert.equal((html.match(new RegExp(session, "g")) ?? []).length, 3);
+  assert.match(html, /src="\/api\/files\/home\/me\/project\/docs\/a\.png\?type=read&amp;sessionId=/);
+  assert.match(html, /src="\/api\/files\/home\/me\/project\/docs\/b\.png\?type=read&amp;sessionId=/);
+  assert.match(html, /src="\/api\/files\/home\/me\/project\/c\.png\?type=read&amp;sessionId=/);
+});
+
+test("explicitly sessionless markdown does not borrow the browser URL owner", () => {
+  const prior = globalThis.window;
+  globalThis.window = { location: { search: "?session=other-session" } };
+  try {
+    const html = renderMarkdown("![local](file:///home/me/project/a.png)", { sessionId: null });
+    assert.doesNotMatch(html, /other-session/);
+  } finally {
+    if (prior === undefined) delete globalThis.window; else globalThis.window = prior;
+  }
+});
+
+test("markdown keeps an explicit file URL owner and never attaches session data to external images", () => {
+  const html = renderMarkdown("![kept](/api/files/home/me/a.png?type=read&sessionId=original#part) ![remote](https://example.com/a.png)", { sessionId: "current-owner" });
+  assert.match(html, /sessionId=original#part/);
+  assert.doesNotMatch(html, /sessionId=current-owner/);
+  assert.match(html, /src="https:\/\/example\.com\/a\.png"/);
+});
+
+test("display math exposes data-math-source copy button and preserves bare file:line links", async () => {
+  const { markdownRehypePlugins } = await jiti.import("../lib/markdown.ts");
+  const { I18nProvider } = await jiti.import("@/hooks/useI18n");
+  const { MarkdownBody } = await jiti.import("./MarkdownBody.tsx");
+  const html = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(MarkdownBody, { cwd: "/repo", onOpenFile() {} }, "$$\n\\frac{a}{b} < c\n$$\n\n[app](app.ts:42)"),
+    ),
+  );
+  assert.match(html, /markdown-math-copy/);
+  assert.match(html, /href="app\.ts:42"/);
+  assert.ok(markdownRehypePlugins.length > 0);
+});
+
+test("streaming splits prose and renders an unclosed code fence straight without losing content", () => {
+  const markdown = "Intro paragraph with **bold**.\n\n```typescript\nconst a = 1;\nconst b = 2;";
+  const html = renderMarkdown(markdown, { isStreaming: true });
+
+  assert.match(html, /<p>Intro paragraph with <strong>bold<\/strong>\.<\/p>/);
+  assert.match(html, /<span class="markdown-code-lang">typescript<\/span>/);
+  assert.match(html, /const a = 1;\nconst b = 2;/);
+});
+
+test("defers syntax highlighting for finished code fences beyond the task budget while keeping headers", async () => {
+  // Warm up LazyCodeHighlighter once before measuring the task highlight budget.
+  renderMarkdown("```ts\nconst warmup = 0;\n```");
+  await delay(60);
+  // Let any previous task budget timer reset cleanly.
+  await delay(10);
+  const firstCode = "const firstLine = 1;\n".repeat(70).trimEnd();   // ~1470 chars (within 2000 budget)
+  const secondCode = "const secondLine = 2;\n".repeat(70).trimEnd(); // ~1540 chars (exceeds remaining budget)
+  const markdown = `\`\`\`ts\n${firstCode}\n\`\`\`\n\n\`\`\`python\n${secondCode}\n\`\`\``;
+  const html = renderMarkdown(markdown);
+
+  assert.match(html, /<span class="markdown-code-lang">ts<\/span>/);
+  assert.match(html, /<span class="markdown-code-lang">python<\/span>/);
+  // First block fits in the 2000-char task budget and receives PrismAsyncLight line numbers.
+  // Second block exceeds the budget and renders as plain monospace <pre><code> until idle.
+  const blocks = html.split('<div class="markdown-code-block">').slice(1);
+  assert.equal(blocks.length, 2);
+  assert.match(blocks[0], /react-syntax-highlighter-line-number/);
+  assert.doesNotMatch(blocks[1], /react-syntax-highlighter-line-number/);
+  assert.match(blocks[1], /const secondLine = 2;/);
 });

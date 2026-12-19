@@ -1,8 +1,8 @@
 "use client";
-import { DomFeedbackPreview } from "./DomFeedbackPreview";
 
-import { useEffect, useState, useRef, useCallback, useMemo, type CSSProperties, type MouseEvent } from "react";
-import dynamic from "next/dynamic";
+import { useFileWatch } from "@/lib/file-watch-client";
+
+import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type CSSProperties, type MouseEvent } from "react";
 import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-async-light";
 import renderSyntaxNode from "react-syntax-highlighter/dist/esm/create-element";
 import type { SyntaxHighlighterProps } from "react-syntax-highlighter";
@@ -10,52 +10,65 @@ import vs from "react-syntax-highlighter/dist/esm/styles/prism/vs";
 import vscDarkPlus from "react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus";
 import ReactMarkdown from "react-markdown";
 import { useTheme } from "@/hooks/useTheme";
+import { getCachedWebUserCapabilities } from "@/lib/web-user-client";
+import { NativeCodeScanGuardContext, useNativeCodeScanGuard } from "@/hooks/useNativeCodeScanGuard";
 import {
-  DOCX_PREVIEW_MAX_BYTES,
   getFileExt,
   isAudioPath,
   isDocumentPreviewPath,
   isImagePath,
   isVideoPath,
 } from "@/lib/file-types";
-import { encodeFilePathForApi, getFileDirectory, getFileName, getRelativeFilePath } from "@/lib/file-paths";
-import { parsePdfPageFragment, resolveLocalFileHref, shouldOpenLocalFileInApp } from "@/lib/file-links";
+import { getFileApiUrl, getFileDirectory, getFileName, getRelativeFilePath, joinFilePath, normalizeFilePathSlashes } from "@/lib/file-paths";
+import { FolderIcon, getFileIcon } from "./FileIcons";
+import { resolveLocalFileHref, resolveLocalFileLink, shouldOpenLocalFileInApp, type FileLineRange, type FileLinkTarget } from "@/lib/file-links";
+import { ExcelSheetPreview } from "./ExcelSheetPreview";
 import { parseFrontmatter } from "@/lib/frontmatter";
 import { isMarkdownMathCode, markdownUrlTransform, normalizeDisplayMath } from "@/lib/markdown-math";
-import { CodeBlock, MermaidBlock } from "./MermaidBlock";
+import { isExternalHttpHref, sanitizeMarkdownHref, sanitizeMarkdownImageSrc } from "@/lib/markdown-link-safety";
+import { isPlantUmlLang } from "@/lib/plantuml";
+import { CodeBlock, MermaidBlock, NativeCodePre } from "./MermaidBlock";
+import { PlantUmlBlock } from "./PlantUmlBlock";
 import { useMarkdownMathPlugins } from "./useMarkdownMathPlugins";
 import { FrontmatterCard } from "./FrontmatterCard";
-import { parseUnifiedPatch } from "@/lib/patch";
-import type { GitFileDiffResponse } from "@/lib/git-types";
+import type { GitFileDiffResponse, GitStatusResponse } from "@/lib/git-types";
 import { useI18n } from "@/hooks/useI18n";
-import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
+import { isEnhancementPluginEnabled, subscribeEnhancementPreferences } from "@/lib/enhancement-preferences-store";
+import { loadNativeReadonlyImageGallery } from "@/lib/image-capabilities";
 import {
   resolveInitialFileDisplayMode,
+  resolveInitialWrapLines,
   type FileViewerDisplayMode as DisplayMode,
   type FileViewerState,
 } from "@/lib/file-viewer-state";
+import {
+  DownloadLink,
+  FILE_CODE_STYLE,
+  FILE_LINE_NUMBER_STYLE,
+  FileLoadError,
+  IMAGE_DBLCLICK_PREVIEW_PREFERENCES_EVENT,
+  formatSize,
+  isEligibleFileImagePreview,
+  useIsPageVisible,
+  type FileViewerProps as Props,
+} from "./file-viewer/viewer-shared";
+import {
+  DiffView,
+  buildDiffReviewPrompt,
+  groupDiffHunks,
+  useDiffLayout,
+  type DiffReviewComment,
+} from "./file-viewer/DiffViewSection";
+import {
+  AudioViewer,
+  DocumentViewer,
+  ImageViewer,
+  VideoViewer,
+} from "./file-viewer/MediaAndDocViewers";
 
-const PdfViewer = dynamic(() => import("./PdfViewer"), { ssr: false, loading: () => <div role="status" style={{ padding: 16 }}>正在加载 PDF 阅读器…</div> });
-
+export { getFileApiUrl } from "@/lib/file-paths";
 export type { FileViewerState } from "@/lib/file-viewer-state";
-
-interface Props {
-  filePath: string;
-  cwd?: string;
-  sourceSessionId?: string | null;
-  executionEngine?: "pi" | "codex";
-  onOpenFile?: (filePath: string, page?: number) => void;
-  onMentionLines?: (relativePath: string, startLine: number, endLine: number) => void;
-  /** Insert this file's relative path into the chat input (@ mention). */
-  onAtMention?: (relativePath: string, isDir: boolean) => void;
-  gitRefreshKey?: number;
-  initialDisplayMode?: DisplayMode;
-  /** PDF page to open on first render (`#page=N` from a markdown link). */
-  initialPage?: number;
-  initialState?: FileViewerState;
-  onStateChange?: (state: FileViewerState) => void;
-  watchEnabled?: boolean;
-}
+export { DiffView, buildDiffReviewPrompt, groupDiffHunks, type DiffReviewComment };
 
 interface FileData {
   content: string;
@@ -72,33 +85,38 @@ const DISPLAY_MODE_LABELS: Record<DisplayMode, string> = {
   diff: "Diff",
 };
 
-const FILE_CODE_STYLE: CSSProperties = {
-  fontFamily: "var(--font-mono)",
-  fontSize: 13,
-  lineHeight: 1.6,
-};
 
-const FILE_LINE_NUMBER_STYLE: CSSProperties = {
-  width: 48,
-  minWidth: 48,
-  padding: "0 10px",
-  textAlign: "right",
-  color: "var(--text-dim)",
-  background: "var(--bg-panel)",
-  borderRight: "1px solid var(--border)",
-  fontFamily: "var(--font-mono)",
-  fontSize: 11,
-  fontStyle: "normal",
-  fontVariantNumeric: "tabular-nums",
-  lineHeight: "20.8px",
-  userSelect: "none",
-  flexShrink: 0,
-  verticalAlign: "top",
-};
 
 type SourceCodeRendererProps = Parameters<NonNullable<SyntaxHighlighterProps["renderer"]>>[0] & {
   wrapLines: boolean;
+  targetLines?: FileLineRange;
 };
+
+function sourceLineClassName(lineNumber: number, targetLines: FileLineRange | undefined): string {
+  return targetLines && lineNumber >= targetLines.start && lineNumber <= targetLines.end
+    ? "file-source-line is-link-target"
+    : "file-source-line";
+}
+
+function scrollToSourceLines(content: HTMLElement, lines: FileLineRange): boolean {
+  const row = (line: number) => content.querySelector<HTMLElement>(`.file-source-line[data-line-number="${line}"]`);
+  const first = row(lines.start);
+  if (!first) return false;
+  content.querySelectorAll<HTMLElement>(".file-source-line.is-link-target").forEach((el) => {
+    el.classList.remove("is-link-target");
+  });
+  for (let line = lines.start; line <= lines.end; line += 1) {
+    row(line)?.classList.add("is-link-target");
+  }
+  const last = row(lines.end) ?? first;
+  const box = content.getBoundingClientRect();
+  const top = first.getBoundingClientRect().top - box.top + content.scrollTop;
+  const height = last.getBoundingClientRect().bottom - box.top + content.scrollTop - top;
+  const room = content.clientHeight;
+  content.scrollTop = Math.max(0, height <= room ? top - (room - height) / 2 : top - first.offsetHeight);
+  content.scrollLeft = 0;
+  return true;
+}
 
 interface SelectedLineRange {
   startLine: number;
@@ -172,7 +190,7 @@ function getSelectedSourceLineRange(root: HTMLElement, selection: Selection | nu
   return { startLine, endLine };
 }
 
-function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines }: SourceCodeRendererProps) {
+function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines, targetLines }: SourceCodeRendererProps) {
   return rows.map((row, lineIndex) => {
     const children = row.children ?? [];
     const firstChildClasses = children[0]?.properties?.className;
@@ -183,7 +201,7 @@ function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines }: So
 
     return (
       <span
-        className="file-source-line"
+        className={sourceLineClassName(lineIndex + 1, targetLines)}
         data-line-number={lineIndex + 1}
         key={`source-line-${lineIndex}`}
         style={{ display: "flex", minWidth: "100%" }}
@@ -215,886 +233,40 @@ function SourceCodeRenderer({ rows, stylesheet, useInlineStyles, wrapLines }: So
   });
 }
 
-function getFileApiUrl(
-  filePath: string,
-  type: "read" | "download" | "meta" | "preview" | "watch",
-  sourceSessionId?: string | null,
-  params: Record<string, string | number | undefined> = {},
-  executionEngine?: "pi" | "codex",
-): string {
-  const encoded = encodeFilePathForApi(filePath);
-  const searchParams = new URLSearchParams({ type });
-  if (sourceSessionId) searchParams.set("sessionId", sourceSessionId);
-  if (executionEngine) searchParams.set("engine", executionEngine);
-  for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined) searchParams.set(key, String(value));
+
+export interface DiffFileNavigation {
+  displayIndex: number;
+  total: number;
+  prevFile: string;
+  nextFile: string;
+}
+
+export function resolveDiffNavigation(
+  diffFiles: readonly string[] | undefined,
+  currentFilePath: string,
+): DiffFileNavigation | null {
+  if (!diffFiles || diffFiles.length < 2) return null;
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const item of diffFiles) {
+    if (typeof item !== "string" || !item.trim()) continue;
+    const norm = normalizeFilePathSlashes(item);
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    deduped.push(item);
   }
-  return `/api/files/${encoded}?${searchParams.toString()}`;
-}
-
-function DownloadLink({
-  filePath,
-  sourceSessionId,
-  executionEngine,
-}: {
-  filePath: string;
-  sourceSessionId?: string | null;
-  executionEngine?: "pi" | "codex";
-}) {
-  const { t } = useI18n();
-  return (
-    <a
-      href={getFileApiUrl(filePath, "download", sourceSessionId, undefined, executionEngine)}
-      download={getFileName(filePath)}
-      title={t("i18n.downloadFile")}
-      aria-label={t("i18n.downloadFile")}
-      className="file-viewer-icon-button"
-    >
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-        <polyline points="7 10 12 15 17 10" />
-        <line x1="12" y1="15" x2="12" y2="3" />
-      </svg>
-    </a>
-  );
-}
-
-type DiffLine = {
-  type: "unchanged" | "removed" | "added";
-  text: string;
-  oldLineNo: number | null;
-  newLineNo: number | null;
-};
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function diffLines(patch: string): DiffLine[] {
-  const files = parseUnifiedPatch(patch);
-  if (!files) return [];
-
-  return files.flatMap((file) => file.rows.flatMap((row): DiffLine[] => {
-    if (row.type === "hunk") return [];
-    if (row.left.type === "context" && row.right.type === "context") {
-      return [{
-        type: "unchanged",
-        text: row.right.text,
-        oldLineNo: row.left.lineNo,
-        newLineNo: row.right.lineNo,
-      }];
-    }
-
-    const lines: DiffLine[] = [];
-    if (row.left.type === "removed") {
-      lines.push({
-        type: "removed",
-        text: row.left.text,
-        oldLineNo: row.left.lineNo,
-        newLineNo: null,
-      });
-    }
-    if (row.right.type === "added") {
-      lines.push({
-        type: "added",
-        text: row.right.text,
-        oldLineNo: null,
-        newLineNo: row.right.lineNo,
-      });
-    }
-    return lines;
-  }));
-}
-
-function DiffView({ patch }: { patch: string }) {
-  const { t } = useI18n();
-  const diff = diffLines(patch);
-
-  const hasChanges = diff.some((l) => l.type !== "unchanged");
-  if (!hasChanges) {
-    return (
-      <div style={{ padding: "12px 16px", fontSize: 12, color: "var(--text-dim)", fontFamily: "var(--font-mono)" }}>
-        {t("i18n.noChanges")}
-      </div>
-    );
-  }
-
-  // Render with context: show 3 lines around each change, collapse the rest
-  const CONTEXT = 3;
-  const changed = new Set(diff.flatMap((l, i) => (l.type !== "unchanged" ? [i] : [])));
-  const visible = new Set<number>();
-  for (const ci of changed) {
-    for (let j = Math.max(0, ci - CONTEXT); j <= Math.min(diff.length - 1, ci + CONTEXT); j++) {
-      visible.add(j);
-    }
-  }
-
-  const segments: Array<{ hidden: true; count: number } | { hidden: false; lines: DiffLine[] }> = [];
-  let i = 0;
-  while (i < diff.length) {
-    if (visible.has(i)) {
-      const block: DiffLine[] = [];
-      while (i < diff.length && visible.has(i)) {
-        block.push(diff[i]);
-        i++;
-      }
-      segments.push({ hidden: false, lines: block });
-    } else {
-      let count = 0;
-      while (i < diff.length && !visible.has(i)) {
-        count++;
-        i++;
-      }
-      segments.push({ hidden: true, count });
-    }
-  }
-
-  return (
-    <div
-      className="file-diff-view"
-      style={{
-        width: "max-content",
-        minWidth: "100%",
-        ...FILE_CODE_STYLE,
-      }}
-    >
-      {segments.map((seg, si) => {
-        if (seg.hidden) {
-          const result = (
-            <div
-              key={si}
-              style={{
-                padding: "2px 16px",
-                color: "var(--text-dim)",
-                background: "var(--bg-panel)",
-                fontSize: 11,
-                borderTop: "1px solid var(--border)",
-                borderBottom: "1px solid var(--border)",
-              }}
-            >
-              ... {seg.count} unchanged lines ...
-            </div>
-          );
-          return result;
-        }
-        const lines = seg.lines.map((line, li) => {
-          const bg =
-            line.type === "added"
-              ? "rgba(0,200,80,0.12)"
-              : line.type === "removed"
-              ? "rgba(240,60,60,0.14)"
-              : "transparent";
-          const prefix =
-            line.type === "added" ? "+" : line.type === "removed" ? "-" : " ";
-          const prefixColor =
-            line.type === "added" ? "#4ade80" : line.type === "removed" ? "#f87171" : "var(--text-dim)";
-
-          return (
-            <div
-              key={li}
-              className="file-diff-line"
-              style={{
-                display: "flex",
-                minWidth: "100%",
-                background: bg,
-                borderLeft: line.type === "added"
-                  ? "3px solid #4ade80"
-                  : line.type === "removed"
-                  ? "3px solid #f87171"
-                  : "3px solid transparent",
-              }}
-            >
-              <span
-                style={FILE_LINE_NUMBER_STYLE}
-              >
-                {line.type === "removed" ? line.oldLineNo : line.newLineNo}
-              </span>
-              <span
-                style={{
-                  minWidth: 16,
-                  padding: "0 6px",
-                  color: prefixColor,
-                  userSelect: "none",
-                  flexShrink: 0,
-                  fontWeight: 600,
-                }}
-              >
-                {prefix}
-              </span>
-              <span
-                className="file-diff-line-content"
-                style={{
-                  flexShrink: 0,
-                  padding: "0 8px 0 0",
-                  whiteSpace: "pre",
-                  color: "var(--text)",
-                }}
-              >
-                {line.text || "\u00a0"}
-              </span>
-            </div>
-          );
-        });
-        return <div key={si}>{lines}</div>;
-      })}
-    </div>
-  );
-}
-
-function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEnabled = true }: Props) {
-  const { t } = useI18n();
-  const [watching, setWatching] = useState(false);
-  const [bust, setBust] = useState(0);
-  const [size, setSize] = useState<number | null>(null);
-  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const esRef = useRef<EventSource | null>(null);
-  const syncRequestRef = useRef(0);
-
-  const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
-
-  useEffect(() => {
-    setBust(0);
-    setSize(null);
-    setNaturalSize(null);
-    setError(null);
-    setWatching(false);
-  }, [executionEngine, filePath, sourceSessionId]);
-
-  useEffect(() => {
-    setWatching(false);
-
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
-
-    if (!watchEnabled) return;
-
-    let active = true;
-    const synchronize = () => {
-      const requestId = ++syncRequestRef.current;
-      fetch(getFileApiUrl(filePath, "meta", sourceSessionId, undefined, executionEngine))
-        .then((response) => response.json())
-        .then((next: { size?: number; error?: string }) => {
-          if (!active || requestId !== syncRequestRef.current) return;
-          if (next.error) {
-            setError(next.error);
-            return;
-          }
-          if (typeof next.size === "number") setSize(next.size);
-          setNaturalSize(null);
-          setError(null);
-          setBust((value) => value + 1);
-        })
-        .catch((nextError) => {
-          if (active && requestId === syncRequestRef.current) setError(String(nextError));
-        });
-    };
-
-    const es = new EventSource(getFileApiUrl(filePath, "watch", sourceSessionId, undefined, executionEngine));
-    esRef.current = es;
-
-    es.addEventListener("connected", () => {
-      setWatching(true);
-      synchronize();
-    });
-    es.addEventListener("change", (e) => {
-      syncRequestRef.current += 1;
-      try {
-        const d = JSON.parse((e as MessageEvent).data) as { size?: number };
-        if (typeof d.size === "number") setSize(d.size);
-      } catch { /* ignore */ }
-      setNaturalSize(null);
-      setError(null);
-      setBust((b) => b + 1);
-    });
-    const markDisconnected = () => {
-      setWatching(false);
-    };
-    es.addEventListener("error", markDisconnected);
-    es.onerror = markDisconnected;
-
-    return () => {
-      active = false;
-      es.close();
-      if (esRef.current === es) esRef.current = null;
-    };
-  }, [executionEngine, filePath, sourceSessionId, watchEnabled]);
-
-  const src = getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined, executionEngine);
-
-  const formatSizeStr = size != null ? formatSize(size) : null;
-
-  return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-          padding: "4px 16px",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11,
-          color: "var(--text-dim)",
-          background: "var(--bg)",
-          flexShrink: 0,
-        }}
-      >
-        <span style={{ fontFamily: "var(--font-mono)" }} title={filePath}>
-          {getRelativeFilePath(filePath, cwd)}
-        </span>
-        <span style={{ marginLeft: "auto" }}>{ext || "image"}</span>
-        {naturalSize && <span>{naturalSize.w} × {naturalSize.h}</span>}
-        {formatSizeStr && <span>{formatSizeStr}</span>}
-        <span
-          title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
-          style={{ display: "flex", alignItems: "center", gap: 4, color: watching ? "#4ade80" : "var(--text-dim)" }}
-        >
-          <span
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: "50%",
-              background: watching ? "#4ade80" : "var(--border)",
-              display: "inline-block",
-              boxShadow: watching ? "0 0 4px #4ade80" : "none",
-            }}
-          />
-          {watching ? "live" : "static"}
-        </span>
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} />
-      </div>
-      <div
-        style={{
-          flex: 1,
-          overflow: "auto",
-          background: "var(--bg-panel)",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 16,
-          backgroundImage:
-            "linear-gradient(45deg, var(--bg) 25%, transparent 25%), linear-gradient(-45deg, var(--bg) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, var(--bg) 75%), linear-gradient(-45deg, transparent 75%, var(--bg) 75%)",
-          backgroundSize: "16px 16px",
-          backgroundPosition: "0 0, 0 8px, 8px -8px, -8px 0px",
-        }}
-      >
-        {error ? (
-          <div style={{ color: "#f87171", fontSize: 13 }}>{error}</div>
-        ) : (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={src}
-            alt={filePath}
-            onLoad={(e) => {
-              const img = e.currentTarget;
-              setNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
-            }}
-            onError={() => setError("Failed to load image")}
-            style={{
-              maxWidth: "100%",
-              maxHeight: "100%",
-              objectFit: "contain",
-              boxShadow: "0 2px 8px rgba(0,0,0,0.15)",
-            }}
-          />
-        )}
-      </div>
-    </div>
-  );
-}
-
-function formatDuration(seconds: number): string {
-  if (!Number.isFinite(seconds)) return "";
-  const totalSeconds = Math.round(seconds);
-  const mins = Math.floor(totalSeconds / 60);
-  const secs = totalSeconds % 60;
-  return `${mins}:${String(secs).padStart(2, "0")}`;
-}
-
-function AudioViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEnabled = true }: Props) {
-  const { t } = useI18n();
-  const [watching, setWatching] = useState(false);
-  const [bust, setBust] = useState(0);
-  const [size, setSize] = useState<number | null>(null);
-  const [duration, setDuration] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const esRef = useRef<EventSource | null>(null);
-  const syncRequestRef = useRef(0);
-
-  const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
-
-  useEffect(() => {
-    setBust(0);
-    setSize(null);
-    setDuration(null);
-    setError(null);
-    setWatching(false);
-  }, [executionEngine, filePath, sourceSessionId]);
-
-  useEffect(() => {
-    setWatching(false);
-
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
-
-    if (!watchEnabled) return;
-
-    let active = true;
-    const synchronize = () => {
-      const requestId = ++syncRequestRef.current;
-      fetch(getFileApiUrl(filePath, "meta", sourceSessionId, undefined, executionEngine))
-        .then((response) => response.json())
-        .then((next: { size?: number; error?: string }) => {
-          if (!active || requestId !== syncRequestRef.current) return;
-          if (next.error) {
-            setError(next.error);
-            return;
-          }
-          if (typeof next.size === "number") setSize(next.size);
-          setDuration(null);
-          setError(null);
-          setBust((value) => value + 1);
-        })
-        .catch((nextError) => {
-          if (active && requestId === syncRequestRef.current) setError(String(nextError));
-        });
-    };
-
-    const es = new EventSource(getFileApiUrl(filePath, "watch", sourceSessionId, undefined, executionEngine));
-    esRef.current = es;
-
-    es.addEventListener("connected", () => {
-      setWatching(true);
-      synchronize();
-    });
-    es.addEventListener("change", (e) => {
-      syncRequestRef.current += 1;
-      try {
-        const d = JSON.parse((e as MessageEvent).data) as { size?: number };
-        if (typeof d.size === "number") setSize(d.size);
-      } catch { /* ignore */ }
-      setDuration(null);
-      setError(null);
-      setBust((b) => b + 1);
-    });
-    const markDisconnected = () => {
-      setWatching(false);
-    };
-    es.addEventListener("error", markDisconnected);
-    es.onerror = markDisconnected;
-
-    return () => {
-      active = false;
-      es.close();
-      if (esRef.current === es) esRef.current = null;
-    };
-  }, [executionEngine, filePath, sourceSessionId, watchEnabled]);
-
-  const src = getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined, executionEngine);
-
-  return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-          padding: "4px 16px",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11,
-          color: "var(--text-dim)",
-          background: "var(--bg)",
-          flexShrink: 0,
-        }}
-      >
-        <span style={{ fontFamily: "var(--font-mono)" }} title={filePath}>
-          {getRelativeFilePath(filePath, cwd)}
-        </span>
-        <span style={{ marginLeft: "auto" }}>{ext || "audio"}</span>
-        {duration != null && <span>{formatDuration(duration)}</span>}
-        {size != null && <span>{formatSize(size)}</span>}
-        <span
-          title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
-          style={{ display: "flex", alignItems: "center", gap: 4, color: watching ? "#4ade80" : "var(--text-dim)" }}
-        >
-          <span
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: "50%",
-              background: watching ? "#4ade80" : "var(--border)",
-              display: "inline-block",
-              boxShadow: watching ? "0 0 4px #4ade80" : "none",
-            }}
-          />
-          {watching ? "live" : "static"}
-        </span>
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} />
-      </div>
-      <div
-        style={{
-          flex: 1,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 24,
-          background: "var(--bg-panel)",
-        }}
-      >
-        <div style={{ width: "min(680px, 100%)" }}>
-          {error && (
-            <div style={{ color: "#f87171", fontSize: 13, marginBottom: 12, textAlign: "center" }}>
-              {error}
-            </div>
-          )}
-          <audio
-            key={src}
-            controls
-            preload="metadata"
-            src={src}
-            onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-            onError={() => setError("Failed to load audio")}
-            style={{ width: "100%" }}
-          />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function VideoViewer({ filePath, cwd, sourceSessionId, executionEngine, watchEnabled = true }: Props) {
-  const { t } = useI18n();
-  const [watching, setWatching] = useState(false);
-  const [bust, setBust] = useState(0);
-  const [size, setSize] = useState<number | null>(null);
-  const [duration, setDuration] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const esRef = useRef<EventSource | null>(null);
-  const syncRequestRef = useRef(0);
-
-  const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
-
-  useEffect(() => {
-    setBust(0);
-    setSize(null);
-    setDuration(null);
-    setError(null);
-    setWatching(false);
-  }, [executionEngine, filePath, sourceSessionId]);
-
-  useEffect(() => {
-    setWatching(false);
-
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
-
-    if (!watchEnabled) return;
-
-    let active = true;
-    const synchronize = () => {
-      const requestId = ++syncRequestRef.current;
-      fetch(getFileApiUrl(filePath, "meta", sourceSessionId, undefined, executionEngine))
-        .then((response) => response.json())
-        .then((next: { size?: number; error?: string }) => {
-          if (!active || requestId !== syncRequestRef.current) return;
-          if (next.error) {
-            setError(next.error);
-            return;
-          }
-          if (typeof next.size === "number") setSize(next.size);
-          setDuration(null);
-          setError(null);
-          setBust((value) => value + 1);
-        })
-        .catch((nextError) => {
-          if (active && requestId === syncRequestRef.current) setError(String(nextError));
-        });
-    };
-
-    const es = new EventSource(getFileApiUrl(filePath, "watch", sourceSessionId, undefined, executionEngine));
-    esRef.current = es;
-
-    es.addEventListener("connected", () => {
-      setWatching(true);
-      synchronize();
-    });
-    es.addEventListener("change", (e) => {
-      syncRequestRef.current += 1;
-      try {
-        const d = JSON.parse((e as MessageEvent).data) as { size?: number };
-        if (typeof d.size === "number") setSize(d.size);
-      } catch { /* ignore */ }
-      setDuration(null);
-      setError(null);
-      setBust((b) => b + 1);
-    });
-    const markDisconnected = () => {
-      setWatching(false);
-    };
-    es.addEventListener("error", markDisconnected);
-    es.onerror = markDisconnected;
-
-    return () => {
-      active = false;
-      es.close();
-      if (esRef.current === es) esRef.current = null;
-    };
-  }, [executionEngine, filePath, sourceSessionId, watchEnabled]);
-
-  const src = getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined, executionEngine);
-
-  return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-          padding: "4px 16px",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11,
-          color: "var(--text-dim)",
-          background: "var(--bg)",
-          flexShrink: 0,
-        }}
-      >
-        <span style={{ fontFamily: "var(--font-mono)" }} title={filePath}>
-          {getRelativeFilePath(filePath, cwd)}
-        </span>
-        <span style={{ marginLeft: "auto" }}>{ext || "video"}</span>
-        {duration != null && <span>{formatDuration(duration)}</span>}
-        {size != null && <span>{formatSize(size)}</span>}
-        <span
-          title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
-          style={{ display: "flex", alignItems: "center", gap: 4, color: watching ? "#4ade80" : "var(--text-dim)" }}
-        >
-          <span
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: "50%",
-              background: watching ? "#4ade80" : "var(--border)",
-              display: "inline-block",
-              boxShadow: watching ? "0 0 4px #4ade80" : "none",
-            }}
-          />
-          {watching ? "live" : "static"}
-        </span>
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} />
-      </div>
-      <div
-        style={{
-          flex: 1,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          padding: 24,
-          background: "var(--bg-panel)",
-          minHeight: 0,
-        }}
-      >
-        <div style={{ width: "min(960px, 100%)", height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", minHeight: 0 }}>
-          {error && (
-            <div style={{ color: "#f87171", fontSize: 13, marginBottom: 12, textAlign: "center" }}>
-              {error}
-            </div>
-          )}
-          <video
-            key={src}
-            controls
-            playsInline
-            preload="metadata"
-            src={src}
-            onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)}
-            onError={() => setError("Failed to load video")}
-            style={{ maxWidth: "100%", maxHeight: "100%" }}
-          />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function DocumentViewer({ filePath, cwd, sourceSessionId, executionEngine, initialPage, watchEnabled = true }: Props) {
-  const { t } = useI18n();
-  const [watching, setWatching] = useState(false);
-  const [bust, setBust] = useState(0);
-  const [size, setSize] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const esRef = useRef<EventSource | null>(null);
-  const syncRequestRef = useRef(0);
-
-  const ext = getFileExt(filePath);
-  const isPdf = ext === "pdf";
-  const previewUrl = isPdf
-    ? `${getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined, executionEngine)}`
-    : getFileApiUrl(filePath, "preview", sourceSessionId, bust ? { v: bust } : undefined, executionEngine);
-
-  useEffect(() => {
-    setBust(0);
-    setSize(null);
-    setError(null);
-    setWatching(false);
-
-    let active = true;
-    const requestId = ++syncRequestRef.current;
-    fetch(getFileApiUrl(filePath, "meta", sourceSessionId, undefined, executionEngine))
-      .then((r) => r.json())
-      .then((d: { size?: number; error?: string }) => {
-        if (!active || requestId !== syncRequestRef.current) return;
-        if (d.error) setError(d.error);
-        if (typeof d.size === "number") {
-          setSize(d.size);
-          if (!isPdf && d.size > DOCX_PREVIEW_MAX_BYTES) {
-            setError("DOCX too large for preview (>10MB)");
-          }
-        }
-      })
-      .catch((nextError) => {
-        if (active && requestId === syncRequestRef.current) setError(String(nextError));
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [executionEngine, filePath, isPdf, sourceSessionId]);
-
-  useEffect(() => {
-    setWatching(false);
-
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
-
-    if (!watchEnabled) return;
-
-    let active = true;
-    const synchronize = () => {
-      const requestId = ++syncRequestRef.current;
-      fetch(getFileApiUrl(filePath, "meta", sourceSessionId, undefined, executionEngine))
-        .then((r) => r.json())
-        .then((d: { size?: number; error?: string }) => {
-          if (!active || requestId !== syncRequestRef.current) return;
-          if (d.error) {
-            setError(d.error);
-            return;
-          }
-          if (typeof d.size === "number") {
-            setSize(d.size);
-            if (!isPdf && d.size > DOCX_PREVIEW_MAX_BYTES) {
-              setError("DOCX too large for preview (>10MB)");
-              return;
-            }
-          }
-          setError(null);
-          setBust((value) => value + 1);
-        })
-        .catch((nextError) => {
-          if (active && requestId === syncRequestRef.current) setError(String(nextError));
-        });
-    };
-
-    const es = new EventSource(getFileApiUrl(filePath, "watch", sourceSessionId, undefined, executionEngine));
-    esRef.current = es;
-
-    es.addEventListener("connected", () => {
-      setWatching(true);
-      synchronize();
-    });
-    es.addEventListener("change", (e) => {
-      syncRequestRef.current += 1;
-      try {
-        const d = JSON.parse((e as MessageEvent).data) as { size?: number };
-        if (typeof d.size === "number") {
-          setSize(d.size);
-          if (!isPdf && d.size > DOCX_PREVIEW_MAX_BYTES) {
-            setError("DOCX too large for preview (>10MB)");
-            return;
-          }
-        }
-      } catch { /* ignore */ }
-      setError(null);
-      setBust((b) => b + 1);
-    });
-    const markDisconnected = () => {
-      setWatching(false);
-    };
-    es.addEventListener("error", markDisconnected);
-    es.onerror = markDisconnected;
-
-    return () => {
-      active = false;
-      es.close();
-      if (esRef.current === es) esRef.current = null;
-    };
-  }, [executionEngine, filePath, isPdf, sourceSessionId, watchEnabled]);
-
-  return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-          padding: "4px 16px",
-          borderBottom: "1px solid var(--border)",
-          fontSize: 11,
-          color: "var(--text-dim)",
-          background: "var(--bg)",
-          flexShrink: 0,
-        }}
-      >
-        <span style={{ fontFamily: "var(--font-mono)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={filePath}>
-          {getRelativeFilePath(filePath, cwd)}
-        </span>
-        <span style={{ marginLeft: "auto" }}>{ext === "docx" ? "docx preview" : "pdf"}</span>
-        {size != null && <span>{formatSize(size)}</span>}
-        <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} />
-        <span
-          title={watching ? t("i18n.liveSync") : t("i18n.notWatching")}
-          style={{ display: "flex", alignItems: "center", gap: 4, color: watching ? "#4ade80" : "var(--text-dim)", flexShrink: 0 }}
-        >
-          <span
-            style={{
-              width: 7,
-              height: 7,
-              borderRadius: "50%",
-              background: watching ? "#4ade80" : "var(--border)",
-              display: "inline-block",
-              boxShadow: watching ? "0 0 4px #4ade80" : "none",
-            }}
-          />
-          {watching ? "live" : "static"}
-        </span>
-      </div>
-      <div style={{ flex: 1, minHeight: 0, background: "var(--bg-panel)" }}>
-        {error ? (
-          <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", padding: 24, color: "#f87171", fontSize: 13, textAlign: "center" }}>
-            {error}
-          </div>
-        ) : isPdf ? (
-          <PdfViewer key={`${executionEngine}:${sourceSessionId}:${filePath}`} url={previewUrl} initialPage={initialPage} />
-        ) : (
-          <iframe
-            key={previewUrl}
-            src={previewUrl}
-            sandbox="allow-same-origin"
-            title={t("i18n.previewFile", { file: getFileName(filePath) })}
-            style={{ width: "100%", height: "100%", border: "none", background: "#eef1f5" }}
-          />
-        )}
-      </div>
-    </div>
-  );
+  if (deduped.length < 2) return null;
+  const currentNorm = normalizeFilePathSlashes(currentFilePath);
+  const currentIndex = deduped.findIndex((item) => normalizeFilePathSlashes(item) === currentNorm);
+  const displayIndex = currentIndex >= 0 ? currentIndex + 1 : 1;
+  const prevIndex = currentIndex > 0 ? currentIndex - 1 : deduped.length - 1;
+  const nextIndex = currentIndex >= 0 && currentIndex < deduped.length - 1 ? currentIndex + 1 : 0;
+  return {
+    displayIndex,
+    total: deduped.length,
+    prevFile: deduped[prevIndex]!,
+    nextFile: deduped[nextIndex]!,
+  };
 }
 
 export function FileViewer({
@@ -1102,27 +274,36 @@ export function FileViewer({
   cwd,
   sourceSessionId,
   executionEngine,
+  connectionId,
   onOpenFile,
   onMentionLines,
   onAtMention,
+  onInsertReviewPrompt,
+  onSendReviewPrompt,
+  onGitChanged,
   gitRefreshKey,
+  diffFiles,
+  onSelectDiffFile,
   initialDisplayMode,
   initialState,
   initialPage,
+  initialLines,
   onStateChange,
-  watchEnabled = true,
+  watchEnabled: watchEnabledProp = true,
+  active = true,
 }: Props) {
+  const watchEnabled = watchEnabledProp && active;
   if (isImagePath(filePath)) {
-    return <ImageViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} executionEngine={executionEngine} watchEnabled={watchEnabled} />;
+    return <ImageViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} executionEngine={executionEngine} connectionId={connectionId} watchEnabled={watchEnabled} />;
   }
   if (isAudioPath(filePath)) {
-    return <AudioViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} executionEngine={executionEngine} watchEnabled={watchEnabled} />;
+    return <AudioViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} executionEngine={executionEngine} connectionId={connectionId} watchEnabled={watchEnabled} />;
   }
   if (isVideoPath(filePath)) {
-    return <VideoViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} executionEngine={executionEngine} watchEnabled={watchEnabled} />;
+    return <VideoViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} executionEngine={executionEngine} connectionId={connectionId} watchEnabled={watchEnabled} />;
   }
   if (isDocumentPreviewPath(filePath)) {
-    return <DocumentViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} executionEngine={executionEngine} initialPage={initialPage} watchEnabled={watchEnabled} />;
+    return <DocumentViewer filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} executionEngine={executionEngine} connectionId={connectionId} initialPage={initialPage} watchEnabled={watchEnabled} />;
   }
   return (
     <TextFileViewer
@@ -1130,14 +311,22 @@ export function FileViewer({
       cwd={cwd}
       sourceSessionId={sourceSessionId}
       executionEngine={executionEngine}
+      connectionId={connectionId}
       onOpenFile={onOpenFile}
       onMentionLines={onMentionLines}
       onAtMention={onAtMention}
+      onInsertReviewPrompt={onInsertReviewPrompt}
+      onSendReviewPrompt={onSendReviewPrompt}
+      onGitChanged={onGitChanged}
       gitRefreshKey={gitRefreshKey}
+      diffFiles={diffFiles}
+      onSelectDiffFile={onSelectDiffFile}
       initialDisplayMode={initialDisplayMode}
       initialState={initialState}
+      initialLines={initialLines}
       onStateChange={onStateChange}
       watchEnabled={watchEnabled}
+      active={active}
     />
   );
 }
@@ -1147,17 +336,32 @@ function TextFileViewer({
   cwd,
   sourceSessionId,
   executionEngine,
+  connectionId,
   onOpenFile,
   onMentionLines,
   onAtMention,
+  onInsertReviewPrompt,
+  onSendReviewPrompt,
+  onGitChanged,
   gitRefreshKey,
+  diffFiles,
+  onSelectDiffFile,
   initialDisplayMode,
   initialState,
+  initialLines,
   onStateChange,
   watchEnabled = true,
+  active = true,
 }: Props) {
+  const isPageVisible = useIsPageVisible();
   const { isDark } = useTheme();
+  const scanGuard = useNativeCodeScanGuard();
   const { t } = useI18n();
+  const isExcelFile = /\.(xlsx|xls|csv|tsv)$/i.test(filePath);
+  const [excelPreviewEnabled, setExcelPreviewEnabled] = useState(() =>
+    isEnhancementPluginEnabled("excel-sheet-preview"),
+  );
+  const [showExcelSource, setShowExcelSource] = useState(false);
   const [data, setData] = useState<FileData | null>(null);
   const [gitDiff, setGitDiff] = useState<GitFileDiffResponse | null>(null);
   const [gitDiffLoading, setGitDiffLoading] = useState(false);
@@ -1165,36 +369,24 @@ function TextFileViewer({
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [obsidianMarkdownViewerEnabled, setObsidianMarkdownViewerEnabled] = useState(
-    () => isEnhancementPluginEnabled("obsidian-markdown-viewer"),
-  );
-  const [copySourceStatus, setCopySourceStatus] = useState<"idle" | "copying" | "copied" | "failed">("idle");
-  const copySourceLabel = copySourceStatus === "copied"
-    ? "已复制"
-    : copySourceStatus === "failed"
-      ? "复制失败"
-      : copySourceStatus === "copying"
-        ? "复制中"
-        : "复制源码";
+  const [dirEntries, setDirEntries] = useState<Array<{ name: string; isDir: boolean; size?: number; modified?: string }> | null>(null);
   const requestedInitialDisplayMode = resolveInitialFileDisplayMode(initialState, initialDisplayMode);
-  const initialWrapLines = initialState?.wrapLines ?? false;
+  const initialWrapLines = resolveInitialWrapLines(initialState, filePath);
   const initialScrollTop = initialState?.scrollTop ?? 0;
   const initialScrollLeft = initialState?.scrollLeft ?? 0;
   const [displayMode, setDisplayMode] = useState<DisplayMode>(requestedInitialDisplayMode);
   const [wrapLines, setWrapLines] = useState(initialWrapLines);
   const [watching, setWatching] = useState(false);
-  const esRef = useRef<EventSource | null>(null);
   const contentRequestRef = useRef(0);
-  const viewerIdentityRef = useRef<{
-    filePath: string;
-    sourceSessionId?: string | null;
-    executionEngine?: "pi" | "codex";
-    cwd?: string;
-  } | null>(null);
-  viewerIdentityRef.current = { filePath, sourceSessionId, executionEngine, cwd };
   const gitDiffRequestRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const copySourceResetTimerRef = useRef<number | null>(null);
+  const [contentBox, setContentBox] = useState<HTMLDivElement | null>(null);
+  const attachContentBox = useCallback((element: HTMLDivElement | null) => {
+    contentRef.current = element;
+    setContentBox(element);
+  }, []);
+  const diffLayout = useDiffLayout(contentBox);
+  const [targetLines] = useState(initialLines);
   const autoDiffAppliedRef = useRef(false);
   const defaultPreviewEligibleRef = useRef(
     initialState === undefined && initialDisplayMode === undefined,
@@ -1209,112 +401,31 @@ function TextFileViewer({
   const onStateChangeRef = useRef(onStateChange);
   const [selectedLineRange, setSelectedLineRange] = useState<SelectedLineRange | null>(null);
 
-  onStateChangeRef.current = onStateChange;
-
   useEffect(() => {
-    const updatePluginState = (event?: Event) => {
-      const enabled = (event as CustomEvent<{ enabled?: boolean }> | undefined)?.detail?.enabled;
-      setObsidianMarkdownViewerEnabled(
-        typeof enabled === "boolean"
-          ? enabled
-          : isEnhancementPluginEnabled("obsidian-markdown-viewer"),
-      );
+    const handleExcelPreviewPreferenceChange = (event: Event) => {
+      const detail = (event as CustomEvent<{ enabled?: unknown }>).detail;
+      if (typeof detail?.enabled === "boolean") {
+        setExcelPreviewEnabled(detail.enabled);
+        return;
+      }
+      setExcelPreviewEnabled(isEnhancementPluginEnabled("excel-sheet-preview"));
     };
-    updatePluginState();
-    window.addEventListener("pi:obsidian-markdown-viewer-preferences-change", updatePluginState);
-    return () => window.removeEventListener("pi:obsidian-markdown-viewer-preferences-change", updatePluginState);
+    const unsubscribe = subscribeEnhancementPreferences(() => {
+      setExcelPreviewEnabled(isEnhancementPluginEnabled("excel-sheet-preview"));
+    });
+    window.addEventListener("pi:excel-sheet-preview-preferences-change", handleExcelPreviewPreferenceChange);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("pi:excel-sheet-preview-preferences-change", handleExcelPreviewPreferenceChange);
+    };
   }, []);
+
+  onStateChangeRef.current = onStateChange;
 
   const updateDisplayMode = useCallback((nextDisplayMode: DisplayMode) => {
     viewerStateRef.current.displayMode = nextDisplayMode;
     setDisplayMode(nextDisplayMode);
   }, []);
-
-  const copyMarkdownSource = useCallback(async () => {
-    if (!data) return;
-    const requestId = contentRequestRef.current;
-    const isSameViewer = () => (
-      viewerIdentityRef.current?.filePath === filePath
-      && viewerIdentityRef.current.sourceSessionId === sourceSessionId
-      && viewerIdentityRef.current.executionEngine === executionEngine
-      && viewerIdentityRef.current.cwd === cwd
-    );
-    const isStale = () => (
-      contentRequestRef.current !== requestId || !isSameViewer()
-    );
-    const stopIfStale = () => {
-      if (!isStale()) return false;
-      if (isSameViewer()) setCopySourceStatus("idle");
-      return true;
-    };
-    if (copySourceResetTimerRef.current !== null) {
-      window.clearTimeout(copySourceResetTimerRef.current);
-      copySourceResetTimerRef.current = null;
-    }
-    setCopySourceStatus("copying");
-    try {
-      let source = data.content;
-      let offset = data.nextOffset;
-      let truncated = data.truncated;
-      while (truncated) {
-        const response = await fetch(getFileApiUrl(filePath, "read", sourceSessionId, { offset }, executionEngine));
-        if (stopIfStale()) return;
-        if (!response.ok) throw new Error(`File read failed (${response.status})`);
-        const next = await response.json() as FileData & { error?: string };
-        if (stopIfStale()) return;
-        if (
-          next.error
-          || typeof next.content !== "string"
-          || typeof next.nextOffset !== "number"
-          || next.nextOffset <= offset
-        ) {
-          throw new Error(next.error || "File read did not advance");
-        }
-        source += next.content;
-        offset = next.nextOffset;
-        truncated = next.truncated;
-      }
-
-      let copied = false;
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        try {
-          await navigator.clipboard.writeText(source);
-          if (stopIfStale()) return;
-          copied = true;
-        } catch {
-          // Use the browser's synchronous clipboard fallback below.
-        }
-      }
-      if (stopIfStale()) return;
-      if (!copied && typeof document !== "undefined" && typeof document.execCommand === "function") {
-        const textarea = document.createElement("textarea");
-        textarea.value = source;
-        textarea.style.position = "fixed";
-        textarea.style.opacity = "0";
-        document.body.appendChild(textarea);
-        try {
-          textarea.select();
-          copied = document.execCommand("copy");
-        } finally {
-          textarea.remove();
-        }
-      }
-      if (stopIfStale()) return;
-      setCopySourceStatus(copied ? "copied" : "failed");
-    } catch {
-      if (stopIfStale()) return;
-      setCopySourceStatus("failed");
-    }
-
-    if (stopIfStale()) return;
-    if (copySourceResetTimerRef.current !== null) {
-      window.clearTimeout(copySourceResetTimerRef.current);
-    }
-    copySourceResetTimerRef.current = window.setTimeout(() => {
-      if (isSameViewer()) setCopySourceStatus("idle");
-      copySourceResetTimerRef.current = null;
-    }, 1500);
-  }, [cwd, data, executionEngine, filePath, sourceSessionId]);
 
   const toggleWrapLines = useCallback(() => {
     setWrapLines((current) => {
@@ -1335,11 +446,6 @@ function TextFileViewer({
     viewerStateRef.current = nextState;
     scrollRestorePendingRef.current = true;
     autoDiffAppliedRef.current = false;
-    setCopySourceStatus("idle");
-    if (copySourceResetTimerRef.current !== null) {
-      window.clearTimeout(copySourceResetTimerRef.current);
-      copySourceResetTimerRef.current = null;
-    }
     setDisplayMode(requestedInitialDisplayMode);
     setWrapLines(initialWrapLines);
 
@@ -1357,14 +463,31 @@ function TextFileViewer({
 
   const fetchContent = useCallback((filePath: string, offset = 0) => {
     const requestId = ++contentRequestRef.current;
-    return fetch(getFileApiUrl(filePath, "read", sourceSessionId, { offset: offset || undefined }, executionEngine))
+    return fetch(getFileApiUrl(filePath, "read", sourceSessionId, { offset: offset || undefined }, executionEngine, connectionId))
       .then((r) => r.json())
-      .then((d: FileData & { error?: string }) => {
+      .then(async (d: FileData & { error?: string }) => {
         if (requestId !== contentRequestRef.current) return null;
+        if (d.error === "Not a file" && offset === 0) {
+          try {
+            const listResp = await fetch(getFileApiUrl(filePath, "list", sourceSessionId, undefined, executionEngine, connectionId));
+            const listData = await listResp.json() as { entries?: Array<{ name: string; isDir: boolean; size?: number; modified?: string }>; error?: string };
+            if (requestId !== contentRequestRef.current) return null;
+            if (listResp.ok && Array.isArray(listData.entries)) {
+              setError(null);
+              setData(null);
+              setDirEntries(listData.entries);
+              return null;
+            }
+          } catch {
+            // Fall through to showing the original error
+          }
+        }
         if (d.error) {
+          setDirEntries(null);
           setError(d.error);
           return null;
         }
+        setDirEntries(null);
         setError(null);
         setData((current) => offset && current
           ? { ...d, content: current.content + d.content }
@@ -1373,10 +496,11 @@ function TextFileViewer({
       })
       .catch((e) => {
         if (requestId !== contentRequestRef.current) return null;
+        setDirEntries(null);
         setError(String(e));
         return null;
       });
-  }, [executionEngine, sourceSessionId]);
+  }, [executionEngine, connectionId, sourceSessionId]);
 
   const fetchGitDiff = useCallback(async (targetPath: string) => {
     const requestId = ++gitDiffRequestRef.current;
@@ -1392,6 +516,7 @@ function TextFileViewer({
       const params = new URLSearchParams({ cwd, path: targetPath });
       if (sourceSessionId) params.set("sessionId", sourceSessionId);
       if (executionEngine) params.set("engine", executionEngine);
+      if (connectionId && connectionId !== "legacy") params.set("connectionId", connectionId);
       const response = await fetch(`/api/git/diff?${params.toString()}`);
       const next = await response.json() as GitFileDiffResponse & { error?: string };
       if (requestId !== gitDiffRequestRef.current) return;
@@ -1404,16 +529,16 @@ function TextFileViewer({
         setGitDiffResolved(true);
       }
     }
-  }, [cwd, executionEngine, sourceSessionId]);
+  }, [cwd, executionEngine, connectionId, sourceSessionId]);
 
   // Reset and load the file itself when its identity changes. Live watching is
   // managed separately so pausing it never clears the displayed content.
   useEffect(() => {
-    viewerIdentityRef.current = { filePath, sourceSessionId, executionEngine, cwd };
     let active = true;
     setLoading(true);
     setError(null);
     setData(null);
+    setDirEntries(null);
     setGitDiff(null);
     setGitDiffResolved(false);
     setWatching(false);
@@ -1425,63 +550,36 @@ function TextFileViewer({
     return () => {
       active = false;
       contentRequestRef.current++;
-      if (
-        viewerIdentityRef.current?.filePath === filePath
-        && viewerIdentityRef.current.sourceSessionId === sourceSessionId
-        && viewerIdentityRef.current.executionEngine === executionEngine
-        && viewerIdentityRef.current.cwd === cwd
-      ) {
-        viewerIdentityRef.current = null;
-      }
-      if (copySourceResetTimerRef.current !== null) {
-        window.clearTimeout(copySourceResetTimerRef.current);
-        copySourceResetTimerRef.current = null;
-      }
     };
-  }, [cwd, executionEngine, fetchContent, filePath, sourceSessionId]);
+  }, [cwd, executionEngine, connectionId, fetchContent, filePath, sourceSessionId]);
 
-  useEffect(() => {
-    setWatching(false);
-
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
-
-    if (!watchEnabled) return;
-
-    const synchronize = () => {
-      void fetchContent(filePath);
-      void fetchGitDiff(filePath);
-    };
-
-    const es = new EventSource(getFileApiUrl(filePath, "watch", sourceSessionId, undefined, executionEngine));
-    esRef.current = es;
-
-    es.addEventListener("connected", () => {
-      setWatching(true);
-      // The server emits connected only after its watcher exists. Reading now
-      // closes the gap between the last snapshot and live events.
-      synchronize();
-    });
-
-    es.addEventListener("change", synchronize);
-
-    const markDisconnected = () => {
-      setWatching(false);
-    };
-    es.addEventListener("error", markDisconnected);
-    es.onerror = markDisconnected;
-
-    return () => {
-      es.close();
-      if (esRef.current === es) esRef.current = null;
-    };
-  }, [executionEngine, filePath, fetchContent, fetchGitDiff, sourceSessionId, watchEnabled]);
-
-  useEffect(() => {
+  const synchronizeText = useCallback(() => {
+    void fetchContent(filePath);
     void fetchGitDiff(filePath);
-  }, [fetchGitDiff, filePath, gitRefreshKey]);
+  }, [fetchContent, fetchGitDiff, filePath]);
+
+  useFileWatch({
+    filePath: dirEntries === null ? filePath : "",
+    sourceSessionId,
+    executionEngine,
+    connectionId,
+    watchEnabled,
+    isPageVisible,
+    onConnected: () => setWatching(true),
+    onDisconnected: () => setWatching(false),
+    onChange: (_fp) => {
+      synchronizeText();
+    },
+  });
+
+  const diffReadForRef = useRef<{ key: unknown; read: typeof fetchGitDiff; path: string } | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    const seen = diffReadForRef.current;
+    if (seen && seen.key === gitRefreshKey && seen.read === fetchGitDiff && seen.path === filePath) return;
+    diffReadForRef.current = { key: gitRefreshKey, read: fetchGitDiff, path: filePath };
+    void fetchGitDiff(filePath);
+  }, [active, fetchGitDiff, filePath, gitRefreshKey]);
 
   useEffect(() => {
     // HTML gets the same rendered-first treatment as markdown: a generated page
@@ -1533,6 +631,33 @@ function TextFileViewer({
   const isMarkdown = language === "markdown";
   const hasPreview = !data?.truncated && (isHtml || isMarkdown);
   const effectiveDisplayMode = isDeletedDiff ? "diff" : displayMode;
+  const [fallbackDiffFiles, setFallbackDiffFiles] = useState<string[]>([]);
+  useEffect(() => {
+    if (diffFiles !== undefined || effectiveDisplayMode !== "diff" || !cwd) return;
+    const caps = getCachedWebUserCapabilities();
+    if (caps.loaded && !caps.permissions.allowGit) return;
+    let cancelled = false;
+    const params = new URLSearchParams({ cwd });
+    if (sourceSessionId) params.set("sessionId", sourceSessionId);
+    if (executionEngine) params.set("engine", executionEngine);
+    if (connectionId && connectionId !== "legacy") params.set("connectionId", connectionId);
+    fetch(`/api/git/status?${params.toString()}`)
+      .then((res) => (res.ok ? res.json() as Promise<GitStatusResponse> : null))
+      .then((status) => {
+        if (!cancelled && status?.isGitRepository) {
+          setFallbackDiffFiles(status.files.map((item) => item.filePath));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setFallbackDiffFiles([]);
+      });
+    return () => { cancelled = true; };
+  }, [connectionId, cwd, diffFiles, effectiveDisplayMode, executionEngine, gitRefreshKey, sourceSessionId]);
+  const diffNav = useMemo(
+    () => (effectiveDisplayMode === "diff" ? resolveDiffNavigation(diffFiles ?? fallbackDiffFiles, filePath) : null),
+    [diffFiles, effectiveDisplayMode, fallbackDiffFiles, filePath],
+  );
+  const showExcelPreview = isExcelFile && excelPreviewEnabled && !showExcelSource && effectiveDisplayMode === "source";
   const useLightweightSource = sourceLines.length > SOURCE_HIGHLIGHT_MAX_LINES
     && !(effectiveDisplayMode === "diff" && hasGitDiff)
     && !(effectiveDisplayMode === "preview" && hasPreview);
@@ -1541,40 +666,44 @@ function TextFileViewer({
   // unrelated re-renders (panel open/close, selection changes) reuse them as-is.
   const highlightedSource = useMemo(
     () => (
-      <SyntaxHighlighter
-        className={wrapLines ? "file-source-view is-wrapped" : "file-source-view"}
-        language={language === "text" ? "plaintext" : language}
-        style={isDark ? vscDarkPlus : vs}
-        showLineNumbers
-        lineNumberStyle={{
-          ...FILE_LINE_NUMBER_STYLE,
-        }}
-        customStyle={{
-          margin: 0,
-          padding: 0,
-          border: 0,
-          background: "var(--bg)",
-          ...FILE_CODE_STYLE,
-          width: wrapLines ? "100%" : "max-content",
-          minWidth: "100%",
-          minHeight: "100%",
-          overflow: "visible",
-        }}
-        codeTagProps={{
-          style: {
-            fontFamily: "var(--font-mono)",
-            overflowWrap: wrapLines ? "anywhere" : "normal",
-          },
-        }}
-        renderer={(rendererProps) => (
-          <SourceCodeRenderer {...rendererProps} wrapLines={wrapLines} />
-        )}
-        wrapLongLines={wrapLines}
-      >
-        {viewerContent}
-      </SyntaxHighlighter>
+      <NativeCodeScanGuardContext.Provider value={scanGuard}>
+        <SyntaxHighlighter
+          PreTag={NativeCodePre}
+          className={wrapLines ? "file-source-view is-wrapped" : "file-source-view"}
+          language={language === "text" ? "plaintext" : language}
+          style={isDark ? vscDarkPlus : vs}
+          showLineNumbers
+          lineNumberStyle={{
+            ...FILE_LINE_NUMBER_STYLE,
+          }}
+          customStyle={{
+            margin: 0,
+            padding: 0,
+            border: 0,
+            background: "var(--bg)",
+            ...FILE_CODE_STYLE,
+            width: wrapLines ? "100%" : "max-content",
+            minWidth: "100%",
+            minHeight: "100%",
+            overflow: "visible",
+          }}
+          codeTagProps={{
+            ...scanGuard,
+            style: {
+              fontFamily: "var(--font-mono)",
+              overflowWrap: wrapLines ? "anywhere" : "normal",
+            },
+          }}
+          renderer={(rendererProps) => (
+            <SourceCodeRenderer {...rendererProps} wrapLines={wrapLines} targetLines={targetLines} />
+          )}
+          wrapLongLines={wrapLines}
+        >
+          {viewerContent}
+        </SyntaxHighlighter>
+      </NativeCodeScanGuardContext.Provider>
     ),
-    [isDark, language, viewerContent, wrapLines],
+    [isDark, language, scanGuard, targetLines, viewerContent, wrapLines],
   );
   const lightweightSourceLines = useMemo(
     () => useLightweightSource ? sourceLines.map((line, lineIndex) => (
@@ -1655,7 +784,7 @@ function TextFileViewer({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [displayMode, mentionLineRange, onMentionLines]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!scrollRestorePendingRef.current || loading) return;
     if (error && !isDeletedDiff) return;
     if (requestedInitialDisplayMode === "diff" && !gitDiffResolved) return;
@@ -1664,25 +793,37 @@ function TextFileViewer({
     const content = contentRef.current;
     if (!content) return;
 
+    if (targetLines && effectiveDisplayMode === "source") {
+      if (scrollToSourceLines(content, targetLines)) {
+        scrollRestorePendingRef.current = false;
+        return;
+      }
+      if (data?.truncated) return;
+    }
+
     content.scrollTop = viewerStateRef.current.scrollTop;
     content.scrollLeft = viewerStateRef.current.scrollLeft;
     scrollRestorePendingRef.current = false;
   }, [
     data?.content,
+    data?.truncated,
     displayMode,
+    effectiveDisplayMode,
     error,
     gitDiffResolved,
     hasGitDiff,
     isDeletedDiff,
     loading,
     requestedInitialDisplayMode,
+    targetLines,
   ]);
 
+  const targetLineLoaded = !targetLines || !data?.truncated || sourceLines.length > targetLines.start;
   useEffect(() => {
-    if (loading || error || !data) return;
-    const sync = (window as Window & { __PI_ENH_SYNC_FILE_VIEWER__?: () => void }).__PI_ENH_SYNC_FILE_VIEWER__;
-    sync?.();
-  }, [filePath, loading, error, data]);
+    if (targetLineLoaded || error || !scrollRestorePendingRef.current || loadingMore || !data?.truncated) return;
+    setLoadingMore(true);
+    void fetchContent(filePath, data.nextOffset).finally(() => setLoadingMore(false));
+  }, [data, error, fetchContent, filePath, loadingMore, targetLineLoaded]);
 
   if (loading || (requestedInitialDisplayMode === "diff" && gitDiffLoading && !data)) {
     return (
@@ -1692,11 +833,101 @@ function TextFileViewer({
     );
   }
 
+  if (dirEntries !== null) {
+    const parentDir = getFileDirectory(filePath);
+    const canGoParent = Boolean(parentDir && parentDir !== filePath && parentDir !== "/");
+    return (
+      <div
+        className="file-viewer-shell"
+        data-file-viewer-directory="true"
+        style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden", position: "relative" }}
+      >
+        <div
+          className="file-viewer-toolbar"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "5px 12px",
+            borderBottom: "1px solid var(--border)",
+            fontSize: 11,
+            color: "var(--text-dim)",
+            background: "var(--bg)",
+            flexShrink: 0,
+          }}
+        >
+          <span className="file-viewer-path" style={{ fontFamily: "var(--font-mono)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={filePath}>
+            {filePath}
+          </span>
+          <span className="file-viewer-meta" style={{ flexShrink: 0 }}>{dirEntries.length} 项</span>
+          <div style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+            {canGoParent && onOpenFile && (
+              <button
+                type="button"
+                className="file-viewer-mode-button"
+                title={parentDir}
+                onClick={() => onOpenFile(parentDir)}
+              >
+                上级
+              </button>
+            )}
+            <button
+              type="button"
+              className="file-viewer-mode-button"
+              onClick={() => { void fetchContent(filePath); }}
+            >
+              刷新
+            </button>
+          </div>
+        </div>
+        <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "6px 8px" }}>
+          {dirEntries.length === 0 ? (
+            <div style={{ padding: "24px 12px", textAlign: "center", color: "var(--text-dim)", fontSize: 12 }}>
+              空目录
+            </div>
+          ) : (
+            dirEntries.map((entry) => {
+              const targetPath = joinFilePath(filePath, entry.name);
+              return (
+                <button
+                  key={`${entry.isDir ? "d" : "f"}:${entry.name}`}
+                  type="button"
+                  data-dir-entry={entry.name}
+                  data-dir-entry-kind={entry.isDir ? "dir" : "file"}
+                  onClick={() => onOpenFile?.(targetPath)}
+                  style={{
+                    width: "100%",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    padding: "6px 8px",
+                    border: "none",
+                    borderRadius: 6,
+                    background: "transparent",
+                    color: "var(--text)",
+                    fontSize: 12.5,
+                    textAlign: "left",
+                    cursor: onOpenFile ? "pointer" : "default",
+                  }}
+                >
+                  <span style={{ flexShrink: 0, display: "inline-flex", alignItems: "center" }}>
+                    {entry.isDir ? <FolderIcon size={14} /> : getFileIcon(entry.name, 14)}
+                  </span>
+                  <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {entry.name}{entry.isDir ? "/" : ""}
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </div>
+    );
+  }
+
   if (error && !isDeletedDiff) {
     return (
-      <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "#f87171", fontSize: 13 }}>
-        {error}
-      </div>
+      <FileLoadError error={error} onRetry={() => { void fetchContent(filePath); }} fill />
     );
   }
 
@@ -1774,28 +1005,56 @@ function TextFileViewer({
             </div>
           )}
 
-        <div className="file-viewer-actions">
-          {isMarkdown && obsidianMarkdownViewerEnabled && (
+          {diffNav && (onSelectDiffFile || onOpenFile) && (
+            <div className="file-viewer-diff-nav" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <button
+                type="button"
+                data-diff-prev-file="true"
+                className="file-viewer-mode-button"
+                title="上一个变更文件"
+                onClick={() => (onSelectDiffFile ? onSelectDiffFile(diffNav.prevFile) : onOpenFile?.(diffNav.prevFile))}
+              >
+                上一变更
+              </button>
+              <span
+                data-diff-file-index="true"
+                style={{ fontSize: 11, color: "var(--text-dim)", fontVariantNumeric: "tabular-nums", padding: "0 2px", whiteSpace: "nowrap" }}
+              >
+                {diffNav.displayIndex}/{diffNav.total}
+              </span>
+              <button
+                type="button"
+                data-diff-next-file="true"
+                className="file-viewer-mode-button"
+                title="下一个变更文件"
+                onClick={() => (onSelectDiffFile ? onSelectDiffFile(diffNav.nextFile) : onOpenFile?.(diffNav.nextFile))}
+              >
+                下一变更
+              </button>
+            </div>
+          )}
+
+          {isExcelFile && excelPreviewEnabled && (
             <button
               type="button"
-              onClick={() => void copyMarkdownSource()}
-              title="复制源码全文"
-              aria-label={copySourceLabel}
-              disabled={copySourceStatus === "copying"}
-              className="file-viewer-icon-button"
+              className="file-viewer-mode-button pi-enh-excel-switch-btn pi-enh-excel-btn"
+              data-action="toggle-source"
+              data-testid="excel-source-toggle"
+              aria-pressed={showExcelPreview}
+              onClick={() => {
+                if (showExcelPreview) {
+                  setShowExcelSource(true);
+                  return;
+                }
+                setShowExcelSource(false);
+                if (effectiveDisplayMode !== "source") updateDisplayMode("source");
+              }}
             >
-              {copySourceStatus === "copied" ? (
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
-              ) : (
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
-              )}
+              {showExcelPreview ? "文本源码" : "📊 表格预览"}
             </button>
           )}
+
+        <div className="file-viewer-actions">
           {(onAtMention || onMentionLines) && (
               <button
                 type="button"
@@ -1822,7 +1081,7 @@ function TextFileViewer({
                 <MentionIcon />
               </button>
             )}
-            {effectiveDisplayMode === "source" && (
+            {(effectiveDisplayMode === "source" || (effectiveDisplayMode === "diff" && diffLayout === "stacked")) && (
               <>
                 <button
                   type="button"
@@ -1847,7 +1106,7 @@ function TextFileViewer({
             )}
           </div>
 
-          {!isDeletedDiff && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} />}
+          {!isDeletedDiff && <DownloadLink filePath={filePath} sourceSessionId={sourceSessionId} executionEngine={executionEngine} connectionId={connectionId} />}
         </div>
       </div>
 
@@ -1883,19 +1142,58 @@ function TextFileViewer({
 
       {/* Content area */}
       <div
-        ref={contentRef}
+        ref={attachContentBox}
         className="file-viewer-content"
-        data-dom-feedback-file-path={filePath}
         onScroll={(event) => {
           viewerStateRef.current.scrollTop = event.currentTarget.scrollTop;
           viewerStateRef.current.scrollLeft = event.currentTarget.scrollLeft;
         }}
         style={{ flex: 1, overflow: "auto", background: "var(--bg)", paddingBottom: data?.truncated ? 48 : undefined }}
       >
-        {effectiveDisplayMode === "diff" && hasGitDiff ? (
-          <DiffView patch={gitDiff.patch!} />
+        {showExcelPreview ? (
+          <ExcelSheetPreview
+            key={JSON.stringify([filePath, sourceSessionId ?? "", executionEngine ?? "", connectionId ?? ""])}
+            filePath={filePath}
+            downloadUrl={getFileApiUrl(filePath, "download", sourceSessionId, undefined, executionEngine, connectionId)}
+            onShowSource={() => setShowExcelSource(true)}
+          />
+        ) : effectiveDisplayMode === "diff" && hasGitDiff ? (
+          <DiffView
+            patch={gitDiff.patch!}
+            relativePath={getRelativeFilePath(filePath, cwd)}
+            wrapLines={wrapLines}
+            layout={diffLayout}
+            canMutateHunks={Boolean(cwd) && executionEngine !== "codex"}
+            onMutateHunk={async (action, hunkIndex) => {
+              if (!cwd) throw new Error("工作区路径不可用");
+              const response = await fetch("/api/git/hunk", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  cwd,
+                  path: filePath,
+                  action,
+                  hunkIndex,
+                  patch: gitDiff.patch,
+                }),
+              });
+              let payload: { error?: string } | null = null;
+              try {
+                payload = await response.json();
+              } catch {
+                payload = null;
+              }
+              if (!response.ok) {
+                throw new Error(payload?.error || `操作失败 (HTTP ${response.status})`);
+              }
+              await Promise.all([fetchGitDiff(filePath), fetchContent(filePath)]);
+              onGitChanged?.();
+            }}
+            onInsertReviewPrompt={onInsertReviewPrompt}
+            onSendReviewPrompt={onSendReviewPrompt}
+          />
         ) : isHtml && effectiveDisplayMode === "preview" ? (
-          <DomFeedbackPreview content={content} filePath={filePath} title={t("i18n.htmlPreview")} />
+          <iframe srcDoc={content} sandbox="allow-scripts" title={t("i18n.htmlPreview")} style={{ width: "100%", height: "100%", border: "none", background: "var(--bg)" }} />
         ) : isMarkdown && effectiveDisplayMode === "preview" ? (
           <div
             className="markdown-body markdown-file-preview"
@@ -1908,9 +1206,9 @@ function TextFileViewer({
               urlTransform={markdownUrlTransform}
               components={{
                 code({ className, children, ...props }) {
+                  delete props.node;
                   if (isMarkdownMathCode(className)) {
-                    delete props.node;
-                    return <code className={className} {...props}>{children}</code>;
+                    return <code className={className} {...props} {...scanGuard}>{children}</code>;
                   }
                   const lang = className?.replace("language-", "").toLowerCase() ?? "";
                   const raw = String(children);
@@ -1919,10 +1217,13 @@ function TextFileViewer({
                     if (lang === "mermaid") {
                       return <MermaidBlock code={raw.replace(/\n$/, "")} defaultPreview />;
                     }
+                    if (isPlantUmlLang(lang)) {
+                      return <PlantUmlBlock code={raw.replace(/\n$/, "")} lang={lang} />;
+                    }
                     return <CodeBlock code={raw.replace(/\n$/, "")} lang={lang} />;
                   }
                   return (
-                    <code className={className} {...props}>
+                    <code className={className} {...props} {...scanGuard}>
                       {children}
                     </code>
                   );
@@ -1935,19 +1236,29 @@ function TextFileViewer({
                 a({ href, children, ...props }) {
                   delete props.node;
                   const linkedFile = onOpenFile
-                    ? resolveLocalFileHref(href, markdownDirectory, cwd ?? markdownDirectory)
+                    ? resolveLocalFileLink(href, markdownDirectory, cwd ?? markdownDirectory)
                     : null;
                   if (!linkedFile || !onOpenFile) {
-                    return <a href={href} {...props}>{children}</a>;
+                    const safeHref = sanitizeMarkdownHref(href, { allowFileScheme: false });
+                    const isExternal = isExternalHttpHref(safeHref);
+                    return (
+                      <a
+                        href={safeHref}
+                        {...(isExternal ? { target: "_blank", rel: "noopener noreferrer" } : {})}
+                        {...props}
+                      >
+                        {children}
+                      </a>
+                    );
                   }
 
                   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
                     if (!shouldOpenLocalFileInApp(event)) return;
                     event.preventDefault();
-                    onOpenFile(linkedFile, parsePdfPageFragment(href) ?? undefined);
+                    onOpenFile(linkedFile.path, linkedFile.target);
                   };
 
-                  return <a href={href} {...props} onClick={handleClick}>{children}</a>;
+                  return <a href={sanitizeMarkdownHref(href, { allowFileScheme: true })} {...props} onClick={handleClick}>{children}</a>;
                 },
                 img({ src, alt, ...props }) {
                   delete props.node;
@@ -1955,8 +1266,8 @@ function TextFileViewer({
                     ? resolveLocalFileHref(src, markdownDirectory, cwd ?? markdownDirectory)
                     : null;
                   const imageSrc = imagePath
-                    ? getFileApiUrl(imagePath, "read", sourceSessionId, undefined, executionEngine)
-                    : src;
+                    ? getFileApiUrl(imagePath, "read", sourceSessionId, undefined, executionEngine, connectionId)
+                    : sanitizeMarkdownImageSrc(typeof src === "string" ? src : undefined);
                   // Dynamic local paths are served directly by the file API.
                   // eslint-disable-next-line @next/next/no-img-element
                   return <img src={imageSrc} alt={alt ?? ""} loading="lazy" {...props} />;

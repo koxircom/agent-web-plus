@@ -1,5 +1,7 @@
 "use client";
 
+import { NativeCodeScanPre } from "./NativeCodeScanPre";
+
 import { useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { AnsiText } from "@/components/AnsiText";
@@ -130,9 +132,9 @@ export function ExtensionWidgets({ widgets }: { widgets: ExtensionWidgetItem[] }
                 aria-labelledby={triggerId}
               >
                 <div className="extension-widget-panel-heading">{widget.key}</div>
-                <pre className="extension-widget-content">
+                <NativeCodeScanPre className="extension-widget-content">
                   <AnsiText text={formatExtensionWidgetContent(widget.lines)} />
-                </pre>
+                </NativeCodeScanPre>
               </section>
             );
           })()}

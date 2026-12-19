@@ -43,6 +43,11 @@ class RuntimeUpdate:
 
     def probe(self):
         installed, running, status = None, None, 'unknown'
+        # A socket accessed through another process's root belongs to a
+        # different mount namespace. This container's CLI cannot establish
+        # either the target's installed CLI or its daemon version.
+        if self.control_socket and self.control_socket.startswith('/proc/1/root/'):
+            return {'installed': None, 'running': None, 'status': 'unknown'}
         try:
             match = re.fullmatch(r'codex-cli (\S+)', self.command(['--version']).stdout.strip())
             installed = version(match[1]) if match else None

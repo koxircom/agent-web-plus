@@ -1,0 +1,45 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createJiti } = require('jiti');
+
+const jiti = createJiti(__filename, { tsconfigPaths: true });
+const { createSessionBatchStateController } = jiti(path.join(__dirname, '../../lib/session-batch-store.ts'));
+
+const sessionActions = fs.readFileSync(path.join(__dirname, '../../lib/session-row-menu-actions.ts'), 'utf8');
+const rowMenu = fs.readFileSync(path.join(__dirname, '../../components/SessionRowMenu.tsx'), 'utf8');
+
+test('legacy floating batch-delete pill/modal are retired while React owns controls and native batch state notifies changes', () => {
+  assert.doesNotMatch(sessionActions, /function\s+(?:syncBatchDeleteJobEntry|openBatchDeleteJobModal|removeBatchDeleteJobEntry|openBatchDeleteModal)\s*\(/);
+  assert.match(rowMenu, /EXECUTE_BATCH_DELETE_SESSIONS/);
+  assert.match(sessionActions, /createSessionBatchStateController/);
+  assert.match(sessionActions, /SET_SESSION_BATCH_MODE/);
+
+  const events = [];
+  let inFlight = false;
+  let batchMode = false;
+  const origCustomEvent = globalThis.CustomEvent;
+  globalThis.CustomEvent = class CustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail; } };
+  try {
+    const ctrl = createSessionBatchStateController({
+      win: { dispatchEvent: (ev) => events.push(ev.type) },
+      doc: {},
+      isPluginEnabled: () => true,
+      getLatestKnownSessionGroups: () => [],
+      getSelectedSessionBatchIds: () => new Set(['s1']),
+      getBatchMode: () => batchMode,
+      setBatchMode: (v) => { batchMode = Boolean(v); },
+      getBatchDeleteInFlight: () => inFlight,
+    });
+    ctrl.notifyNativeSessionBatchState();
+    ctrl.notifyNativeSessionBatchState();
+    assert.deepEqual(events, ['pi-web:session-batch-change'], 'identical snapshot does not re-dispatch');
+    inFlight = true;
+    ctrl.notifyNativeSessionBatchState();
+    assert.equal(events.length, 2, 'busy state change dispatches to native React controls');
+  } finally {
+    globalThis.CustomEvent = origCustomEvent;
+  }
+});

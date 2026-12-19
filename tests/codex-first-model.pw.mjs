@@ -66,7 +66,7 @@ const bridgeServer = http.createServer(async (req, res) => {
   if (pathname === "/api/projects") {
     res.writeHead(200, { "Content-Type": "application/json" });
     res.end(JSON.stringify({
-      projects: [{ key: "work", name: "Work", cwd: "/home/koxir/Work" }]
+      projects: [{ key: "work", name: "Work", cwd: "/home/test/Work" }]
     }));
     return;
   }
@@ -221,7 +221,7 @@ const bundle = await esbuild.build({
                 chatInputRef={chatInputRef}
                 session={null}
                 executionEngine="codex"
-                newSessionCwd="/home/koxir/Work"
+                newSessionCwd="/home/test/Work"
                 newSessionDraftKey="test-draft-new"
               />
             </div>
@@ -304,7 +304,7 @@ const appServer = http.createServer(async (req, res) => {
     for await (const chunk of req) raw += chunk;
     const body = JSON.parse(raw);
     try {
-      const result = await createCodexSession(body.cwd || "/home/koxir/Work", body);
+      const result = await createCodexSession(body.cwd || "/home/test/Work", body);
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify(result));
     } catch (e) {
@@ -389,6 +389,19 @@ const appServer = http.createServer(async (req, res) => {
     return;
   }
 
+  // Connection telemetry is a real auxiliary endpoint; acknowledge without
+  // changing the first-model scenario or recording message content.
+  if (pathname === "/api/diagnostics/connections" && req.method === "POST") {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    assert.ok(Array.isArray(body.events));
+    assert.ok(body.events.every(event => event.source === "browser"));
+    res.writeHead(202, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ accepted: body.events.length }));
+    return;
+  }
+
   // Passive auxiliary queries
   if (["/api/skills", "/api/plugins/check", "/api/mcp", "/api/project-trust"].some((p) => pathname.startsWith(p))) {
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -428,11 +441,11 @@ async function testPage(options) {
         return route.continue();
       }
       if(p==='/api/execution-engines')return route.continue();
-      if(p==='/api/execution-engines/check')return json({connected:true,projects:[{cwd:'/home/koxir/Work'}]});
-      if(p==='/api/cwd/validate')return json({valid:true,cwd:'/home/koxir/Work',exists:true});
+      if(p==='/api/execution-engines/check')return json({connected:true,projects:[{cwd:'/home/test/Work'}]});
+      if(p==='/api/cwd/validate')return json({valid:true,cwd:'/home/test/Work',exists:true});
       if(p==='/api/sessions')return json({sessions:[]});
-      if(p==='/api/worktrees')return json({isGit:false,projectRoot:'/home/koxir/Work',worktrees:[]});
-      if(p.startsWith('/api/files/'))return json({entries:[],path:'/home/koxir/Work'});
+      if(p==='/api/worktrees')return json({isGit:false,projectRoot:'/home/test/Work',worktrees:[]});
+      if(p.startsWith('/api/files/'))return json({entries:[],path:'/home/test/Work'});
       if(p==='/api/git/status')return json({isGitRepository:false,files:[]});
       if(p==='/api/enhancement-state')return route.fulfill({status:200,headers:{'x-pi-enhancement-state':'absent'}});
       return json({success:true,data:{},skills:[],tools:[],models:[],sessions:[],projects:[]});
@@ -447,7 +460,7 @@ try {
     nextProcess=spawn(process.execPath,[load.resolve('next/dist/bin/next'),'start','-H','127.0.0.1','-p',String(port)],{cwd:root,env:{...process.env,PI_AGENT_DIR:tempAgentDir,PI_CODING_AGENT_DIR:tempAgentDir,PI_WEB_PASSWORD:password,NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe']});
     nextProcess.stdout.on('data',x=>nextLog+=x);nextProcess.stderr.on('data',x=>nextLog+=x);
     let ready=false;for(let i=0;i<100;i++){if(nextProcess.exitCode!==null)throw Error(nextLog);try{if((await fetch(origin+'/login')).ok){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,200));}assert(ready,nextLog);
-    baseUrl=origin+'/?engine=codex&cwd='+encodeURIComponent('/home/koxir/Work');
+    baseUrl=origin+'/?engine=codex&cwd='+encodeURIComponent('/home/test/Work');
   }
   // Scenario 1: Desktop Viewport (1280x800)
   {
@@ -607,6 +620,30 @@ try {
     assert.equal(sentPrompts[0].effort, "low", "延迟创建期间切换的思考深度必须在首发中确认生效");
 
     caseResults.push({viewport:1280,scenario:'selection-during-creation',sent:[...sentPrompts],pageErrors:pageErrors.map(e=>e.message)});
+    let releaseModels;
+    const modelGate = new Promise(resolve => { releaseModels = resolve; });
+    await page.route('**/api/models?*', async route => { await modelGate; await route.continue(); });
+    await page.goto(baseUrl);
+    sentPrompts.length = 0;
+    const draft = page.locator('textarea').first();
+    await draft.waitFor({ state: 'visible' });
+    await draft.fill('Remembered new session selection');
+    await page.locator('button.chat-composer-send,button[aria-label="发送"]').first().click();
+    await page.waitForFunction(() => document.querySelector('textarea')?.value.includes('Remembered new session selection'));
+    assert.equal(sentPrompts.length, 0, 'A pending model catalog must not send with a different model');
+    releaseModels();
+    await page.waitForFunction(() => document.body.innerText.includes('5.6'), null, { timeout: 15000 });
+    await page.waitForFunction(() => {
+      const selection = JSON.parse(localStorage.getItem('pi-new-session-model-codex-v1') || 'null');
+      return selection?.modelId === 'gpt-5.6-luna' && selection?.thinkingLevel === 'low';
+    });
+    await page.locator('button.chat-composer-send,button[aria-label="发送"]').first().click();
+    const deadline = Date.now() + 10000;
+    while (!sentPrompts.length && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(sentPrompts.length, 1);
+    assert.equal(sentPrompts[0].model, 'gpt-5.6-luna');
+    assert.equal(sentPrompts[0].effort, 'low');
+    caseResults.push({viewport:1280,scenario:'remembered-new-session',sent:[...sentPrompts]});
     await page.close();
     console.log("✅ Playwright Scenario 3 passed: 创建被 gate 延迟 -> 选 5.6/low -> 释放 gate -> 唯一 send 确认为 5.6 与 low");
   }

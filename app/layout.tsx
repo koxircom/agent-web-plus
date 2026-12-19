@@ -1,17 +1,36 @@
 import type { Metadata, Viewport } from "next";
-import { Noto_Sans_Mono } from "next/font/google";
+import localFont from "next/font/local";
 import { PwaRegistration } from "@/components/PwaRegistration";
 import { THEME_INIT_SCRIPT } from "@/lib/theme";
 import { BRAND_NAME } from "@/lib/branding";
 import "./globals.css";
+import "../components/NativeTurnUsage.css";
+import "../components/SessionUsageSummary.css";
+import "../components/message/UserMessageBubble.css";
 import "../components/ComposerQueue.css";
-import "./settings.css";
 import "./composer.css";
 import "./enhancements.css";
+import "./sidebar-tag-overrides.css";
 import "./ask-user.css";
+import "./sidebar-menu.css";
+import "./sidebar-files.css";
+import "./liquid-glass.css";
 
-const notoSansMono = Noto_Sans_Mono({
-  subsets: ["latin", "cyrillic"],
+const inter = localFont({
+  src: [
+    { path: "../public/fonts/InterVariable-latin.woff2", weight: "100 900", style: "normal" },
+    { path: "../public/fonts/InterVariable-latin-ext.woff2", weight: "100 900", style: "normal" },
+  ],
+  variable: "--font-inter",
+  display: "swap",
+  preload: true,
+});
+
+const notoSansMono = localFont({
+  src: [
+    { path: "../public/fonts/NotoSansMono-Regular.ttf", weight: "400", style: "normal" },
+    { path: "../public/fonts/NotoSansMono-Bold.ttf", weight: "700", style: "normal" },
+  ],
   variable: "--font-noto-mono",
   display: "swap",
 });
@@ -69,7 +88,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="zh-CN" translate="no" className={`${notoSansMono.variable} notranslate`} suppressHydrationWarning>
+    <html lang="zh-CN" translate="no" className={`${inter.variable} ${notoSansMono.variable} notranslate`} suppressHydrationWarning>
       <head>
         <meta name="google" content="notranslate" />
         <script
@@ -78,7 +97,7 @@ export default function RootLayout({
           }}
         />
       </head>
-      <body translate="no" className="notranslate" suppressHydrationWarning>
+      <body translate="no" className="notranslate" tabIndex={-1} suppressHydrationWarning>
         {children}
         <PwaRegistration />
       </body>

@@ -1,59 +1,141 @@
 """Observe the original app-server queue; never copy it into a second executor."""
 import base64
 import copy
+import hashlib
+import json
 import mimetypes
 import threading
 import time
+import uuid
 from pathlib import Path
+from weakref import WeakValueDictionary
 
 from bridge.clients.codex.standalone_composer import goal_rpc_unsupported
 
 
+_MAX_INVALIDATION_RETRIES = 2
+
+
+class QueueChangedDuringRead(ValueError):
+    """A stable native queue snapshot could not be read after bounded retries."""
+
+
+class _QueueRead:
+    def __init__(self, generation):
+        self.lock = threading.RLock()
+        self.generation = generation
+        self.snapshot = None
+
+
 class NativeQueue:
-    def __init__(self, backend):
+    def __init__(self, backend, on_invalidate=None):
         self.backend = backend
         self.lock = threading.RLock()
         self.cache = {}
+        self.reads = WeakValueDictionary()
+        self.epoch = uuid.uuid4().hex
+        self.generation = 0
+        self.on_invalidate = on_invalidate
+
+    def observation(self, thread_id):
+        # The caller keeps the state alive until it has paired the queue with
+        # the session sequence. Invalidation never waits for a network read.
+        with self.lock:
+            state = self.reads.get(thread_id)
+            if state is None:
+                state = _QueueRead(self.generation)
+                self.reads[thread_id] = state
+            return state, state.generation
+
+    def observation_is_current(self, observation):
+        state, generation = observation
+        with self.lock:
+            return state.generation == generation
 
     def invalidate(self, thread_id=None):
         with self.lock:
-            for key in ([thread_id] if thread_id else list(self.cache)):
-                if key in self.cache:
-                    self.cache[key] = (0, self.cache[key][1])
+            self.generation += 1
+            keys = [thread_id] if thread_id else set(self.cache) | set(self.reads)
+            for key in keys:
+                # An invalidated snapshot is not a valid failure fallback. The
+                # UI may keep its last rendered state while a read is failing.
+                self.cache.pop(key, None)
+                state = self.reads.get(key)
+                if state:
+                    state.generation = self.generation
+        callback = getattr(self, 'on_invalidate', None)
+        if callable(callback):
+            callback(thread_id)
 
     def read(self, thread_id, *, fresh=False):
-        # Queue reads are small, serialized and separate from chat/event locks.
+        # Queue reads for the same thread share a lock; an unrelated thread's
+        # RPC must never hold the cache registry lock across network I/O.
         # A failed read never fabricates an empty queue or consumes anything.
         with self.lock:
             saved = self.cache.get(thread_id)
             if saved and not fresh and time.monotonic() - saved[0] < 1:
                 return copy.deepcopy(saved[1])
-            items, cursor, cursors = [], None, set()
-            try:
-                while True:
-                    response = self.backend.request('thread/queue/list', {'threadId': thread_id, 'cursor': cursor}, timeout=5)
-                    if not isinstance(response.get('data'), list):
-                        raise ValueError('原生队列响应格式无效')
-                    items.extend(response['data'])
-                    cursor = response.get('nextCursor')
-                    if cursor is None:
-                        break
-                    if cursor in cursors or len(items) > 500:
-                        raise ValueError('原生队列分页无效')
-                    cursors.add(cursor)
-            except Exception as error:
-                if goal_rpc_unsupported(error):
-                    return []  # Older executors retain the existing web queue.
-                if saved and not fresh:
-                    return copy.deepcopy(saved[1])
-                raise
-            if any(not isinstance(item, dict) or not isinstance(item.get('id'), str)
-                   or not isinstance(item.get('input'), list) for item in items):
-                raise ValueError('原生队列条目格式无效')
-            self.cache[thread_id] = (time.monotonic(), items)
-            while len(self.cache) > 64:
-                self.cache.pop(next(iter(self.cache)))
-            return copy.deepcopy(items)
+            state = self.reads.get(thread_id)
+            if state is None:
+                state = _QueueRead(self.generation)
+                self.reads[thread_id] = state
+        with state.lock:
+            for attempt in range(_MAX_INVALIDATION_RETRIES + 1):
+                with self.lock:
+                    saved = self.cache.get(thread_id)
+                    if saved and not fresh and attempt == 0 and time.monotonic() - saved[0] < 1:
+                        return copy.deepcopy(saved[1])
+                    generation = state.generation
+                items, cursor, cursors = [], None, set()
+                try:
+                    while True:
+                        response = self.backend.request('thread/queue/list', {'threadId': thread_id, 'cursor': cursor}, timeout=5)
+                        if not isinstance(response.get('data'), list):
+                            raise ValueError('原生队列响应格式无效')
+                        items.extend(response['data'])
+                        cursor = response.get('nextCursor')
+                        if cursor is None:
+                            break
+                        if cursor in cursors or len(items) > 500:
+                            raise ValueError('原生队列分页无效')
+                        cursors.add(cursor)
+                except Exception as error:
+                    if goal_rpc_unsupported(error):
+                        return []  # Older executors retain the existing web queue.
+                    with self.lock:
+                        invalidated = state.generation != generation
+                    if invalidated:
+                        if attempt < _MAX_INVALIDATION_RETRIES:
+                            continue
+                        raise QueueChangedDuringRead('原生队列持续变化，请刷新后重试') from error
+                    if saved and not fresh and attempt == 0:
+                        return copy.deepcopy(saved[1])
+                    raise
+                malformed = any(not isinstance(item, dict) or not isinstance(item.get('id'), str)
+                                or not isinstance(item.get('input'), list) for item in items)
+                fingerprint = None if malformed else hashlib.sha256(
+                    json.dumps(items, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
+                ).digest()
+                with self.lock:
+                    invalidated = state.generation != generation
+                    if not invalidated and not malformed:
+                        if state.snapshot != fingerprint:
+                            self.generation += 1
+                            state.generation = self.generation
+                            state.snapshot = fingerprint
+                        # The cache keeps the revision owner alive until it is
+                        # evicted or invalidated, without an unbounded registry.
+                        self.cache[thread_id] = (time.monotonic(), items, state)
+                        while len(self.cache) > 64:
+                            self.cache.pop(next(iter(self.cache)))
+                if invalidated:
+                    if attempt < _MAX_INVALIDATION_RETRIES:
+                        continue
+                    raise QueueChangedDuringRead('原生队列持续变化，请刷新后重试')
+                if malformed:
+                    raise ValueError('原生队列条目格式无效')
+                return copy.deepcopy(items)
+            raise QueueChangedDuringRead('原生队列持续变化，请刷新后重试')
 
     def mutate(self, thread_id, method, **params):
         try:
@@ -66,6 +148,25 @@ def text(item):
     return '\n'.join(part.get('text', '') for part in item['input'] if part.get('type') == 'text')
 
 
+def native_submission_id(value):
+    """Return a route-compatible native submission UUID without normalizing it."""
+    if not isinstance(value, str) or not value or value != value.strip():
+        return None
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError:
+        return None
+    return value if str(parsed) == value else None
+
+
+def _ledger_submission_for_queue_item(item, receipts):
+    candidates = [native_submission_id(key) for key, receipt in (receipts or {}).items()
+                  if isinstance(receipt, dict) and receipt.get('queueOwner') == 'native'
+                  and receipt.get('nativeQueueId') == item.get('id')]
+    candidates = [candidate for candidate in candidates if candidate]
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def rows(items, receipts=None):
     receipts = receipts or {}
     result = [{'id': item['id'], 'text': text(item), 'status': 'queued', 'mode': 'queue',
@@ -73,18 +174,30 @@ def rows(items, receipts=None):
                              if part.get('type') in ('image', 'localImage')]}
             for item in items]
     for row, item in zip(result, items):
-        receipt = receipts.get(item.get('clientUserMessageId'))
+        client_user_message_id = item.get('clientUserMessageId')
+        receipt = receipts.get(client_user_message_id)
         if receipt and receipt.get('queueOwner') == 'native':
             row['text'] = receipt['text']
             row['attachments'] = [a['name'] for a in receipt.get('attachments', [])]
             if receipt.get('clientRequestId'):
                 row['clientRequestId'] = receipt['clientRequestId']
+        native_id = native_submission_id(client_user_message_id) or _ledger_submission_for_queue_item(item, receipts)
+        if native_id:
+            row['nativeSubmissionId'] = native_id
     return result
+
+
+def represented_promotion_ids(items, receipts):
+    clients = {item.get('clientUserMessageId') for item in items}
+    return {row.get('nativeQueueId', key) for key, row in (receipts or {}).items()
+            if key in clients and row.get('nativePromotion')}
 
 
 def merge(submissions, items, receipts=None):
     # A native client ID identifies a user message, not an HTTP delivery ID.
     # Never guess either identity from equal text.
+    represented = represented_promotion_ids(items, receipts)
+    submissions = [row for row in submissions if row['id'] not in represented]
     known = {row['id'] for row in submissions}
     return submissions + rows([item for item in items if item['id'] not in known
                                and item.get('clientUserMessageId') not in known], receipts)

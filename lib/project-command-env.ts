@@ -175,7 +175,13 @@ export function createProjectCommandPowerShellOperations(
 export function createProjectCommandBashExtension(options: {
   cwd: string;
   settings: ProjectShellSettings;
+  /** Fixed wall-clock fallback for synchronous calls that omit a timeout. */
+  defaultTimeoutSeconds?: number;
 }): InlineExtension {
+  if (options.defaultTimeoutSeconds !== undefined
+    && (!Number.isFinite(options.defaultTimeoutSeconds) || options.defaultTimeoutSeconds <= 0)) {
+    throw new Error("defaultTimeoutSeconds must be a positive finite number");
+  }
   return {
     name: HOST_EXTENSION_NAME,
     hidden: true,
@@ -183,6 +189,9 @@ export function createProjectCommandBashExtension(options: {
       const displayDefinition = createBashToolDefinition(options.cwd);
       pi.registerTool({
         ...displayDefinition,
+        description: options.defaultTimeoutSeconds === undefined
+          ? displayDefinition.description
+          : `${displayDefinition.description} When omitted, synchronous calls have a fixed ${options.defaultTimeoutSeconds}s wall-clock timeout; long tasks must start in a traceable background process.`,
         execute(toolCallId, params, signal, onUpdate, context) {
           const executionDefinition = createBashToolDefinition(options.cwd, {
             commandPrefix: options.settings.getShellCommandPrefix ? options.settings.getShellCommandPrefix() : undefined,
@@ -190,7 +199,10 @@ export function createProjectCommandBashExtension(options: {
               shellPath: options.settings.getShellPath ? options.settings.getShellPath() : undefined,
             }),
           });
-          return executionDefinition.execute(toolCallId, params, signal, onUpdate, context);
+          const effectiveParams = params.timeout === undefined && options.defaultTimeoutSeconds !== undefined
+            ? { ...params, timeout: options.defaultTimeoutSeconds }
+            : params;
+          return executionDefinition.execute(toolCallId, effectiveParams, signal, onUpdate, context);
         },
       });
     },

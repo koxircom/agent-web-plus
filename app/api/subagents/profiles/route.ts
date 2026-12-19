@@ -8,7 +8,7 @@ import {
   type SubagentProfile,
   type SubagentWritableScope,
 } from "@/lib/subagents";
-import { writeDisabledBuiltInSubagent } from "@/lib/subagent-settings";
+import { readSubagentSettings, writeDisabledBuiltInSubagent, writeSubagentProfileOverride } from "@/lib/subagent-settings";
 
 export const dynamic = "force-dynamic";
 
@@ -52,7 +52,11 @@ export async function PUT(req: Request) {
     if (!body.profile || typeof body.profile.name !== "string") {
       return NextResponse.json({ error: "profile required" }, { status: 400 });
     }
-    return NextResponse.json({ profile: saveSubagentProfile(cwd, scope, body.profile) });
+    const saved = saveSubagentProfile(cwd, scope, body.profile);
+    if (readSubagentSettings().subagentOverrides[saved.name.toLowerCase()]) {
+      writeSubagentProfileOverride(saved.name, null);
+    }
+    return NextResponse.json({ profile: saved });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return NextResponse.json({ error: message }, { status: message === "Access denied" ? 403 : 400 });
@@ -105,6 +109,9 @@ export async function DELETE(req: Request) {
     const scope = validateScope(body.scope);
     if (typeof body.name !== "string") return NextResponse.json({ error: "name required" }, { status: 400 });
     deleteSubagentProfile(cwd, scope, body.name);
+    if (readSubagentSettings().subagentOverrides[body.name.toLowerCase()]) {
+      writeSubagentProfileOverride(body.name, null);
+    }
     return NextResponse.json({ ok: true });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

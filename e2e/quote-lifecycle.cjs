@@ -17,7 +17,7 @@ const result = { buildId: server.buildId, target: 'http://127.0.0.1:39123', chec
     await page.addInitScript(() => { localStorage.setItem('pi-theme', 'dark'); localStorage.setItem('pi-locale', 'zh-CN'); });
     await page.goto(result.target + '/?session=' + sid, { waitUntil: 'domcontentloaded' });
     await page.getByText('基准A尾部', { exact: true }).waitFor();
-    await page.waitForFunction(() => window.__PI_WEB_ENHANCEMENTS_LOADED__);
+    await page.waitForFunction(() => window.__PI_WEB_STANDALONE_VERSION__);
     const paragraph = page.locator('.markdown-body p').filter({ hasText: /^基准A尾部$/ });
     const drag = async () => {
       await paragraph.scrollIntoViewIfNeeded();
@@ -88,7 +88,7 @@ const result = { buildId: server.buildId, target: 'http://127.0.0.1:39123', chec
     await mobile.addInitScript(() => { localStorage.setItem('pi-theme', 'dark'); localStorage.setItem('pi-locale', 'zh-CN'); });
     await mobile.goto(result.target + '/?session=' + sid, { waitUntil: 'domcontentloaded' });
     await mobile.getByText('基准A尾部', { exact: true }).waitFor();
-    await mobile.waitForFunction(() => window.__PI_WEB_ENHANCEMENTS_LOADED__);
+    await mobile.waitForFunction(() => window.__PI_WEB_STANDALONE_VERSION__);
     // Browser-native selection starts the same quote path, without a real mobile long-press gesture.
     await mobile.getByText('基准A尾部', { exact: true }).evaluate(e => { const r = document.createRange(); r.selectNodeContents(e); const s = getSelection(); s.removeAllRanges(); s.addRange(r); document.dispatchEvent(new Event('selectionchange')); });
     await mobile.locator('.pi-enh-quote-bar button').filter({ hasText: '引用' }).click();

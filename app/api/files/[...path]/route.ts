@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { registerFileWatch } from "@/lib/file-watch-registry";
+import { pageStreamLabel, registerPageStream } from "@/lib/page-stream-registry";
 import fs from "fs";
 import path from "path";
 import {
-  getAllowedFileRoots,
+  getAllowedFileRootsForRequest,
   isExistingFilePathAllowed,
   isFilePathAllowed,
 } from "@/lib/file-access";
@@ -18,16 +20,22 @@ import {
 } from "@/lib/file-types";
 import { resolveDirentIsDirectory } from "@/lib/file-dirent";
 import { isFilePathReferencedBySession } from "@/lib/session-file-references";
-import { isApiRequestAllowed } from "@/lib/request-security";
+import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { resolveRequestWebUser } from "@/lib/web-users";
+import { canUserAccessSession } from "@/lib/web-session-access";
 import {
   inspectUploadTargets,
   parseUploadConflictStrategy,
+  replaceUploadFile,
   validateUploadFileNames,
+  validateUploadPaths,
 } from "@/lib/file-upload";
+import { errorMessage } from "@/lib/errors";
+import { createDirectory, deleteEntry, FileManageError, moveEntry, resolveManagedDirectory } from "@/lib/file-manage";
 import { parseFormDataWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
 import { filePathFromApiSegments, samePath } from "@/lib/paths";
 import { readTextPreviewChunk } from "@/lib/text-preview";
-import { handleCodexFileGET, handleCodexFilePOST, shouldUseCodexWorkspace } from "@/lib/execution-engines/codex-files";
+import { handleCodexFileGET, handleCodexFilePOST, resolveCodexWorkspaceConnectionId, shouldUseCodexWorkspace } from "@/lib/execution-engines/codex-files";
 
 const IGNORED_NAMES = new Set([
   "node_modules", ".git", ".next", "dist", "build", "__pycache__",
@@ -37,7 +45,7 @@ const IGNORED_NAMES = new Set([
 
 const IGNORED_SUFFIXES = [".pyc"];
 
-const FILE_REQUEST_TYPES = ["list", "read", "download", "meta", "preview", "watch"] as const;
+const FILE_REQUEST_TYPES = ["list", "read", "download", "meta", "preview", "watch", "watch-meta"] as const;
 type FileRequestType = typeof FILE_REQUEST_TYPES[number];
 const FILE_REQUEST_TYPE_SET = new Set<string>(FILE_REQUEST_TYPES);
 const MAX_UPLOAD_FILE_BYTES = 25 * 1024 * 1024;
@@ -74,41 +82,46 @@ function parseFileRequestType(value: string): FileRequestType | null {
   return FILE_REQUEST_TYPE_SET.has(value) ? (value as FileRequestType) : null;
 }
 
-async function getUploadDirectory(segments: string[]): Promise<
+async function getUploadDirectory(request: NextRequest, segments: string[]): Promise<
   { directory: string } | { response: NextResponse }
 > {
-  const directory = filePathFromApiSegments(segments);
-  const allowedRoots = await getAllowedFileRoots();
-  if (!isFilePathAllowed(directory, allowedRoots)) {
-    return { response: NextResponse.json({ error: "Access denied" }, { status: 403 }) };
-  }
-
-  let stat: fs.Stats;
   try {
-    stat = fs.statSync(directory);
-  } catch {
-    return { response: NextResponse.json({ error: "Upload directory not found" }, { status: 404 }) };
-  }
-  if (!stat.isDirectory()) {
-    return { response: NextResponse.json({ error: "Upload target is not a directory" }, { status: 400 }) };
-  }
-
-  // A browsable directory can be a symlink. Resolve both sides before writes
-  // so a symlink inside an allowed root cannot redirect uploads outside it.
-  const realDirectory = fs.realpathSync(directory);
-  const realRoots = new Set<string>();
-  for (const root of allowedRoots) {
-    try {
-      realRoots.add(fs.realpathSync(root));
-    } catch {
-      // Ignore stale session roots that no longer exist.
+    return { directory: resolveManagedDirectory(filePathFromApiSegments(segments), await getAllowedFileRootsForRequest(request)) };
+  } catch (error) {
+    if (error instanceof FileManageError) {
+      return { response: NextResponse.json({ error: error.message }, { status: error.status }) };
     }
+    throw error;
   }
-  if (!isFilePathAllowed(realDirectory, realRoots)) {
-    return { response: NextResponse.json({ error: "Access denied" }, { status: 403 }) };
-  }
+}
 
-  return { directory: realDirectory };
+const MANAGE_TYPES = new Set(["mkdir", "move", "delete"]);
+
+async function manageEntry(request: NextRequest, segments: string[], type: string): Promise<NextResponse> {
+  if (!hasJsonContentType(request)) {
+    return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
+  }
+  const body = await request.json().catch(() => null) as { name?: unknown; destination?: unknown } | null;
+  const target = filePathFromApiSegments(segments);
+  const roots = await getAllowedFileRootsForRequest(request);
+  try {
+    if (type === "mkdir") {
+      return NextResponse.json({ path: await createDirectory(target, body?.name, roots) });
+    }
+    if (type === "move") {
+      if (typeof body?.destination !== "string" || !body.destination) {
+        return NextResponse.json({ error: "destination must be a folder path" }, { status: 400 });
+      }
+      return NextResponse.json({ path: await moveEntry(target, body.destination, body.name, roots) });
+    }
+    await deleteEntry(target, roots);
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    if (error instanceof FileManageError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    return NextResponse.json({ error: errorMessage(error) }, { status: 500 });
+  }
 }
 
 function parseUploadFileNames(value: unknown): string[] | null {
@@ -129,15 +142,27 @@ export async function POST(
     const type = request.nextUrl.searchParams.get("type") ?? "upload";
     const sessionId = request.nextUrl.searchParams.get("sessionId");
     const requestedEngine = request.nextUrl.searchParams.get("engine") ?? request.nextUrl.searchParams.get("executionEngine");
-    if (await shouldUseCodexWorkspace(sessionId, requestedEngine)) {
-      return await handleCodexFilePOST(request, filePathFromApiSegments(segments));
+    const rawConnectionId = request.nextUrl.searchParams.get("connectionId");
+    if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
+    const connectionId = resolveCodexWorkspaceConnectionId(sessionId, rawConnectionId);
+    if (await shouldUseCodexWorkspace(sessionId, requestedEngine, connectionId)) {
+      return await handleCodexFilePOST(request, filePathFromApiSegments(segments), connectionId);
     }
-    const uploadDirectory = await getUploadDirectory(segments);
+    if (MANAGE_TYPES.has(type)) return manageEntry(request, segments, type);
+    const uploadDirectory = await getUploadDirectory(request, segments);
     if ("response" in uploadDirectory) return uploadDirectory.response;
     const { directory } = uploadDirectory;
 
     if (type === "upload-check") {
-      const body = await request.json().catch(() => null) as { fileNames?: unknown } | null;
+      const body = await request.json().catch(() => null) as { fileNames?: unknown; paths?: unknown } | null;
+      const paths = parseUploadFileNames(body?.paths);
+      if (paths) {
+        const pathError = validateUploadPaths(paths);
+        if (pathError) {
+          return NextResponse.json({ error: pathError }, { status: 400 });
+        }
+        return NextResponse.json(inspectUploadTargets(directory, paths));
+      }
       const fileNames = parseUploadFileNames(body?.fileNames);
       if (!fileNames) {
         return NextResponse.json({ error: "fileNames must be an array of strings" }, { status: 400 });
@@ -214,17 +239,12 @@ export async function POST(
         continue;
       }
 
-      if (conflictSet.has(file.name)) {
-        try {
-          fs.unlinkSync(destination);
-        } catch (error) {
-          errors.push({ name: file.name, error: error instanceof Error ? error.message : String(error) });
-          continue;
-        }
-      }
-
       try {
-        fs.writeFileSync(destination, bytes, { flag: "wx" });
+        if (conflictSet.has(file.name)) {
+          replaceUploadFile(destination, bytes);
+        } else {
+          fs.writeFileSync(destination, bytes, { flag: "wx" });
+        }
         uploaded.push(file.name);
       } catch (error) {
         errors.push({ name: file.name, error: error instanceof Error ? error.message : String(error) });
@@ -247,41 +267,55 @@ function createFileBodyStream(filePath: string, range?: { start: number; end: nu
   const fileStream = fs.createReadStream(filePath, range);
   let closed = false;
 
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      fileStream.on("data", (chunk: Buffer) => {
-        if (closed) return;
-        try {
-          controller.enqueue(new Uint8Array(chunk));
-        } catch {
+  return new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        fileStream.on("data", (chunk: Buffer) => {
+          if (closed) return;
+          try {
+            controller.enqueue(new Uint8Array(chunk));
+            if ((controller.desiredSize ?? 0) <= 0) {
+              fileStream.pause();
+            }
+          } catch {
+            closed = true;
+            fileStream.destroy();
+          }
+        });
+        fileStream.once("end", () => {
+          if (closed) return;
           closed = true;
-          fileStream.destroy();
+          try {
+            controller.close();
+          } catch {
+            // The browser may cancel media probes before the file stream ends.
+          }
+        });
+        fileStream.once("error", (error) => {
+          if (closed) return;
+          closed = true;
+          try {
+            controller.error(error);
+          } catch {
+            // The response was already abandoned by the client.
+          }
+        });
+      },
+      pull() {
+        if (!closed) {
+          fileStream.resume();
         }
-      });
-      fileStream.once("end", () => {
-        if (closed) return;
+      },
+      cancel() {
         closed = true;
-        try {
-          controller.close();
-        } catch {
-          // The browser may cancel media probes before the file stream ends.
-        }
-      });
-      fileStream.once("error", (error) => {
-        if (closed) return;
-        closed = true;
-        try {
-          controller.error(error);
-        } catch {
-          // The response was already abandoned by the client.
-        }
-      });
+        fileStream.destroy();
+      },
     },
-    cancel() {
-      closed = true;
-      fileStream.destroy();
+    {
+      highWaterMark: 256 * 1024,
+      size: (chunk) => chunk.byteLength,
     },
-  });
+  );
 }
 
 function encodeHeaderValue(value: string): string {
@@ -438,15 +472,24 @@ export async function GET(
     }
     const sessionId = request.nextUrl.searchParams.get("sessionId");
     const requestedEngine = request.nextUrl.searchParams.get("engine") ?? request.nextUrl.searchParams.get("executionEngine");
-    if (await shouldUseCodexWorkspace(sessionId, requestedEngine)) {
-      return await handleCodexFileGET(request, type, filePath);
+    const rawConnectionId = request.nextUrl.searchParams.get("connectionId");
+    if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
+    const connectionId = resolveCodexWorkspaceConnectionId(sessionId, rawConnectionId);
+    if (await shouldUseCodexWorkspace(sessionId, requestedEngine, connectionId)) {
+      return await handleCodexFileGET(request, type, filePath, connectionId);
     }
 
-    const allowedRoots = await getAllowedFileRoots();
+    const webUser = resolveRequestWebUser(request);
+    const allowedRoots = await getAllowedFileRootsForRequest(request);
     const allowedByRoot = isFilePathAllowed(filePath, allowedRoots);
+    const sessionAccessOk = sessionId
+      ? await canUserAccessSession(sessionId, webUser)
+      : webUser?.role !== "member";
     const allowedBySessionReference =
       !allowedByRoot &&
+      webUser?.role !== "member" &&
       type !== "list" &&
+      sessionAccessOk &&
       await isFilePathReferencedBySession(filePath, sessionId);
     if (!allowedByRoot && !allowedBySessionReference) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
@@ -457,7 +500,9 @@ export async function GET(
       stat = fs.statSync(filePath);
     } catch {
       if (type !== "watch") {
+        if (type !== "watch-meta") {
         return NextResponse.json({ error: "Not found" }, { status: 404 });
+        }
       }
     }
 
@@ -513,6 +558,28 @@ export async function GET(
       return streamFile(filePath, stat, mime, request.headers.get("range"), true);
     }
 
+    if (type === "watch-meta") {
+      if (!stat) {
+        return NextResponse.json({
+          exists: false,
+          size: 0,
+          mtimeMs: 0,
+          ctimeMs: 0,
+          ino: 0,
+        }, { status: 404 });
+      }
+      if (!stat.isFile()) {
+        return NextResponse.json({ error: "Not a file" }, { status: 400 });
+      }
+      return NextResponse.json({
+        exists: true,
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        ctimeMs: stat.ctimeMs,
+        ino: stat.ino,
+      });
+    }
+
     if (type === "meta") {
       if (!stat?.isFile()) {
         return NextResponse.json({ error: "Not a file" }, { status: 400 });
@@ -526,6 +593,10 @@ export async function GET(
         language: getLanguage(filePath),
         mime: imageMime || audioMime || videoMime || documentMime || "text/plain",
         previewKind: documentPreviewKind(filePath),
+        version: `${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}:${stat.size}`,
+        mtimeMs: stat.mtimeMs,
+        ctimeMs: stat.ctimeMs,
+        ino: stat.ino,
       });
     }
 
@@ -565,21 +636,112 @@ export async function GET(
         return NextResponse.json({ error: "Not a file" }, { status: 400 });
       }
       let watcher: fs.FSWatcher | null = null;
+      let pollTimer: NodeJS.Timeout | null = null;
+      let closed = false;
+      let inFlight = false;
       let lastMtimeMs = stat?.mtimeMs ?? 0;
       let lastCtimeMs = stat?.ctimeMs ?? 0;
       let lastIno = stat?.ino ?? 0;
       let lastSize = stat?.size ?? 0;
       let lastExists = stat !== undefined;
+      let abortHandler: (() => void) | null = null;
+      let cleanupStream: (() => void) | null = null;
+
+      const isResourceFallbackError = (err: unknown): boolean => {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        return code === "ENOSPC" || code === "EMFILE" || code === "ENOSYS" || code === "ENOTSUP";
+      };
+
       const stream = new ReadableStream({
         start(controller) {
+          const releaseWatch = registerFileWatch();
+          const releasePage = registerPageStream(pageStreamLabel("file-watch", request));
+          const cleanup = () => {
+            if (closed) return;
+            closed = true;
+            releaseWatch();
+            releasePage();
+            if (pollTimer) {
+              clearInterval(pollTimer);
+              pollTimer = null;
+            }
+            if (watcher) {
+              try { watcher.removeAllListeners(); } catch { /* ignore */ }
+              try { watcher.close(); } catch { /* ignore */ }
+              watcher = null;
+            }
+            if (abortHandler && request.signal) {
+              try {
+                request.signal.removeEventListener("abort", abortHandler);
+              } catch { /* ignore */ }
+              abortHandler = null;
+            }
+            try {
+              controller.close();
+            } catch {
+              // client disconnected or already closed
+            }
+          };
+          cleanupStream = cleanup;
+
           const send = (eventName: string, data: Record<string, unknown>) => {
+            if (closed) return;
             const payload = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
             try {
               controller.enqueue(new TextEncoder().encode(payload));
             } catch {
-              // client disconnected
+              cleanup();
             }
           };
+
+          const checkChange = async () => {
+            if (closed || inFlight) return;
+            inFlight = true;
+            try {
+              const s = await fs.promises.stat(filePath);
+              if (closed) return;
+              // Some platforms emit watch events for file reads/attribute
+              // access. Ignore those or the client's refresh read loops.
+              if (
+                lastExists
+                && s.mtimeMs === lastMtimeMs
+                && s.ctimeMs === lastCtimeMs
+                && s.ino === lastIno
+                && s.size === lastSize
+              ) return;
+              lastExists = true;
+              lastMtimeMs = s.mtimeMs;
+              lastCtimeMs = s.ctimeMs;
+              lastIno = s.ino;
+              lastSize = s.size;
+              send("change", { mtime: s.mtime.toISOString(), size: s.size });
+            } catch (err: unknown) {
+              if (closed) return;
+              const code = (err as NodeJS.ErrnoException | null)?.code;
+              if (code === "ENOENT" || code === "ENOTDIR") {
+                if (!lastExists) return;
+                lastExists = false;
+                send("change", { mtime: new Date().toISOString(), size: 0 });
+                return;
+              }
+              send("error", { message: "Failed to watch file" });
+              cleanup();
+            } finally {
+              inFlight = false;
+            }
+          };
+
+          if (request.signal) {
+            if (request.signal.aborted) {
+              cleanup();
+              return;
+            }
+            abortHandler = () => {
+              cleanup();
+            };
+            request.signal.addEventListener("abort", abortHandler, { once: true });
+          }
+
           try {
             const watchedDirectory = path.dirname(filePath);
             watcher = fs.watch(watchedDirectory, (_eventType, changedName) => {
@@ -587,44 +749,47 @@ export async function GET(
                 changedName != null
                 && !samePath(path.join(watchedDirectory, changedName.toString()), filePath)
               ) return;
-              try {
-                const s = fs.statSync(filePath);
-                // Some platforms emit watch events for file reads/attribute
-                // access. Ignore those or the client's refresh read loops.
-                if (
-                  lastExists
-                  && s.mtimeMs === lastMtimeMs
-                  && s.ctimeMs === lastCtimeMs
-                  && s.ino === lastIno
-                  && s.size === lastSize
-                ) return;
-                lastExists = true;
-                lastMtimeMs = s.mtimeMs;
-                lastCtimeMs = s.ctimeMs;
-                lastIno = s.ino;
-                lastSize = s.size;
-                send("change", { mtime: s.mtime.toISOString(), size: s.size });
-              } catch {
-                if (!lastExists) return;
-                lastExists = false;
-                send("change", { mtime: new Date().toISOString(), size: 0 });
-              }
+              void checkChange();
             });
-            watcher.on("error", () => {
+            watcher.on("error", (err) => {
+              try { watcher?.removeAllListeners(); } catch { /* ignore */ }
               try { watcher?.close(); } catch { /* ignore */ }
               watcher = null;
-              try { controller.close(); } catch { /* ignore */ }
+              if (isResourceFallbackError(err)) {
+                startPolling(false);
+              } else {
+                cleanup();
+              }
             });
             // The client snapshots only after this event, so emit it after the
             // watcher exists to avoid dropping changes between those steps.
-            send("connected", { filePath });
-          } catch {
-            send("error", { message: "Failed to watch file" });
-            controller.close();
+            send("connected", { filePath, mode: "watch" });
+          } catch (err) {
+            if (isResourceFallbackError(err)) {
+              startPolling(true);
+            } else {
+              send("error", { message: "Failed to watch file" });
+              cleanup();
+            }
+          }
+
+          function startPolling(isInitial: boolean) {
+            if (closed || pollTimer) return;
+            pollTimer = setInterval(() => {
+              void checkChange();
+            }, 1000);
+            if (typeof pollTimer.unref === "function") {
+              pollTimer.unref();
+            }
+            if (isInitial) {
+              send("connected", { filePath, mode: "poll" });
+            }
           }
         },
         cancel() {
-          try { watcher?.close(); } catch { /* ignore */ }
+          try {
+            cleanupStream?.();
+          } catch { /* ignore */ }
         },
       });
       return new Response(stream, {

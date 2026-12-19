@@ -85,7 +85,7 @@ async function fixture(route){
 }
 const focus=page=>page.evaluate(()=>{document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new Event('online'))});
 const occurrences=(value,text)=>value.split(text).length-1;
-async function open(page,s){await page.goto(origin+'/?session='+encodeURIComponent(s.sid)+'&engine='+(s.sid.startsWith('codex:')?'codex':'pi'),{waitUntil:'domcontentloaded'});await page.locator('textarea').last().waitFor({timeout:20000})}
+async function open(page,s){await page.goto(origin+'/?session='+encodeURIComponent(s.sid)+'&engine='+(s.sid.startsWith('codex:')?'codex':'pi'),{waitUntil:'domcontentloaded'});await page.locator('textarea').last().waitFor({timeout:20000});await page.waitForFunction(()=>typeof window.__PI_ENH_SET_PLUGIN__==='function',{},{timeout:20000})}
 async function clickEdit(page,text){const b=page.locator('[data-pi-native-queue] .pi-enh-queue-text').filter({hasText:text}).first();await b.waitFor();await page.waitForFunction(text=>[...document.querySelectorAll('.pi-enh-queue-text')].some(e=>e.textContent===text&&!e.disabled),text,{timeout:15000});await b.click();await page.waitForFunction(text=>document.querySelector('textarea')?.value.includes(text),text,{timeout:10000})}
 try{
  assert(fs.existsSync(path.join(root,'.next/BUILD_ID')),'Build the real candidate before browser acceptance');
@@ -94,7 +94,7 @@ try{
  child.stdout.on('data',x=>log+=x);child.stderr.on('data',x=>log+=x);
  fs.writeFileSync(output+'/QUEUE_BROWSER_PROCESS.json',JSON.stringify({pid:child.pid,startTicks:fs.readFileSync('/proc/'+child.pid+'/stat','utf8').split(' ')[21],port:31364}));
  for(let i=0;i<80;i++){if(child.exitCode!==null)throw Error(log);try{if((await fetch(origin+'/login')).ok)break}catch{}await new Promise(r=>setTimeout(r,250))}
- const chrome=chromium.executablePath();assert(fs.existsSync(chrome),'registered Playwright Chromium must be present');browser=await chromium.launch({headless:true,executablePath:chrome,args:['--no-sandbox']});
+ const executablePath=process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE||undefined;browser=await chromium.launch({headless:true,executablePath,args:['--no-sandbox']});
  for(const engine of ['pi','codex'])for(const width of [1280,390]){
   const context=await browser.newContext({viewport:{width,height:900},hasTouch:width===390,locale:'zh-CN',serviceWorkers:'block'});
   const token='v1.'+(Math.floor(Date.now()/1000)+3600)+'.'+crypto.randomBytes(16).toString('hex');const sig=crypto.createHmac('sha256',password).update('pi-web-session:'+token).digest('hex');

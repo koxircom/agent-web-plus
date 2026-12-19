@@ -1,3 +1,6 @@
+import { NATIVE_HISTORY_HEADER } from "./history-page-merge.ts";
+import { beginConnectionAttempt } from "./connection-diagnostics-client.ts";
+import { classifySessionEngine } from "./execution-engine-capabilities.ts";
 import { isSessionMemoryCacheEnabled } from "./session-sync-client.ts";
 import type {
   CachedHistoryPage,
@@ -84,7 +87,12 @@ async function executeGuardedGet(
 ): Promise<FetchHistoryPageContextResult | null> {
   if (signal?.aborted || (isCurrent && !isCurrent())) return null;
 
-  const res = await fetchFn(url, { method: "GET", cache: "no-store", signal });
+  const diagnostic = beginConnectionAttempt({ operation: "history_read", url, sessionId: params.sessionId,
+    engine: classifySessionEngine(params.sessionId) });
+  let responseStatus: number | undefined;
+  try {
+  const res = await fetchFn(url, { method: "GET", cache: "no-store", signal, headers: { ...diagnostic.headers, [NATIVE_HISTORY_HEADER]: "1" } });
+  responseStatus = res.status;
   if (signal?.aborted || (isCurrent && !isCurrent())) return null;
 
   if (res.status === 401 || res.status === 403 || res.status === 404) {
@@ -107,17 +115,17 @@ async function executeGuardedGet(
   const serverFingerprint = res.headers.get(HISTORY_FINGERPRINT_HEADER);
   if ((protocol === HISTORY_CACHE_PROTOCOL_VERSION && data.tail !== params.tail)
     || (data.tail !== undefined && data.tail !== params.tail)) {
-    throw new Error("History page response tail mismatch");
+    throw new SyntaxError("History page response tail mismatch");
   }
   // A versioned response must certify the exact requested boundary.
   if ((protocol === HISTORY_CACHE_PROTOCOL_VERSION && data.before !== params.before)
     || (data.before !== undefined && data.before !== null && data.before !== params.before)) {
-    throw new Error(`History page response before mismatch: expected ${params.before}, got ${data.before}`);
+    throw new SyntaxError(`History page response before mismatch: expected ${params.before}, got ${data.before}`);
   }
 
   // Validate context shape against boundary cursor
   if (!validateHistoryPageContext(data.context, params.before)) {
-    throw new Error("Invalid history page context received from server");
+    throw new SyntaxError("Invalid history page context received from server");
   }
 
   // Store into cache only if still enabled, generation unchanged, protocol matches, and valid fingerprint exists
@@ -161,6 +169,7 @@ async function executeGuardedGet(
     }
   }
 
+  diagnostic.success();
   return {
     context: data.context,
     tail: data.tail ?? params.tail,
@@ -168,6 +177,10 @@ async function executeGuardedGet(
     fromCache: false,
     fingerprint: serverFingerprint ?? undefined,
   };
+  } catch (error) {
+    diagnostic.fail(error, { status: responseStatus, cancelled: signal?.aborted || (isCurrent ? !isCurrent() : false) });
+    throw error;
+  }
 }
 
 export async function fetchHistoryPageContext(
@@ -244,24 +257,35 @@ export async function fetchHistoryPageContext(
 
   // 2. Cache Hit Candidate: Send HEAD to verify authorization and fingerprint
   if (cached && cached.fingerprint) {
+    const diagnostic = beginConnectionAttempt({ operation: "history_read", url, sessionId,
+      engine: classifySessionEngine(sessionId) });
     let headRes: Response;
     try {
-      headRes = await fetchFn(url, { method: "HEAD", cache: "no-store", signal });
+      headRes = await fetchFn(url, { method: "HEAD", cache: "no-store", signal, headers: diagnostic.headers });
     } catch (err) {
-      if (signal?.aborted || (isCurrent && !isCurrent())) return null;
+      const cancelled = signal?.aborted || (isCurrent ? !isCurrent() : false);
+      diagnostic.fail(err, { cancelled });
+      if (cancelled) return null;
       throw err;
     }
 
-    if (signal?.aborted || (isCurrent && !isCurrent())) return null;
+    if (signal?.aborted || (isCurrent && !isCurrent())) {
+      diagnostic.fail(new Error("History page request cancelled"), { cancelled: true });
+      return null;
+    }
 
     if (headRes.status === 401 || headRes.status === 403 || headRes.status === 404) {
       deleteSessionHistoryPages(sessionId);
-      throw new HistoryPageHttpError(headRes.status);
+      const error = new HistoryPageHttpError(headRes.status);
+      diagnostic.fail(error, { status: headRes.status });
+      throw error;
     }
 
-    // HEAD 5xx must never be treated as hit
-    if (headRes.status >= 500) {
-      throw new HistoryPageHttpError(headRes.status);
+    // Invalid/stale page boundaries require explicit reopen, never fallback GET.
+    if (headRes.status === 400 || headRes.status === 409 || headRes.status >= 500) {
+      const error = new HistoryPageHttpError(headRes.status);
+      diagnostic.fail(error, { status: headRes.status });
+      throw error;
     }
 
     if (headRes.ok) {
@@ -276,6 +300,7 @@ export async function fetchHistoryPageContext(
       // Exact fingerprint match: return local body only if cache still enabled and generation unchanged
       if (remoteFingerprint === cached.fingerprint) {
         if (isSessionMemoryCacheEnabled() && getHistoryPagesGeneration() === entryGen) {
+          diagnostic.success(headRes.status);
           return {
             context: cached.context,
             tail: cached.tail,

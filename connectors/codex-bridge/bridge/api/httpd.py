@@ -1,6 +1,7 @@
 """Same-origin HTTP/SSE gateway. Desktop RPC is never exposed directly."""
 import base64
 import gzip
+import hashlib
 import hmac
 import json
 import logging
@@ -15,7 +16,7 @@ from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from bridge.features.workspace.uploads import MAX_FILE
+from bridge.features.workspace.uploads import MAX_FILE, image_type
 from bridge.features.workspace.workspace import MAX_TRANSFER, Workspace, operate
 from bridge.features.workspace.preferences import transfer_settings
 from bridge.features.workspace.files import workspace_relative_path
@@ -35,19 +36,21 @@ from bridge.clients.codex.errors import ActiveWriterConflict
 from bridge.features.sessions.goal import GoalError
 from bridge.clients.codex.catalog import CatalogError
 from bridge.features.sessions.store import StoreUnavailable
-from bridge.features.sessions.usage import usage_snapshot
 from bridge.clients.codex.remote import RemoteUnavailable
 from bridge.features.sessions.create import CreationError
 from bridge.features.accounts.account import AccountError
+from bridge.features.sessions.model import INLINE_IMAGE_ID, INLINE_IMAGE_MIMES, MAX_INLINE_IMAGE_BYTES
 
 LOG = logging.getLogger(__name__)
 from bridge.api.assets import STATIC, FONT_ROUTE, asset_bytes
 
 THREAD_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})(?:/(events|send|stop|history|respond|reconnect|queue|catalog|settings|permissions|poll|timeline|navigation|changes|detail|notifications|uploads|message-action|rename))?$")
 SUBMISSION_RECEIPT_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/submissions/([0-9a-f-]{36})$")
+SUBMISSION_ORIGINAL_PROOF_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/submissions/([0-9a-f-]{36})/verify-original$")
 UPLOAD_PREVIEW_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/uploads/([0-9a-f-]{36})/preview$")
 UPLOAD_THUMB_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/uploads/([0-9a-f-]{36})/thumb$")
 DESKTOP_IMAGE_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/desktop-images/([0-9a-f]{64})$")
+INLINE_IMAGE_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/inline-images/([0-9a-f]{64})$")
 GOAL_CANCEL_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/goal/cancel$")
 GOAL_EDIT_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/goal/edit$")
 GOAL_STATUS_ROUTE = re.compile(r"^/api/sessions/([0-9a-f-]{36})/goal/status$")
@@ -59,6 +62,7 @@ class GatewayServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(self, address, bridge, config, web_dir, data_dir=None, shared=None, api_only=False):
+        self.usage_runtime_owner = shared is None
         self.transfer_directory = data_dir if shared is None else shared.transfer_directory
         standalone = getattr(bridge, 'standalone', False)
         self.mobile_updates_owner = shared is None and data_dir is not None and not standalone
@@ -103,6 +107,9 @@ class GatewayServer(ThreadingHTTPServer):
             return 'zh'
 
     def server_close(self):
+        if getattr(self, 'usage_runtime_owner', False):
+            from bridge.features.sessions.usage import close_usage_runtime
+            close_usage_runtime(self.bridge)
         if self.mobile_updates_owner:
             self.mobile_updates.close()
         super().server_close()
@@ -146,6 +153,11 @@ class Handler(BaseHTTPRequestHandler):
         # Request bodies, cookies, query strings and conversation IDs are private.
         pass
 
+    def send_response(self, code, message=None):
+        # Images/downloads also send headers directly, outside output().
+        self._diagnostic_status = code
+        return super().send_response(code, message)
+
     def headers_common(self, cache_control="no-store"):
         self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -171,8 +183,15 @@ class Handler(BaseHTTPRequestHandler):
             candidate = gzip.compress(body, compresslevel=5, mtime=0)
             if len(candidate) < len(body):
                 body, compressed = candidate, True
+        # An early POST error may leave its request body unread. Closing the
+        # connection prevents that body from being parsed as the next request.
+        close_after_error = self.command == 'POST' and status >= 400
+        if close_after_error:
+            self.close_connection = True
         self.send_response(status)
         self.headers_common()
+        if close_after_error:
+            self.send_header('Connection', 'close')
         self.send_header("Content-Type", content_type)
         self.send_header('Vary', 'Accept-Encoding')
         if compressed:
@@ -279,6 +298,46 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(405)
 
     def handle_method(self, write):
+        started = time.monotonic()
+        self._diagnostic_status = None
+        try:
+            return self._handle_method(write)
+        finally:
+            # The systemd service journal retains these bounded, body-free
+            # records even when the browser abandons an upstream request.
+            try:
+                elapsed = round((time.monotonic() - started) * 1000)
+                path = urlsplit(self.path).path
+                match = THREAD_ROUTE.fullmatch(path)
+                inline_image = INLINE_IMAGE_ROUTE.fullmatch(path)
+                if inline_image:
+                    route = '/api/sessions/:id/inline-images'
+                elif match:
+                    route = '/api/sessions/:id' + ('/' + match[2] if match[2] else '')
+                elif path in (
+                    '/api/health', '/api/projects', '/api/projects/catalog', '/api/projects/workspace',
+                    '/api/projects/resolve', '/api/projects/worktrees', '/api/projects/browse',
+                    '/api/sessions', '/api/activity', '/api/runtime', '/api/auth', '/api/login'):
+                    route = path
+                else:
+                    route = '/api/other'
+                status = self._diagnostic_status
+                failed = status is None or (status >= 400 and status != 409)
+                if failed or (elapsed >= 1000 and (not match or match[2] not in ('events', 'poll', 'changes'))):
+                    trace = self.headers.get('X-Agent-Web-Trace-ID', '')
+                    if not re.fullmatch(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}', trace):
+                        trace = secrets.token_hex(16)
+                    reason = ('client_disconnected' if status == 499 else 'upstream_unavailable' if status in (502, 503)
+                              else 'request_timeout' if status in (408, 504) else 'authentication_required' if status == 401
+                              else 'access_denied' if status == 403 else 'rate_limited' if status == 429
+                              else 'http_error' if failed else 'slow_request')
+                    LOG.warning('codex_connection %s', json.dumps({'version': 1, 'route': route,
+                                'method': 'POST' if write else 'GET', 'status': status,
+                                'durationMs': elapsed, 'reason': reason, 'traceId': trace}, separators=(',', ':')))
+            except Exception:
+                pass  # Diagnostics must preserve the original request result.
+
+    def _handle_method(self, write):
         try:
             request_path = urlsplit(self.path).path
             if getattr(self.server, 'api_only', False) and not request_path.startswith('/api/'):
@@ -346,17 +405,14 @@ class Handler(BaseHTTPRequestHandler):
             if not auth:
                 return
             if path == '/api/usage/ledger':
-                if not getattr(self.server.bridge, 'standalone', False):
-                    return self.output(404, {'error': '接口不存在'})
-                if write:
-                    return self.output(405, {'error': 'Codex 用量统计仅支持读取'})
-                if (set(query) - {'usageSnapshot', 'refresh'}
-                        or any(len(values) != 1 for values in query.values())):
-                    raise ValueError('Codex 用量统计请求无效')
-                refresh = query.get('refresh', ['0'])[0]
-                if refresh not in ('0', '1'):
-                    raise ValueError('Codex 用量统计请求无效')
-                return self.output(200, usage_snapshot(self.server.bridge, force=refresh == '1'))
+                # Retired for every bridge mode; never start a usage collector.
+                return self.output(410, {'error': 'Codex 统计已停用，请使用官方账号统计',
+                                         'code': 'CODEX_USAGE_DISABLED'})
+            proof = SUBMISSION_ORIGINAL_PROOF_ROUTE.fullmatch(path)
+            if proof and getattr(self.server.bridge, 'standalone', False):
+                if not write:
+                    return self.output(405, {'error': '原文核验需要 POST'})
+                return self.output(200, self.server.bridge.verify_persisted_original(proof[1], proof[2], self.read_json()))
             receipt = SUBMISSION_RECEIPT_ROUTE.fullmatch(path)
             if receipt and getattr(self.server.bridge, 'standalone', False):
                 if write:
@@ -448,7 +504,14 @@ class Handler(BaseHTTPRequestHandler):
                 if project is None:
                     raise ValueError('项目标识无效')
                 from bridge.features.workspace.project_scopes import resolve_scoped_cwd
-                _, catalog_cwd = resolve_scoped_cwd(query.get('cwd', [str(project['path'])])[0], [project])
+                requested_cwd = query.get('cwd', [str(project['path'])])[0]
+                try:
+                    _, catalog_cwd = resolve_scoped_cwd(requested_cwd, [project])
+                except PermissionError:
+                    resolved = self.server.bridge.validate_cwd(requested_cwd)
+                    if resolved.get('projectKey') != project_key:
+                        raise PermissionError('工作区与所选项目不一致')
+                    catalog_cwd = resolved['cwd']
                 return self.output(200, self.server.bridge.catalog_reader.get_kind(kind, str(catalog_cwd)))
             if path in ('/api/projects/worktrees', '/api/projects/browse', '/api/projects/resolve'):
                 if not getattr(self.server.bridge, 'standalone', False):
@@ -486,8 +549,24 @@ class Handler(BaseHTTPRequestHandler):
                     if not isinstance(cwd, str):
                         raise ValueError('工作区校验请求无效')
                     return self.output(200, self.server.bridge.validate_cwd(cwd))
+            if path == '/api/runtime/upgrade':
+                local_bridge = self.server.bridge.for_host(query.get("host", ["local"])[0])
+                if not hasattr(local_bridge, 'cli_version'):
+                    return self.output(404, {'error': '当前入口不支持 CLI 升级控制'})
+                if not write:
+                    return self.output(200, local_bridge.cli_version(bypass_cache=True))
+                if self.server.auth.config.get('mode') == 'none':
+                    raise PermissionError('请启用网关密码保护后使用在线升级')
+                if not hasattr(local_bridge, 'trigger_runtime_upgrade'):
+                    return self.output(403, {'error': '当前连接不支持在线升级'})
+                try:
+                    return self.output(200, local_bridge.trigger_runtime_upgrade())
+                except (RuntimeError, OSError) as exc:
+                    return self.output(503, {'error': str(exc)})
             if getattr(self.server.bridge, 'standalone', False):
                 if path == '/api/runtime' and not write:
+                    if getattr(self.server.bridge, 'windows_desktop', False):
+                        return self.output(200, self.server.bridge.runtime_status())
                     return self.output(200, {'mode': 'standalone', 'workspace': str(self.server.bridge.root),
                                             'connected': self.server.bridge.runtime.running})
                 if path == '/api/accounts/ignore-submission' and write:
@@ -496,6 +575,8 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('忽略请求包含不支持的字段')
                     return self.output(200, self.server.bridge.for_host(body['host']).ignore_submission(body['threadId'], body['submissionId']))
                 if path.startswith(('/api/accounts', '/api/account', '/api/desktop-sessions/', '/api/notifications/', '/api/mobile/')):
+                    if getattr(self.server.bridge, 'windows_desktop', False):
+                        return self.output(400, {'error': '此入口只管理 Windows 原生桌面会话；账号和后台配置请在桌面应用管理'})
                     return self.output(400, {'error': '此入口只管理独立 WSL 会话；账号和后台配置请在 WSL 管理'})
             mobile_update = re.fullmatch(r'/api/mobile/update(?:/(prepare|status/([a-f0-9]{64})|packages/([a-f0-9]{64})))?', path)
             if mobile_update:
@@ -701,7 +782,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.output(200, self.server.bridge.account.consume(self.read_json()))
             if not write and path == "/api/sessions":
                 feed = self.server.notifications.mobile.checkpoint() if self.server.notifications else None
-                rows = self.server.bridge.list(query=query.get("q", [""])[0][:200], offset=max(0, int(query.get("offset", [0])[0])), archived=query.get("archived", ["false"])[0] == "true")
+                raw_limit = query.get("limit", [None])[0]
+                limit = max(1, min(500, int(raw_limit))) if raw_limit is not None and str(raw_limit).strip() else 100
+                rows = self.server.bridge.list(query=query.get("q", [""])[0][:200], limit=limit, offset=max(0, int(query.get("offset", [0])[0])), archived=query.get("archived", ["false"])[0] == "true")
                 return self.output(200, {"sessions": rows, "unavailableHosts": self.server.bridge.host_errors,
                                         'notificationRead': {key: feed[key] for key in ('streamId', 'cursor')} if feed else None})
             if not write and path == '/api/projects':
@@ -717,6 +800,14 @@ class Handler(BaseHTTPRequestHandler):
                 for host, identifiers in groups.items():
                     rows.extend(self.server.bridge.for_host(host).activity(identifiers))
                 return self.output(200, {'sessions': rows})
+            if write and path == '/api/completion/snapshot' and callable(getattr(self.server.bridge.for_host('local'), 'completion_snapshot', None)):
+                body = self.read_json()
+                bridge = self.server.bridge.for_host(query.get('host', ['local'])[0])
+                return self.output(200, bridge.completion_snapshot(body.get('source'), body.get('threads')))
+            if write and path == '/api/completion/viewed' and callable(getattr(self.server.bridge.for_host('local'), 'completion_viewed', None)):
+                body = self.read_json()
+                bridge = self.server.bridge.for_host(query.get('host', ['local'])[0])
+                return self.output(200, bridge.completion_viewed(body.get('source'), body.get('thread'), body.get('turnIds')))
             if write and path == '/api/sessions':
                 body = self.read_json()
                 if getattr(self.server.bridge, 'standalone', False):
@@ -879,6 +970,9 @@ class Handler(BaseHTTPRequestHandler):
             desktop_image_match = DESKTOP_IMAGE_ROUTE.fullmatch(path)
             if not write and desktop_image_match:
                 return self.desktop_image_preview(bridge, *desktop_image_match.groups())
+            inline_image_match = INLINE_IMAGE_ROUTE.fullmatch(path)
+            if not write and inline_image_match:
+                return self.inline_image_preview(bridge, *inline_image_match.groups())
             thumb_match = UPLOAD_THUMB_ROUTE.fullmatch(path)
             if write and thumb_match:
                 sizes = self.headers.get_all('Content-Length', [])
@@ -1023,11 +1117,31 @@ class Handler(BaseHTTPRequestHandler):
             self.output(404, {"error": "找不到这个会话"})
         except ValueError as exc:
             self.close_connection = True
-            self.output(400, {"error": str(exc)})
+            status = getattr(exc, 'status_code', 400)
+            payload = {'error': str(exc)}
+            if hasattr(exc, 'code'):
+                payload['code'] = exc.code
+            if hasattr(exc, 'dispatched'):
+                payload['dispatched'] = exc.dispatched
+            if hasattr(exc, 'retryable'):
+                payload['retryable'] = exc.retryable
+            elif hasattr(exc, 'dispatched'):
+                payload['retryable'] = False
+            self.output(status, payload)
         except (IPCError, GoalError, CatalogError, RemoteUnavailable, CreationError, StoreUnavailable, AccountError) as exc:
             self.close_connection = True
-            self.output(409, {"error": str(exc), "code": "desktop_unavailable"})
+            status = getattr(exc, 'status_code', 409)
+            code = getattr(exc, 'code', 'desktop_unavailable')
+            payload = {'error': str(exc), 'code': code}
+            if hasattr(exc, 'dispatched'):
+                payload['dispatched'] = exc.dispatched
+            if hasattr(exc, 'retryable'):
+                payload['retryable'] = exc.retryable
+            elif hasattr(exc, 'dispatched'):
+                payload['retryable'] = False
+            self.output(status, payload)
         except (BrokenPipeError, ConnectionResetError, socket.timeout):
+            self._diagnostic_status = 499
             self.close_connection = True
         except Exception:
             LOG.exception("Gateway operation failed")
@@ -1129,8 +1243,29 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def inline_image_preview(self, bridge, thread_id, image_id):
+        result = bridge.inline_image_preview(thread_id, image_id)
+        data, mime = result.get('data'), result.get('mime')
+        if (not isinstance(data, bytes) or not 0 < len(data) <= MAX_INLINE_IMAGE_BYTES
+                or not isinstance(mime, str) or mime not in INLINE_IMAGE_MIMES
+                or not INLINE_IMAGE_ID.fullmatch(image_id)
+                or hashlib.sha256(data).hexdigest() != image_id or image_type(data) != mime):
+            raise KeyError('内嵌图片不存在或已不可用')
+        self.send_response(200)
+        self.headers_common('private, no-store')
+        self.send_header('Content-Type', mime)
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    @staticmethod
+    def event_session(bridge, thread_id):
+        if getattr(bridge, 'standalone', False):
+            return bridge.session(thread_id, attach=False, background=True)
+        return bridge.session(thread_id, background=True)
+
     def poll(self, bridge, thread_id, after):
-        session = bridge.session(thread_id, background=True)
+        session = self.event_session(bridge, thread_id)
         with session.condition:
             session.viewers += 1
         try:
@@ -1146,12 +1281,27 @@ class Handler(BaseHTTPRequestHandler):
                 session.touched = time.monotonic()
 
     def changes(self, bridge, thread_id, after, epoch, start):
-        session = bridge.session(thread_id, background=True)
+        session = self.event_session(bridge, thread_id)
+        token_fn = getattr(bridge, 'queue_observation_token', None)
+        queue_guard = token_fn(thread_id) if callable(token_fn) else None
+        def queue_changed():
+            if queue_guard is None:
+                return False
+            if not queue_guard[0].observation_is_current(queue_guard[1]):
+                return True
+            published = session.timeline.meta.get('queueRevision')
+            return isinstance(published, dict) and (
+                published.get('epoch') != queue_guard[0].epoch
+                or published.get('sequence') != queue_guard[1][1]
+            )
         with session.condition:
             session.viewers += 1
         try:
             with session.condition:
-                session.condition.wait_for(lambda: session.sequence != after or epoch != session.timeline.epoch or bridge.closed.is_set(), timeout=12)
+                session.condition.wait_for(
+                    lambda: session.sequence != after or epoch != session.timeline.epoch or queue_changed() or bridge.closed.is_set(),
+                    timeout=12,
+                )
             if self.authorized():
                 self.output(200, bridge.timeline_read(thread_id, 'changes', after=after, epoch=epoch, start=start))
         finally:
@@ -1160,7 +1310,7 @@ class Handler(BaseHTTPRequestHandler):
                 session.touched = time.monotonic()
 
     def stream(self, bridge, thread_id):
-        session = bridge.session(thread_id, background=True)
+        session = self.event_session(bridge, thread_id)
         with session.condition:
             session.viewers += 1
         self.send_response(200)

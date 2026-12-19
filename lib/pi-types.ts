@@ -14,11 +14,14 @@ export interface ContextUsage {
   percent: number | null;
   contextWindow: number;
   tokens: number | null;
+  postCompaction?: boolean;
+  compactedFromTokens?: number | null;
 }
 
 export interface ModelLike {
   id: string;
   provider: string;
+  cost?: { cacheRead?: number };
 }
 
 export interface ToolInfo {
@@ -58,6 +61,8 @@ export interface SessionStatsInfo {
   };
   cost: number;
   contextUsage?: ContextUsage;
+  /** Why current context occupancy is unavailable for this session. */
+  contextUsageUnavailableReason?: string;
   /** Estimated active time across all entries in the session file. */
   totalActiveMs?: number;
 }
@@ -139,15 +144,19 @@ export interface AgentSessionLike {
   readonly autoCompactionEnabled: boolean;
   readonly autoRetryEnabled: boolean;
   readonly model: ModelLike | undefined;
+  readonly thinkingLevel?: string;
   readonly modelRuntime: {
     getModel: (provider: string, modelId: string) => ModelLike | undefined;
     refresh: (options?: { allowNetwork?: boolean }) => Promise<unknown>;
     checkAuth?: (provider: string) => Promise<unknown>;
+    hasConfiguredAuth?: (provider: string) => boolean;
   };
   readonly sessionManager: SessionManager;
   readonly settingsManager: SettingsManager;
   readonly agent: {
     prepareRequest?: PrepareRequest;
+    steeringMode?: "all" | "one-at-a-time";
+    followUpMode?: "all" | "one-at-a-time";
     state?: {
       /** Replayed from the transcript's system messages since Pi 0.86; never assign it. */
       readonly systemPrompt?: string;
@@ -186,7 +195,7 @@ export interface AgentSessionLike {
   executeBash(command: string, onChunk?: (chunk: string) => void, options?: {
     excludeFromContext?: boolean;
     operations?: BashOperations;
-  }): Promise<{ output: string; exitCode?: number; cancelled?: boolean; truncated?: boolean; fullOutputPath?: string }>;
+  }): Promise<{ output: string; exitCode?: number; cancelled?: boolean; truncated?: boolean; fullOutputPath?: string; fullOutputError?: string }>;
   abortBash(): void;
   readonly isBashRunning: boolean;
   setModel(model: ModelLike): Promise<void>;

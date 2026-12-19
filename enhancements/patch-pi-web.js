@@ -42,9 +42,79 @@ function runSessionDeleteRegressionGate(options) {
   };
   const mark = section("function markSessionAsDeleted(", "function markSessionDeleteConfirmed(");
   const restore = section("function restoreSessionDeleteState(", "function cleanupDeletedSessionEverywhere(");
-  const native = code.match(/try\s*\{\s*markSessionAsDeleted\(targetSessionId\);\s*deleteMarked\s*=\s*true;\s*await ensureSessionIngestedBeforeDelete\(targetSessionId\);\s*\}\s*catch\s*\(ensureErr\)/g) || [];
   const fast = section("function beginFastSessionDelete(", "window.__PI_ENH_BEGIN_FAST_SESSION_DELETE__");
-  if (!mark.includes("__PI_ENH_RERENDER_SESSIONS__") || !restore.includes("__PI_ENH_RERENDER_SESSIONS__") || native.length < 2 || !fast.includes("__PI_ENH_FAST_SESSION_DELETE_IDS__")) {
+  // Check the consumer's actual candidate text, without loading or executing it.
+  const compact = text => text.replace(/^[ \t]*\/\/[^\r\n]*/gm, "").replace(/\s+/g, " ").trim();
+  const failure = compact(section("function sessionDeleteFailure(", "async function classifySessionDeleteReceipt("));
+  const classify = compact(section("async function classifySessionDeleteReceipt(", "async function executeSessionDelete("));
+  const execute = compact(section("async function executeSessionDelete(", "function applyConfirmedSessionDelete("));
+  const apply = compact(section("function applyConfirmedSessionDelete(", "let historySyncWarningTimer"));
+  const evict = compact(section("function cleanupDeletedSessionEverywhere(", "latestKnownSessionGroups = [];"));
+  const settings = compact(section("async function deleteArchivedSession(", "function getComposerMaxRows("));
+  const cache = compact(section("async function cachedSessionFetch(", "function navigateSessionWithoutRsc("));
+  const count = (source, pattern) => (source.match(pattern) || []).length;
+
+  const verifiedReceipt = [
+    'if (response?.url !== target || response.redirected !== false ||',
+    'response.headers?.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {',
+    'return sessionDeleteFailure("unknown"); } let body;',
+    'try { body = await response.clone().json(); } catch { return sessionDeleteFailure("unknown"); }',
+    'if (response.status === 200 && response.ok && body?.ok === true &&',
+    'Object.keys(body).every(key => key === "ok" ||',
+    '(key === "auditWarning" && !sessionId.startsWith("codex:") && typeof body.auditWarning === "string"))) {',
+    'return { state: "confirmed" }; }',
+  ].join(" ");
+  const receiptContract = classify.startsWith("async function classifySessionDeleteReceipt(sessionId, target, response) { " + verifiedReceipt)
+    && classify.endsWith('return sessionDeleteFailure(rejected ? "rejected" : "unknown", detail, response.status, body?.code); }')
+    && count(classify, /\breturn\b/g) === 4
+    && failure.endsWith("return { state, error }; }") && count(failure, /\breturn\b/g) === 1
+    && !/\bstate\s*=(?!=)/.test(failure);
+
+  const confirmedDispatch = [
+    'let response; try { response = await transport.call(this, input, { ...init, redirect: "error" }); }',
+    'catch (cause) { return sessionDeleteFailure("unknown", cause?.message); }',
+    'const outcome = await classifySessionDeleteReceipt(sessionId, target, response);',
+    'if (outcome.state === "confirmed") applyConfirmedSessionDelete(sessionId);',
+    'return { ...outcome, response }; } finally { activeSingleSessionDeletes.delete(sessionId); } }',
+  ].join(" ");
+  const confirmedEffects = [
+    "function applyConfirmedSessionDelete(deletedId) {",
+    "markSessionAsDeleted(deletedId); markSessionDeleteConfirmed(deletedId);",
+    "cleanupDeletedSessionEverywhere(deletedId);",
+    "Promise.resolve().then(() => { cleanupSessionUploadedFiles(deletedId);",
+  ].join(" ");
+  const guardedCleanup = execute.includes('const path = "/api/sessions/" + encodeURIComponent(sessionId); const target = window.location.origin + path;')
+    && execute.includes("try { await ensureSessionIngestedBeforeDelete(sessionId); } catch (cause) { return sessionDeleteFailure(\"rejected\",")
+    && execute.endsWith(confirmedDispatch)
+    && count(execute, /\breturn\b/g) === 5
+    && apply.startsWith(confirmedEffects)
+    && count(apply, /\b(?:markSessionAsDeleted|markSessionDeleteConfirmed|cleanupDeletedSessionEverywhere|cleanupSessionUploadedFiles)\s*\(/g) === 4
+    && count(code, /\bfunction cleanupDeletedSessionEverywhere\s*\(/g) === 1
+    && evict.startsWith("function cleanupDeletedSessionEverywhere(sessionId) { if (!sessionId) return; try { sessionMemoryCache.delete(sessionId); } catch (e) {} try { void invalidatePersistentSession(sessionId); } catch (e) {}");
+
+  // One declaration and one call for classification and cleanup. Only the
+  // settings and cache adapters may enter the command; the row delegates to settings.
+  const settingsDispatch = [
+    'async function deleteArchivedSession(sessionId) { if (!sessionId) return false;',
+    'const path = "/api/sessions/" + encodeURIComponent(sessionId);',
+    'const receipt = await executeSessionDelete.call(window, sessionId, path, { method: "DELETE" }, baseFetch || originalWindowFetch);',
+    'if (receipt.state !== "confirmed") throw receipt.error;',
+  ].join(" ");
+  const cacheDispatch = [
+    'if (method === "DELETE") { const sessionId = extractSessionIdFromUrl(urlStr); if (sessionId) {',
+    'const path = "/api/sessions/" + encodeURIComponent(sessionId); if (urlStr === path || urlStr === window.location.origin + path) {',
+    'const result = await executeSessionDelete.call(this, sessionId, input, init, activeFetch);',
+    'if (!result.response) throw result.error; return result.response;',
+  ].join(" ");
+  const singleOwner = count(code, /\bclassifySessionDeleteReceipt\s*\(/g) === 2
+    && count(code, /\bapplyConfirmedSessionDelete\s*\(/g) === 2
+    && count(code, /\bexecuteSessionDelete(?:\.call)?\s*\(/g) === 3
+    && settings.startsWith(settingsDispatch) && cache.includes(cacheDispatch)
+    && count(cache, /\bmethod\s*===\s*["']DELETE["']/g) === 1
+    && compact(fast).includes('await deleteArchivedSession(sessionId); showToast("已删除会话", sessionDeleteIcon);')
+    && ![failure, classify, execute, settings, cache, compact(fast)].some(source =>
+      /\b(?:markSessionAsDeleted|markSessionDeleteConfirmed|cleanupDeletedSessionEverywhere|cleanupSessionUploadedFiles|scheduleSessionUploadCleanup)\s*\(/.test(source));
+  if (!mark.includes("__PI_ENH_RERENDER_SESSIONS__") || !restore.includes("__PI_ENH_RERENDER_SESSIONS__") || !receiptContract || !guardedCleanup || !singleOwner || !fast.includes("__PI_ENH_FAST_SESSION_DELETE_IDS__")) {
     throw new Error("[session-delete-gate] Consumer deletion contract failed; static deployment refused");
   }
   console.log("[session-delete-gate] Consumer contract PASS (browser acceptance runs on development source).");
@@ -1800,7 +1870,10 @@ ${fastPluginReaderCode ? fastPluginReaderCode + "\n\n" : ""}` +
     function getFastSessionItemHeight(sessionId) {
       if (!sessionId) return 54;
       var h = 54;
-      if (isPluginFastActive("session-tags")) {
+      var nativeRows = window.__PI_ENH_EARLY_NATIVE_TAG_ROWS__;
+      if (nativeRows && nativeRows.has(sessionId)) {
+        if (nativeRows.get(sessionId)) h += 18;
+      } else if (isPluginFastActive("session-tags")) {
         try {
           var rawM = localStorage.getItem("pi-enh-session-tag-mappings-v1");
           var mappings = rawM ? JSON.parse(rawM) : (window.__PI_ENH_TAGS_MANIFEST__ && window.__PI_ENH_TAGS_MANIFEST__.mappings);
@@ -1855,6 +1928,13 @@ ${fastPluginReaderCode ? fastPluginReaderCode + "\n\n" : ""}` +
         var rPinned = Number(pinnedSet.has(right && right.root && right.root.id));
         return rPinned - lPinned;
       });
+      var nativeRows = new Map();
+      result.forEach(function(group) {
+        [group].concat(group.visibleWorkgroupChildren || []).forEach(function(row) {
+          if (row.root && typeof row.root.nativeTagRow === "boolean") nativeRows.set(row.root.id, row.root.nativeTagRow);
+        });
+      });
+      window.__PI_ENH_EARLY_NATIVE_TAG_ROWS__ = nativeRows;
       window.__PI_ENH_EARLY_SESSION_GROUPS__ = result;
       return result;
     }
@@ -1869,6 +1949,7 @@ ${fastPluginReaderCode ? fastPluginReaderCode + "\n\n" : ""}` +
         for (var i = 0; i < index && i < groups.length; i++) {
           var rootId = groups[i] && groups[i].root && groups[i].root.id;
           top += getFastSessionItemHeight(rootId);
+          (groups[i].visibleWorkgroupChildren || []).forEach(function(child) { top += getFastSessionItemHeight(child.root.id); });
           if (pinnedCount > 0 && i === pinnedCount - 1 && pinnedCount < groups.length) {
             top += 34;
           }
@@ -1894,6 +1975,7 @@ ${fastPluginReaderCode ? fastPluginReaderCode + "\n\n" : ""}` +
         for (var i = 0; i < groups.length; i++) {
           var rootId = groups[i] && groups[i].root && groups[i].root.id;
           var itemH = getFastSessionItemHeight(rootId);
+          (groups[i].visibleWorkgroupChildren || []).forEach(function(child) { itemH += getFastSessionItemHeight(child.root.id); });
           if (itemH > 54) {
             extraHeight += (itemH - 54);
           }

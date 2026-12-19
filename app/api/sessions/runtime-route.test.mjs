@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { gunzipSync } from "node:zlib";
 import test from "node:test";
 import { createJiti } from "jiti";
 
@@ -104,7 +103,7 @@ test("list versions expose idle session creation, rename and deletion to other w
   const initial = await list();
   assert.deepEqual(initial.sessions, []);
 
-  const manager = SessionManager.create(dir);
+  const manager = SessionManager.create(process.cwd(), join(dir, "sessions", "--fixture--"));
   manager.appendMessage({ role: "user", content: "Cross-window search fixture", timestamp: Date.now() });
   manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "Already finished" }], timestamp: Date.now() });
   sessionId = manager.getSessionId();
@@ -133,7 +132,7 @@ test("list versions expose idle session creation, rename and deletion to other w
   assert.equal((await (await getRunningSessions(new Request("http://localhost/api/agent/running?engine=pi"))).json()).sessionListVersion, deleted.sessionListVersion);
 });
 
-test("session listing returns a gzip-compressed response when the client accepts it", async (t) => {
+test("session listing returns unencoded JSON for HTTP-layer compression", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "pi-web-list-gzip-"));
   const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
@@ -146,7 +145,7 @@ test("session listing returns a gzip-compressed response when the client accepts
   });
 
   const firstMessage = "compressible session content ".repeat(500);
-  const manager = SessionManager.create(dir);
+  const manager = SessionManager.create(process.cwd(), join(dir, "sessions", "--fixture--"));
   manager.appendMessage({ role: "user", content: firstMessage, timestamp: Date.now() });
   manager.appendMessage({ role: "assistant", content: [{ type: "text", text: "done" }], timestamp: Date.now() });
   invalidateSessionListCache();
@@ -156,9 +155,8 @@ test("session listing returns a gzip-compressed response when the client accepts
   }));
 
   assert.equal(response.status, 200, response.status === 200 ? undefined : JSON.stringify(await response.clone().json()));
-  assert.equal(response.headers.get("Content-Encoding"), "gzip");
-  assert.match(response.headers.get("Vary") ?? "", /(?:^|,\s*)Accept-Encoding(?:\s*,|$)/i);
-  const payload = JSON.parse(gunzipSync(Buffer.from(await response.arrayBuffer())).toString("utf8"));
+  assert.equal(response.headers.get("Content-Encoding"), null);
+  const payload = await response.json();
   assert.equal(payload.sessions[0].firstMessage, firstMessage);
 });
 
@@ -452,7 +450,7 @@ test("disk session detail uses the worker and preserves summary, info and usage 
   assert.ok(detail.usageDeleteGuard);
 });
 
-test("session detail returns a gzip-compressed response when the client accepts it", async (t) => {
+test("session detail returns unencoded JSON for HTTP-layer compression", async (t) => {
   const previousRegistry = globalThis.__piSessions;
   const id = "live-route-gzip-test";
   const timestamp = "2026-09-05T00:00:00.000Z";
@@ -492,7 +490,7 @@ test("session detail returns a gzip-compressed response when the client accepts 
   );
 
   assert.equal(response.status, 200, response.status === 200 ? undefined : JSON.stringify(await response.clone().json()));
-  assert.equal(response.headers.get("Content-Encoding"), "gzip");
-  const payload = JSON.parse(gunzipSync(Buffer.from(await response.arrayBuffer())).toString("utf8"));
+  assert.equal(response.headers.get("Content-Encoding"), null);
+  const payload = await response.json();
   assert.equal(payload.info.firstMessage, firstMessage);
 });

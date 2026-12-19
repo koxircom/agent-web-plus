@@ -2,7 +2,8 @@
 
 import { PiWebBrandIcon } from "@/components/PiWebBrand";
 import { BRAND_NAME } from "@/lib/branding";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
+import { EyeIcon, EyeOffIcon } from "@/components/PasswordIcons";
 import { I18nProvider, useI18n } from "@/hooks/useI18n";
 import { safeLoginDestination } from "@/lib/login-destination";
 
@@ -13,9 +14,23 @@ function safeDestination(): string {
 
 function LoginForm() {
   const { t } = useI18n();
+  const [multiUserEnabled, setMultiUserEnabled] = useState(false);
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    fetch("/api/web-auth", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { multiUserEnabled?: boolean } | null) => {
+        if (active && data?.multiUserEnabled) setMultiUserEnabled(true);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, []);
 
   const failureMessage = async (response: Response): Promise<string> => {
     if (response.status === 401) return t("auth.invalidPassword");
@@ -29,10 +44,14 @@ function LoginForm() {
     setBusy(true);
     setError("");
     try {
+      const cleanUsername = username.trim();
       const response = await fetch("/api/web-auth", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({
+          ...(cleanUsername ? { username: cleanUsername } : {}),
+          password,
+        }),
       });
       if (!response.ok) {
         setError(await failureMessage(response));
@@ -46,6 +65,8 @@ function LoginForm() {
     }
   };
 
+  const visibilityLabel = showPassword ? t("auth.hidePassword") : t("auth.showPassword");
+
   return (
     <main className="web-login-page">
       <div className="web-login-shell">
@@ -57,19 +78,47 @@ function LoginForm() {
           </div>
         </header>
         <form className="web-login-form" onSubmit={submit}>
+          {multiUserEnabled && (
+            <div className="web-login-composer" style={{ marginBottom: 10 }}>
+              <label className="web-login-label" htmlFor="web-login-username">{t("auth.username")}</label>
+              <input
+                id="web-login-username"
+                type="text"
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+                placeholder={t("auth.usernamePlaceholder")}
+                autoComplete="username"
+                disabled={busy}
+              />
+            </div>
+          )}
           <div className="web-login-composer">
             <label className="web-login-label" htmlFor="web-login-password">{t("auth.password")}</label>
             <input
               id="web-login-password"
-              type="password"
+              type={showPassword ? "text" : "password"}
               value={password}
-              onChange={(event) => setPassword(event.target.value)}
+              onChange={(event) => {
+                setPassword(event.target.value);
+                if (!event.target.value) setShowPassword(false);
+              }}
               placeholder={t("auth.password")}
               autoComplete="current-password"
               autoFocus
               required
               disabled={busy}
             />
+            <button
+              type="button"
+              className="web-login-reveal"
+              aria-label={visibilityLabel}
+              title={visibilityLabel}
+              onPointerDown={(event) => event.preventDefault()}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => setShowPassword((visible) => !visible)}
+            >
+              {showPassword ? <EyeOffIcon size={16} /> : <EyeIcon size={16} />}
+            </button>
             <button type="submit" disabled={busy || !password}>
               <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <line x1="2" y1="7" x2="11" y2="7" />

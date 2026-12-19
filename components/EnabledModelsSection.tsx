@@ -9,7 +9,9 @@ import {
   filterEnabledModels,
   findProviderView,
   isLastEnabledModel,
+  stalePatternsForProvider,
 } from "./enabled-models-helpers";
+import { fetchCachedSettingsJson, invalidateSettingsPrefetch } from "@/lib/settings-tab-prefetch";
 import { ConfigButton, ConfigSwitch } from "./SettingsUi";
 
 /**
@@ -42,6 +44,8 @@ export interface EnabledModelsController {
   loading: boolean;
   /** Control currently waiting on the server, or null when idle. */
   pending: string | null;
+  /** Briefly true after an immediate switch mutation persists cleanly. */
+  justSaved: boolean;
   failure: Failure | null;
   setModels: (key: string, refs: string[], enabled: boolean) => void;
   setProvider: (providerId: string, enabled: boolean) => void;
@@ -77,10 +81,21 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
   const [view, setView] = useState<EnabledModelsView | null>(null);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState<string | null>(null);
+  const [justSaved, setJustSaved] = useState(false);
   const [failure, setFailure] = useState<Failure | null>(null);
+  const mountedRef = useRef(true);
   const pendingRef = useRef<string | null>(null);
-  const queuedRef = useRef<{ key: string; body: MutationBody } | null>(null);
+  const queuedRef = useRef<Array<{ key: string; body: MutationBody }>>([]);
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mutateRef = useRef<((key: string, body: MutationBody) => void) | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (savedTimerRef.current) clearTimeout(savedTimerRef.current);
+    };
+  }, []);
 
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -88,10 +103,11 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
     const controller = new AbortController();
     setLoading(true);
     const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";
-    fetch(`/api/models/enabled${query}`, { signal: controller.signal })
-      .then(async (res) => {
-        const data = await res.json() as EnabledModelsView & { error?: string };
-        if (!res.ok || data.error) throw new Error(data.error ?? `HTTP ${res.status}`);
+    fetchCachedSettingsJson<EnabledModelsView>(`/api/models/enabled${query}`, {
+      bypassCache: reloadKey > 0,
+    })
+      .then((data) => {
+        if (controller.signal.aborted) return;
         setView(data);
         setFailure(null);
       })
@@ -106,37 +122,60 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
   }, [cwd, reloadKey]);
 
   const mutate = useCallback((key: string, body: MutationBody) => {
-    // A save can land while a switch is still in flight; queue it rather than
-    // dropping it, or the panel keeps describing the previous models.json.
+    // Serialize read-modify-write mutations through a deduplicated FIFO queue so
+    // rapid consecutive switches or resyncs never overwrite each other.
     if (pendingRef.current) {
-      queuedRef.current = { key, body };
+      const idx = queuedRef.current.findIndex((item) => item.key === key);
+      if (idx >= 0) queuedRef.current[idx] = { key, body };
+      else queuedRef.current.push({ key, body });
       return;
     }
+    if (savedTimerRef.current) {
+      clearTimeout(savedTimerRef.current);
+      savedTimerRef.current = null;
+    }
+    if (!mountedRef.current) return;
+    setJustSaved(false);
     pendingRef.current = key;
     setPending(key);
     setFailure(null);
     void (async () => {
       try {
+        invalidateSettingsPrefetch("/api/models/enabled");
         const res = await fetch("/api/models/enabled", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ ...body, ...(cwd ? { cwd } : {}) }),
         });
         const data = await res.json() as EnabledModelsView & { error?: string; reason?: string };
+        if (!mountedRef.current) return;
         if (!res.ok || data.error) {
           const messageKey = data.reason ? FAILURE_KEYS[data.reason] : undefined;
           setFailure(messageKey ? { messageKey } : { message: data.error ?? `HTTP ${res.status}` });
           return;
         }
         setView(data);
+        if (body.op !== "resync") {
+          setJustSaved(true);
+          savedTimerRef.current = setTimeout(() => {
+            savedTimerRef.current = null;
+            if (mountedRef.current) setJustSaved(false);
+          }, 2200);
+        }
       } catch (error) {
-        setFailure({ message: error instanceof Error ? error.message : String(error) });
+        if (mountedRef.current) {
+          setFailure({ message: error instanceof Error ? error.message : String(error) });
+        }
       } finally {
+        invalidateSettingsPrefetch("/api/models/enabled");
         pendingRef.current = null;
-        setPending(null);
-        const queued = queuedRef.current;
-        queuedRef.current = null;
-        if (queued) mutateRef.current?.(queued.key, queued.body);
+        if (mountedRef.current) {
+          setPending(null);
+          const nextQueued = queuedRef.current.shift() ?? null;
+          if (nextQueued) mutateRef.current?.(nextQueued.key, nextQueued.body);
+        } else {
+          queuedRef.current = [];
+        }
       }
     })();
   }, [cwd]);
@@ -171,6 +210,7 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
     view,
     loading,
     pending,
+    justSaved,
     failure,
     setModels,
     setProvider,
@@ -181,51 +221,79 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
   };
 }
 
-/** Panel-wide note shown while `enabledModels` narrows the selector. */
+/** Panel-wide compact status strip shown while `enabledModels` narrows the selector. */
 export function EnabledModelsBanner({ controller }: { controller: EnabledModelsController }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const [staleOpen, setStaleOpen] = useState(false);
   const { view, pending } = controller;
+  const stale = view?.stalePatterns.length ?? 0;
+
+  useEffect(() => {
+    if (stale === 0) setStaleOpen(false);
+  }, [stale]);
+
   if (!view) return null;
   const scoped = !view.allEnabled;
-  const stale = view.stalePatterns.length;
   if (!scoped && stale === 0) return null;
+
+  const isZh = locale.startsWith("zh");
+  const staleTitle = `${t("models.enabledStaleHint")}\n${view.stalePatterns.join("\n")}`;
 
   return (
     <div className="enabled-models-banner">
-      <span
-        className="enabled-models-banner-text"
-        {...(stale > 0 ? { title: t("models.enabledStaleHint") } : {})}
-      >
-        {/* Name the setting and the file that holds it: the count alone left
-            the user guessing where the panel wrote, and both read the same in
-            every language. A long path is what gets cut, never the numbers. */}
-        <code className="enabled-models-banner-key" title={view.settingsPath}>
-          {view.settingsPath}
-        </code>
-        <code className="enabled-models-banner-facts">
-          {`· enabledModels ${view.enabledTotal}/${view.availableTotal}`}
-          {stale > 0 && ` · ${t("models.enabledStale", { count: stale })}`}
-        </code>
-      </span>
-      {view.editable && stale > 0 && (
-        <ConfigButton
-          size="small"
-          onClick={controller.pruneStale}
-          disabled={pending !== null}
-          title={t("models.enabledPruneHint")}
+      <div className="enabled-models-banner-facts-row">
+        <span
+          className="enabled-models-banner-pill"
+          title={view.settingsPath}
         >
-          {t("models.enabledPrune")}
-        </ConfigButton>
+          {isZh
+            ? `已启用模型 ${view.enabledTotal}/${view.availableTotal}`
+            : `enabledModels ${view.enabledTotal}/${view.availableTotal}`}
+        </span>
+        {stale > 0 && (
+          <button
+            type="button"
+            className="enabled-models-banner-stale"
+            aria-expanded={staleOpen}
+            onClick={() => setStaleOpen((prev) => !prev)}
+            title={staleTitle}
+          >
+            {t("models.enabledStale", { count: stale })} {staleOpen ? "▴" : "▾"}
+          </button>
+        )}
+      </div>
+      {(view.editable && (stale > 0 || scoped)) && (
+        <div className="enabled-models-banner-actions">
+          {view.editable && stale > 0 && (
+            <ConfigButton
+              size="small"
+              onClick={controller.pruneStale}
+              disabled={pending !== null}
+              title={t("models.enabledPruneHint")}
+            >
+              {t("models.enabledPrune")}
+            </ConfigButton>
+          )}
+          {view.editable && scoped && (
+            <ConfigButton
+              size="small"
+              onClick={controller.clearScope}
+              disabled={pending !== null}
+              title={t("models.enabledClearHint")}
+            >
+              {t("models.enabledClear")}
+            </ConfigButton>
+          )}
+        </div>
       )}
-      {view.editable && scoped && (
-        <ConfigButton
-          size="small"
-          onClick={controller.clearScope}
-          disabled={pending !== null}
-          title={t("models.enabledClearHint")}
-        >
-          {t("models.enabledClear")}
-        </ConfigButton>
+      {staleOpen && stale > 0 && (
+        <div className="enabled-models-banner-stale-list" data-testid="enabled-models-stale-list">
+          {view.stalePatterns.map((pattern) => (
+            <code key={pattern} className="enabled-models-banner-stale-chip">
+              {pattern}
+            </code>
+          ))}
+        </div>
       )}
     </div>
   );
@@ -365,10 +433,12 @@ export function EnabledModelsSection({
   providerId: string;
   controller: EnabledModelsController;
 }) {
-  const { t } = useI18n();
+  const { locale, t } = useI18n();
+  const isZh = locale.startsWith("zh");
   const [query, setQuery] = useState("");
   const { view, loading, pending, failure } = controller;
   const provider = findProviderView(view, providerId);
+  const providerStale = stalePatternsForProvider(view, providerId);
   const catalog = useCatalogRefresh(providerId, controller.refresh);
   const noteId = useId();
 
@@ -408,6 +478,11 @@ export function EnabledModelsSection({
         <span className="enabled-models-count">
           {t("models.enabledCount", { enabled: provider.enabledCount, total: provider.models.length })}
         </span>
+        {controller.justSaved && (
+          <span className="enabled-models-saved-badge" role="status" data-pi-enabled-models-autosaved="true">
+            ✓ 已自动保存
+          </span>
+        )}
         <ConfigButton
           size="small"
           disabled={busy || !bulk.canEnable}
@@ -435,6 +510,14 @@ export function EnabledModelsSection({
       </div>
 
       {catalog.note && <div className="enabled-models-note">{t(catalog.note)}</div>}
+      {providerStale.length > 0 && (
+        <div className="enabled-models-stale-note">
+          {isZh ? "失配条目：" : "Unmatched entries: "}
+          {providerStale.map((pattern) => (
+            <code key={pattern} className="enabled-models-banner-stale-chip">{pattern}</code>
+          ))}
+        </div>
+      )}
 
       {!editable && <div id={scopeNoteId} className="enabled-models-note">{t("models.enabledProjectScope")}</div>}
       {showLastModelNote && <div id={lastModelNoteId} className="enabled-models-note">{t("models.enabledLastModel")}</div>}

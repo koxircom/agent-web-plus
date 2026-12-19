@@ -48,6 +48,12 @@ export function validateAgentImages(value: unknown): string | null {
     if (!image || typeof image !== "object" || (image as { type?: unknown }).type !== "image") {
       return "Each attachment must be an image";
     }
+    const mime = (typeof (image as Partial<Base64ImageAttachment>).mimeType === "string"
+      ? (image as Partial<Base64ImageAttachment>).mimeType!
+      : "").trim().toLowerCase();
+    if (mime === "image/svg+xml" || mime.startsWith("image/svg+xml;")) {
+      return "不支持将 SVG 作为内联图片发送，请作为文件附件重新添加";
+    }
     if (!isBase64ImageWithinLimits(image)) {
       return `Each image must be valid base64 image data of ${MAX_ATTACHED_IMAGE_BYTES / (1024 * 1024)}MB or smaller`;
     }

@@ -1,0 +1,139 @@
+/* Dark-mode royal/cobalt blue user message bubbles (light themes unchanged). */
+html.dark,
+[data-theme="dark"],
+html[data-theme="black"],
+[data-theme="black"] {
+  --user-bg: #1f3b9c;
+  --user-fg: #dee5ff;
+  --user-border: transparent;
+}
+
+html.dark [data-user-message-bubble="true"],
+[data-theme="dark"] [data-user-message-bubble="true"],
+html[data-theme="black"] [data-user-message-bubble="true"],
+[data-theme="black"] [data-user-message-bubble="true"] {
+  background: var(--user-bg, #1f3b9c);
+  border-color: var(--user-border, transparent);
+  color: var(--user-fg, #dee5ff);
+}
+
+html.dark [data-user-message-bubble="true"] .markdown-user-message,
+[data-theme="dark"] [data-user-message-bubble="true"] .markdown-user-message,
+html[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message,
+[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message {
+  color: var(--user-fg, #dee5ff);
+}
+
+html.dark [data-user-message-bubble="true"] .markdown-user-message a,
+[data-theme="dark"] [data-user-message-bubble="true"] .markdown-user-message a,
+html[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message a,
+[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message a {
+  color: #bfdbfe;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+html.dark [data-user-message-bubble="true"] .markdown-user-message a:hover,
+[data-theme="dark"] [data-user-message-bubble="true"] .markdown-user-message a:hover,
+html[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message a:hover,
+[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message a:hover {
+  color: #ffffff;
+}
+
+html.dark [data-user-message-bubble="true"] .markdown-user-message :not(pre) > code,
+[data-theme="dark"] [data-user-message-bubble="true"] .markdown-user-message :not(pre) > code,
+html[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message :not(pre) > code,
+[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message :not(pre) > code {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #f8fafc;
+}
+
+html.dark [data-user-message-bubble="true"] .markdown-user-message blockquote,
+[data-theme="dark"] [data-user-message-bubble="true"] .markdown-user-message blockquote,
+html[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message blockquote,
+[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-message blockquote {
+  border-left-color: rgba(191, 219, 254, 0.55);
+  color: rgba(241, 245, 249, 0.88);
+}
+
+/* Hide scrollbars inside user bubbles until hovered or focused. */
+[data-user-message-bubble="true"] .awp-user-bubble-scroll,
+[data-user-message-bubble="true"] div[style*="overflow"] {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+[data-user-message-bubble="true"] .awp-user-bubble-scroll::-webkit-scrollbar,
+[data-user-message-bubble="true"] div[style*="overflow"]::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+[data-user-message-bubble="true"] .awp-user-bubble-scroll::-webkit-scrollbar-track,
+[data-user-message-bubble="true"] div[style*="overflow"]::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+[data-user-message-bubble="true"] .awp-user-bubble-scroll::-webkit-scrollbar-thumb,
+[data-user-message-bubble="true"] div[style*="overflow"]::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+}
+
+[data-user-message-bubble="true"]:hover .awp-user-bubble-scroll,
+[data-user-message-bubble="true"]:focus-within .awp-user-bubble-scroll,
+[data-user-message-bubble="true"]:hover div[style*="overflow"],
+[data-user-message-bubble="true"]:focus-within div[style*="overflow"] {
+  scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+}
+
+[data-user-message-bubble="true"]:hover .awp-user-bubble-scroll::-webkit-scrollbar-thumb,
+[data-user-message-bubble="true"]:focus-within .awp-user-bubble-scroll::-webkit-scrollbar-thumb,
+[data-user-message-bubble="true"]:hover div[style*="overflow"]::-webkit-scrollbar-thumb,
+[data-user-message-bubble="true"]:focus-within div[style*="overflow"]::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* Compact collapsible long user messages with soft bottom fade (preserves bubble color). */
+.awp-user-bubble-collapsible {
+  min-width: 0;
+}
+
+.awp-user-bubble-collapsible.is-collapsed {
+  max-height: 128px;
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 58%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 58%, transparent 100%);
+}
+
+.awp-user-bubble-toggle-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -2px;
+}
+
+.awp-user-bubble-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 22px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--user-fg, var(--text));
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, opacity 140ms ease;
+}
+
+.awp-user-bubble-toggle:hover {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+
+.awp-user-bubble-toggle:focus-visible {
+  outline: 2px solid rgba(255, 255, 255, 0.55);
+  outline-offset: 2px;
+}

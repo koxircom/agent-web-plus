@@ -1,16 +1,39 @@
+import { createHash } from 'node:crypto';
+import { maintenanceHold, localMemoryActivitySummary } from "./maintenance-hold";
+import { windowsComposerFactory, preferWindowsComposerRuntime } from "./windows-composer-runtime";
+import { linuxComposerFactory, preferLinuxComposerRuntime } from "./linux-composer-runtime";
+import { createTaskTiming, type TaskTiming } from "./task-timing";
 import { createLearningRecallExtension, reviewCompletedLearning } from "./learning-runtime";
+import { captureSessionCheckpointBestEffort } from "./git-checkpoint";
+import { getDurableRunJournal, type DurableRunMode } from "./durable-run-journal";
+import { createJournalCommandAdapter, enrichDurableDispatchWithSidecar, executeDurableSlashCommand, isDurableCommandText, submitSidecarTaskGuarded, type GuardedSidecarSubmitOutcome } from "./durable-command";
+import { collectUnseededEntries, DurableEventBridge, readLatestDurableSync, type DurableBridgeSessionManagerLike } from "./durable-event-bridge";
+import { getDurableWorkerClient, type DurableConversationStateResponse } from "./durable-worker-client";
+import { executeSwarmSlashCommand, isSwarmCommandText } from "./swarm-command";
+import { buildDefaultWorkersForGoal, getSwarmOrchestrator } from "./swarm-orchestrator";
+import { getBuiltinChainTemplate } from "./swarm-presets";
+import { collectStartupIssues, limitStartupNotices } from "./startup-issues";
+import { rememberProviderModels } from "./deferred-provider-models";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { clampModelThinkingLevel, type ModelThinkingLevel } from "./model-thinking-level";
-import { getPromptReceipt, markPromptDeliveryUnconfirmed, cancelPromptDelivery, commitPromptDelivery, recallPromptDelivery } from "./prompt-delivery";
+import { getPromptReceipt, getUncommittedPromptSubmissions, validPromptRequestId, markPromptDeliveryUnconfirmed, commitPromptDelivery, persistPromptRecoveryBackup, withPromptQueueTransaction } from "./prompt-delivery";
 import { ProjectStatusLedger } from "./project-status-ledger";
+import {
+  getPiCompletionReviewSnapshot,
+  markPiCompletionsViewed as markPiReviewRunIdsViewed,
+  recordPiRunStarted,
+  recordPiRunSettled,
+  type PiSettledRunState,
+} from "./pi-completion-review-store";
 import { createProgressCommentaryExtension } from "./progress-commentary";
+import { createThinkingLeakSanitizerExtension } from "./thinking-leak-sanitizer";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
-import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir, initTheme, SessionManager, SettingsManager, Theme } from "@earendil-works/pi-coding-agent";
+import { createAgentSessionFromServices, createAgentSessionServices, createEventBus, getAgentDir, initTheme, SessionManager, SettingsManager, Theme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
 import { randomUUID } from "crypto";
-import { existsSync, realpathSync, writeFileSync } from "fs";
-import { resolve } from "path";
+import { closeSync, existsSync, fstatSync, fsyncSync, openSync, readFileSync, realpathSync, statSync, writeFileSync } from "fs";
+import { dirname, resolve } from "path";
 import { validateAgentImages } from "./image-attachments";
 import { invalidateModelsCache } from "./models-cache";
 import { resolveVisibleModels, selectInitialModelScope } from "./model-scope";
@@ -20,15 +43,24 @@ import {
   createProjectCommandPowerShellExtension,
   preferUserShellExtensions,
 } from "./project-command-env";
-import { cacheSessionPath, getLatestModelChange, invalidateSessionListCache, readLatestSessionEntryId, resolveSessionPath } from "./session-reader";
+import { cacheSessionPath, getLatestModelChange, invalidateSessionListCache, invalidateSessionManagerCache, readLatestSessionEntryId, resolveSessionPath } from "./session-reader";
 import { computeSessionStats, FORK_PROVENANCE_TYPE, prepareForkProvenance } from "./session-stats";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "./project-trust";
-import { persistExplicitStartupPreferences } from "./startup-preferences";
+import {
+  persistExplicitStartupPreferences,
+  shouldPersistGlobalStartupPreferences,
+} from "./startup-preferences";
+import { buildUserSessionPromptAppendix } from "./web-user-prompt-context";
+import { isSkillAllowedByPermissions } from "./web-permissions";
+import { resolveEffectiveUserPermissionsForUser, type ResolvedWebUser } from "./web-users";
 import { notifySessionComplete } from "./web-push";
 import { hasActiveSessionLivenessProvider } from "./session-liveness";
+import type { DebugMcpHost, DebugSessionLifecycle, DebugWrapperSnapshot } from "./debug-types";
 import { cancelSessionWakeups } from "./lock-handoff-dispatcher";
 import { cancelCollaborationWakeups } from "./collaboration-runtime";
 import { createCollaborationExtension } from "./collaboration-extension";
+import { createWorkgroupReportExtension, setRegisteredWorkgroupReportPaused } from "./workgroup-report-extension";
+import { createWorkgroupDispatchExtension } from "./workgroup-dispatch-extension";
 import { cancelOdooLanWakeups } from "./odoo-lan-runtime";
 import { createOdooLanExtension } from "./odoo-lan-extension";
 import { resolveOdooLanClient, projectOdooWaitingSessions, type OdooWaitingSessionInfo } from "./odoo-lan-service";
@@ -43,6 +75,7 @@ import type {
   SessionMessageEntry,
 } from "./types";
 import { createHeadlessCustomUiTui, DEFAULT_CUSTOM_UI_COLUMNS, type HeadlessCustomUiTui } from "./custom-ui-terminal";
+import { rememberWebCards, resolveWebCards, WebPluginHost, type WebCard } from "./web-plugins";
 import {
   createSubagentExtension,
   preferPiWebSubagentExtension,
@@ -62,7 +95,17 @@ import { createPiWebBuiltinExtensions } from "./builtin-extensions";
 import type { McpHost } from "./mcp-host";
 import { mcpPromptPreparation, type McpCommandCandidate } from "./mcp-command";
 import { createReadOnlyMcpPolicyExtension } from "./mcp-read-only-policy";
+import { createToolSafetyPolicyExtension } from "./tool-safety-policy";
+import { createMagicKeywordExtension } from "./magic-keywords";
+import { createResilienceExtension } from "./resilience-extension";
+import { createTtsrExtension } from "./ttsr-extension";
+import { createHashlineEditExtension } from "./hashline-edit-extension";
+import { createStagedEditExtension } from "./staged-edit-extension";
+import { createVirtualUriExtension } from "./virtual-uri-extension";
+import { createWatchdogExtension } from "./watchdog-extension";
+import { registerWorkspaceWriter, unregisterWorkspaceWriter } from "./workspace-activity";
 import { isNestedToolExecutionEvent } from "./agent-event-wire";
+import { collectLiveAssistantNotices, readNoticeSettings, shownNotices, withSessionPrices } from "./transcript-notices-server";
 import {
   appendClearedSessionToolSelection,
   appendSessionToolSelection,
@@ -73,6 +116,7 @@ import {
   deleteQueued,
   extractMessageText,
   getQueuedMessage,
+  getQueuedMessageIdentity,
   promote,
   recall,
   recallAll,
@@ -82,2466 +126,56 @@ import {
 } from "./queue-actions";
 
 import { findAskUserQuestion } from "./ask-user";
-
-// ============================================================================
-// Types
-// ============================================================================
-
-export interface AgentEvent {
-  type: string;
-  [key: string]: unknown;
-}
-
-type NextTurnSettings = { model?: { provider: string; id: string }; thinkingLevel?: string };
-
-type EventListener = (event: AgentEvent) => void;
-type AgentRunCompleteListener = (sessionId: string) => void;
-
-type PendingUiResponse = {
-  resolve: (response: ExtensionUiResponse) => void;
-  cancel: () => void;
-};
-
-type CustomUiComponent = {
-  render: (width: number) => string[];
-  handleInput?: (data: string) => void;
-  dispose?: () => void;
-  invalidate?: () => void;
-};
-
-type ExtensionWidgetComponent = {
-  render: (width: number) => unknown;
-  dispose?: () => void;
-};
-
-type ExtensionWidgetFactory = (tui: HeadlessCustomUiTui, theme: Theme) => unknown;
-
-type ActiveExtensionWidget = {
-  key: string;
-  component: ExtensionWidgetComponent;
-  placement: "aboveEditor" | "belowEditor";
-  generation: number;
-  clearEmitted: boolean;
-  rendered: boolean;
-};
-
-type ActiveCustomUi = {
-  component: CustomUiComponent;
-  width: number;
-  resolve: (value: unknown) => void;
-  settled: boolean;
-  askUser?: import("./types").AskUserQuestion;
-  inputBatch?: boolean;
-};
-
-type ExtensionUiRequestBody = Record<string, unknown> & {
-  method: ExtensionUiRequest["method"];
-  timeout?: number;
-  expiresAt?: number;
-};
-
-type ExtensionCommandContextActionsLike = {
-  waitForIdle: () => Promise<void>;
-  newSession: () => Promise<{ cancelled: boolean }>;
-  fork: () => Promise<{ cancelled: boolean }>;
-  navigateTree: (targetId: string, options?: { summarize?: boolean }) => Promise<{ cancelled: boolean }>;
-  switchSession: () => Promise<{ cancelled: boolean }>;
-  reload: () => Promise<void>;
-};
-
-type AgentSessionWrapperOptions = {
-  exactSystemPrompt?: () => string;
-  chatOnly?: boolean;
-  onAgentRunComplete?: AgentRunCompleteListener;
-  suppressCompletionNotifications?: boolean;
-  /** Connects the session's MCP servers before a prompt starts a run, and lets go of them when it closes (lib/mcp-host.ts). */
-  mcpHost?: Pick<McpHost, "prepareForPrompt" | "dispose">;
-};
-
-export const MCP_WAIT_STOPPED_MESSAGE = "Stopped while MCP servers were connecting; the message was not sent.";
-
-const IDLE_RESET_EVENT_TYPES = new Set([
-  "agent_end",
-  "agent_settled",
-  "auto_compaction_end",
-  "compaction_end",
-]);
-
-const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
-
-/**
- * Resolves the PI_WEB_IDLE_TIMEOUT_MS environment variable into a session idle
- * timeout in milliseconds. An unset/blank value returns the 10-minute default,
- * `0` disables idle shutdown, and positive values up to Node's timer limit
- * (2147483647 ms) are used as-is. Invalid or out-of-range values fall back to
- * the default with a console warning.
- * @param rawValue Value to parse; defaults to the environment variable.
- */
-export function resolveSessionIdleTimeoutMs(
-  rawValue: string | undefined = process.env.PI_WEB_IDLE_TIMEOUT_MS,
-): number {
-  if (rawValue !== undefined && rawValue.trim() !== "") {
-    const parsed = Number(rawValue);
-    if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 2_147_483_647) return parsed;
-    console.warn(`[pi-web] invalid PI_WEB_IDLE_TIMEOUT_MS "${rawValue}", falling back to 10 minutes`);
-  }
-  return DEFAULT_SESSION_IDLE_TIMEOUT_MS;
-}
-
-const SESSION_IDLE_TIMEOUT_MS = resolveSessionIdleTimeoutMs();
-
-const DEFAULT_SESSION_SHUTDOWN_DEADLINE_MS = 5_000;
-
-/**
- * Resolves the PI_WEB_SHUTDOWN_DEADLINE_MS environment variable into the time
- * extensions get to handle `session_shutdown` before the wrapper disposes the
- * SDK session anyway. An unset/blank value returns the 5-second default, and
- * positive values up to Node's timer limit (2147483647 ms) are used as-is.
- * `0`, invalid and out-of-range values fall back to the default with a console
- * warning: shutdown always has a deadline.
- * @param rawValue Value to parse; defaults to the environment variable.
- */
-export function resolveSessionShutdownDeadlineMs(
-  rawValue: string | undefined = process.env.PI_WEB_SHUTDOWN_DEADLINE_MS,
-): number {
-  if (rawValue !== undefined && rawValue.trim() !== "") {
-    const parsed = Number(rawValue);
-    if (Number.isFinite(parsed) && parsed > 0 && parsed <= 2_147_483_647) return parsed;
-    console.warn(`[pi-web] invalid PI_WEB_SHUTDOWN_DEADLINE_MS "${rawValue}", falling back to 5 seconds`);
-  }
-  return DEFAULT_SESSION_SHUTDOWN_DEADLINE_MS;
-}
-
-const SESSION_SHUTDOWN_DEADLINE_MS = resolveSessionShutdownDeadlineMs();
-
-const SESSION_REPLACEMENT_COMMAND_TYPES = new Set(["fork", "clone"]);
-// pi writes a session file at the first user message, so a session with no
-// conversation on disk has nothing to copy from yet.
-const UNSAVED_SESSION_FORK_ERROR =
-  "This session has not been saved yet. Send a message before forking it.";
-const COMMANDS_ALLOWED_DURING_SESSION_REPLACEMENT = new Set([
-  "get_state",
-  "get_session_stats",
-  "get_last_assistant_text",
-  "get_tools",
-  "get_commands",
-  "extension_ui_response",
-  "extension_ui_input",
-]);
-
-export interface RpcSessionStartOptions {
-  toolNames?: string[];
-  initialModel?: { provider: string; modelId: string };
-  allowInitialModelFallback?: boolean;
-  thinkingLevel?: ThinkingLevel;
-}
-
-const CODING_TOOL_NAMES = ["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"];
-const THINKING_LEVEL_NAMES = new Set<ThinkingLevel>(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
-
-// Extensions require a complete Theme, while the web UI applies its own styling.
-class PlainTextTheme extends Theme {
-  constructor() {
-    super(
-      { muted: "", text: "", thinkingXhigh: "", searchMatchText: "" } as ConstructorParameters<typeof Theme>[0],
-      { selectedBg: "" } as ConstructorParameters<typeof Theme>[1],
-      "truecolor",
-    );
-  }
-
-  override fg(...[, text]: Parameters<Theme["fg"]>): string { return text; }
-  override bg(...[, text]: Parameters<Theme["bg"]>): string { return text; }
-  override bold(text: string): string { return text; }
-  override italic(text: string): string { return text; }
-  override underline(text: string): string { return text; }
-  override inverse(text: string): string { return text; }
-  override strikethrough(text: string): string { return text; }
-  override getFgAnsi(): string { return ""; }
-  override getBgAnsi(): string { return ""; }
-  override getThinkingBorderColor(): (text: string) => string {
-    return (text) => text;
-  }
-  override getBashModeBorderColor(): (text: string) => string { return (text) => text; }
-}
-
-const PLAIN_TEXT_THEME = new PlainTextTheme();
-const CUSTOM_UI_KEYBINDINGS = new TuiKeybindingsManager(TUI_KEYBINDINGS);
-
-// Tools that belong to the session, not to a branch of it: the ones that reach other tools,
-// and pi-web's subagent tools, which the built-in subagent setting switches on for the whole
-// session. Navigation keeps them although the target branch was recorded without them.
-const SESSION_TOOL_NAMES = new Set<string>(["codemode", "tool_search", ...SUBAGENT_CONTROL_TOOL_NAMES]);
-
-/**
- * The active tools for a coding tool selection. The selection replaces only the coding
- * tools: every other tool named in `carry` that is still registered and not withdrawn stays
- * active, so a tool an extension, `tool_search`, or `defaultTools` activated survives, and a
- * tool one switched off stays off. Nothing else is added: pi itself activates the extension
- * tools it registers (all of them when it builds or reloads a session, then each new one), so
- * `carry` already holds them. An empty selection is Chat only.
- */
-export function resolveActiveToolNames(
-  session: AgentSessionLike,
-  requested: readonly string[],
-  carry: readonly string[],
-): string[] {
-  if (requested.length === 0) return [];
-
-  const codingToolNames = new Set(CODING_TOOL_NAMES);
-  const registered = new Map(session.getAllTools().map((tool) => [tool.name, tool]));
-  const shellPath = session.settingsManager.getShellPath();
-  const selectedToolNames = resolveShellTools(
-    requested.filter((name) => codingToolNames.has(name)),
-    session.settingsManager.getDefaultTools(),
-    { shellPath },
-  );
-  const carriedToolNames = carry.filter((name) => {
-    const tool = registered.get(name);
-    return tool !== undefined && !codingToolNames.has(name) && tool.exposure !== "hidden";
-  });
-
-  return [...new Set([...selectedToolNames, ...carriedToolNames])];
-}
-
-// ============================================================================
-// AgentSessionWrapper
-// Wraps AgentSession with the same interface the rest of the app expects
-// ============================================================================
-
-export class AgentSessionWrapper {
-  // A Set, not an array: an SSE stream unsubscribes from inside emit() when it
-  // closes on session_shutdown, and splicing an array mid-iteration made the
-  // next stream miss that same event.
-  private listeners = new Set<EventListener>();
-  private activeToolEvents = new Map<string, AgentEvent>();
-  private pendingUiResponses = new Map<string, PendingUiResponse>();
-  private pendingUiRequests = new Map<string, AgentEvent>();
-  private activeCustomUis = new Map<string, ActiveCustomUi>();
-  private extensionUiAbortController = new AbortController();
-  private extensionStatuses = new Map<string, string>();
-  private extensionWidgets = new Map<string, ExtensionWidgetItem>();
-  private activeExtensionWidgets = new Map<string, ActiveExtensionWidget>();
-  private extensionWidgetGenerations = new Map<string, number>();
-  private extensionWidgetsResetting = false;
-  private pendingPromptCount = 0;
-  private pendingNativePrompts = new Set<Promise<void>>();
-  private promptStopEpoch = 0;
-  private activeMutatingCommands = 0;
-  private sessionReplacement: "fork" | "clone" | null = null;
-  private agentRunNeedsCompletion = false;
-  private promptAdmissionTail: Promise<void> = Promise.resolve();
-  private extensionsBound = false;
-  private extensionBindingPromise: Promise<void> | null = null;
-  private extensionBindingError: unknown = null;
-  private readonly exactSystemPrompt?: () => string;
-  private readonly chatOnly: boolean;
-  private readonly onAgentRunComplete?: AgentRunCompleteListener;
-  private readonly suppressCompletionNotifications: boolean;
-  private readonly mcpHost?: Pick<McpHost, "prepareForPrompt" | "dispose">;
-  private mcpHostDisposed = false;
-  // The MCP wait of the prompt being admitted; Stop ends it.
-  private mcpPromptWait: { controller: AbortController; done: Promise<void> } | null = null;
-  // Owns Stop cleanup until the MCP wait and SDK abort have both settled.
-  private abortCleanupPromise: Promise<void> | null = null;
-  // Stop pauses queue execution, including submissions still in transit. Only
-  // an explicit ordinary prompt resumes it; queued intents keep SDK ownership.
-  private queuePausedByStop = false;
-  private unsubscribe: (() => void) | null = null;
-  private idleTimer: ReturnType<typeof setTimeout> | null = null;
-  private onDestroyCallback: (() => void) | null = null;
-  private shutdownPromise: Promise<void> | null = null;
-  private sessionShutdownEmitted = false;
-  private forceShutdownOnIdle = false;
-  private _alive = true;
-  private resolveDisposed: () => void = () => {};
-  private readonly disposed = new Promise<void>((resolve) => { this.resolveDisposed = resolve; });
-  // Set when shutdown() starts. The SDK session stays usable until destroy(),
-  // but lookups must treat the wrapper as gone from this point on.
-  private closing = false;
-
-  private nextTurnSettings: NextTurnSettings = {};
-  private nextTurnUserEntryId: string | null = null;
-
-  constructor(
-    public readonly inner: AgentSessionLike,
-    options: AgentSessionWrapperOptions = {},
-  ) {
-    this.exactSystemPrompt = options.exactSystemPrompt;
-    this.chatOnly = options.chatOnly ?? false;
-    this.onAgentRunComplete = options.onAgentRunComplete;
-    this.suppressCompletionNotifications = options.suppressCompletionNotifications ?? false;
-    this.mcpHost = options.mcpHost;
-    const saved = this.inner.sessionManager?.getBranch?.().findLast(
-      entry => entry.type === "custom" && entry.customType === "next-turn-settings",
-    );
-    if (saved?.type === "custom") {
-      const data = saved.data as NextTurnSettings & { version?: number; afterUserEntryId?: string | null };
-      if (data?.version === 1) {
-        this.nextTurnUserEntryId = data.afterUserEntryId ?? null;
-        this.nextTurnSettings = {
-          ...(data.model && typeof data.model.provider === "string" && typeof data.model.id === "string" ? { model: data.model } : {}),
-          ...(typeof data.thinkingLevel === "string" ? { thinkingLevel: data.thinkingLevel } : {}),
-        };
-      }
-    }
-    // The SDK calls this public hook after queue delivery and before provider
-    // projection. A tool continuation has the same last user message and keeps
-    // the current run's settings; a new user message activates the saved choice.
-    const prepareRequest = this.inner.agent?.prepareRequest;
-    if (this.inner.agent) this.inner.agent.prepareRequest = async (request, signal) => {
-      if ((this.nextTurnSettings.model || this.nextTurnSettings.thinkingLevel !== undefined)
-        && this.latestUserEntryId() !== this.nextTurnUserEntryId) await this.applyNextTurnSettings();
-      const update = await prepareRequest?.(request, signal);
-      return update || undefined;
-    };
-  }
-
-  private latestUserEntryId(): string | null {
-    const entry = this.inner.sessionManager.getBranch().findLast(
-      entry => entry.type === "message" && entry.message.role === "user",
-    );
-    return entry?.id ?? null;
-  }
-
-  private saveNextTurnSettings(settings: NextTurnSettings): void {
-    this.nextTurnSettings = settings;
-    this.nextTurnUserEntryId = this.latestUserEntryId();
-    this.inner.sessionManager.appendCustomEntry("next-turn-settings", { version: 1, afterUserEntryId: this.nextTurnUserEntryId, ...settings });
-    invalidateSessionListCache();
-  }
-
-  private async applyNextTurnSettings(): Promise<void> {
-    const settings = this.nextTurnSettings;
-    if (!settings.model && settings.thinkingLevel === undefined) return;
-    if (settings.model) {
-      const model = this.inner.modelRuntime.getModel(settings.model.provider, settings.model.id);
-      if (!model) throw new Error("为下一轮选择的模型已不可用，请重新选择。");
-      await this.inner.setModel(model);
-    }
-    if (settings.thinkingLevel !== undefined) this.setThinkingLevel(settings.thinkingLevel);
-    if (this.nextTurnSettings === settings) this.saveNextTurnSettings({});
-  }
-
-  private setThinkingLevel(level: string): void {
-    this.inner.setThinkingLevel(level);
-    if (level === "xhigh" && (this.inner.model as { compat?: { thinkingFormat?: string } } | null)?.compat?.thinkingFormat === "deepseek" && this.inner.agent?.state) {
-      this.inner.agent.state.thinkingLevel = "xhigh";
-    }
-  }
-
-  get sessionId(): string {
-    return this.inner.sessionId;
-  }
-
-  get sessionFile(): string {
-    return this.inner.sessionFile ?? "";
-  }
-
-  get cwd(): string {
-    return this.inner.sessionManager.getCwd();
-  }
-
-  get streamingMessage() {
-    return this.inner.agent.state?.streamingMessage;
-  }
-
-  get isStreaming(): boolean {
-    return this.inner.isStreaming;
-  }
-
-  /**
-   * False from the moment shutdown() or destroy() begins, not only once the SDK
-   * session is disposed: extensions may take up to the shutdown deadline to
-   * handle session_shutdown, and a prompt routed here meanwhile would be lost.
-   */
-  isAlive(): boolean {
-    return this._alive && !this.closing;
-  }
-
-  /** SDK bootstrap entries stay in memory until the first conversation message. */
-  hasUnpersistedSession(): boolean {
-    const file = this.inner.sessionManager.getSessionFile();
-    if (!file || existsSync(file)) return false;
-    return !this.inner.sessionManager.getEntries().some((entry) => entry.type === "message"
-      && (entry.message.role === "user" || entry.message.role === "assistant"));
-  }
-
-  isRunning(): boolean {
-    return this._alive && (this.pendingPromptCount > 0 || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning);
-  }
-
-  /**
-   * Drop this idle wrapper when the on-disk JSONL has an entry the in-memory
-   * index never saw (another pi process appended). Rechecks isRunning() so a
-   * prompt that started during the probe cannot be disposed.
-   */
-  evictIfDiskAhead(): boolean {
-    if (!this.isAlive() || this.isRunning()) return false;
-    const diskLatestId = readLatestSessionEntryId(this.sessionFile);
-    if (!diskLatestId || this.inner.sessionManager.getEntry(diskLatestId)) return false;
-    if (this.isRunning()) return false;
-    this.destroy();
-    invalidateSessionListCache();
-    return true;
-  }
-
-  getPendingProjectRequests(): { id: string; method: string }[] {
-    return [...this.pendingUiRequests.values()].flatMap(request =>
-      typeof request.id === "string" && typeof request.method === "string"
-        && ["select", "confirm", "input", "editor", "custom"].includes(request.method)
-        ? [{ id: request.id, method: request.method }] : []);
-  }
-
-  // Read the same live requests replayed to SSE subscribers, without waiting
-  // for SDK state/history or starting an idle session.
-  getPendingExtensionUiRequests(): AgentEvent[] {
-    return [...this.pendingUiRequests.values()];
-  }
-
-  isChatOnly(): boolean {
-    return this.chatOnly;
-  }
-
-  hasSuppressedCompletionNotifications(): boolean {
-    return this.suppressCompletionNotifications;
-  }
-
-  private startedPromptRequestId: string | null = null;
-  private promptReceiptMessages = new WeakMap<object, string>();
-  // References to accepted SDK queue objects bridge dequeue -> public user
-  // delivery. They never enqueue, execute, or replay a task independently.
-  private queuedDeliveries = new Map<object, "steering" | "followUp">();
-  private queueUpdateScheduled = false;
-  private mutatingPromptQueue = false;
-
-  private clientQueuedMessages(): { steering: string[]; followUp: string[]; requestIds?: { steering: (string | null)[]; followUp: (string | null)[] } } {
-    const queues = this.inner.agent as unknown as { steeringQueue?: { messages: object[] }; followUpQueue?: { messages: object[] } };
-    if (!queues.steeringQueue || !queues.followUpQueue) return {
-      steering: [...this.inner.getSteeringMessages()], followUp: [...this.inner.getFollowUpMessages()],
-    };
-    const raw = { steering: queues.steeringQueue.messages, followUp: queues.followUpQueue.messages };
-    const active = new Set([...raw.steering, ...raw.followUp]);
-    for (const kind of ["steering", "followUp"] as const) {
-      for (const message of raw[kind]) if (this.queuedDeliveries.has(message)) {
-        // Preserve the SDK's latest reorder/promotion when a batch is drained.
-        this.queuedDeliveries.delete(message);
-        this.queuedDeliveries.set(message, kind);
-      }
-    }
-    const pending = { steering: [] as object[], followUp: [] as object[] };
-    for (const [message, kind] of this.queuedDeliveries) if (!active.has(message)) pending[kind].push(message);
-    return {
-      steering: [...pending.steering, ...raw.steering].map(extractMessageText),
-      followUp: [...pending.followUp, ...raw.followUp].map(extractMessageText),
-      ...([...pending.steering, ...raw.steering, ...pending.followUp, ...raw.followUp].length ? { requestIds: {
-        steering: [...pending.steering, ...raw.steering].map(message => this.promptReceiptMessages.get(message) ?? null),
-        followUp: [...pending.followUp, ...raw.followUp].map(message => this.promptReceiptMessages.get(message) ?? null),
-      } } : {}),
-    };
-  }
-
-  private publishQueueUpdate(): void {
-    this.emit({ type: "queue_update", ...this.clientQueuedMessages() });
-  }
-  private activePromptRequestIds = new Set<string>();
-
-  isPromptRequestActive(requestId: string): boolean {
-    if (!this.isAlive()) return false;
-    if (this.activePromptRequestIds.has(requestId)) return true;
-    for (const message of this.queuedDeliveries.keys()) {
-      if (this.promptReceiptMessages.get(message) === requestId) return true;
-    }
-    const queues = this.inner.agent as unknown as { steeringQueue?: { messages: object[] }; followUpQueue?: { messages: object[] } };
-    for (const queue of [queues.steeringQueue, queues.followUpQueue]) {
-      for (const message of queue?.messages ?? []) if (this.promptReceiptMessages.get(message) === requestId) return true;
-    }
-    return false;
-  }
-
-  private failPromptDelivery(requestId: string, error: unknown): void {
-    console.error("[pi-web] prompt persistence remains unconfirmed:", error instanceof Error ? error.message : String(error));
-    try { markPromptDeliveryUnconfirmed(this.sessionId, requestId); }
-    catch (saveError) { console.error("[pi-web] could not persist failed receipt:", saveError instanceof Error ? saveError.message : String(saveError)); }
-    this.emit({ type: "prompt_delivery", requestId, receipt: { status: "unconfirmed" } });
-  }
-
-  private confirmPromptDelivery(requestId: string, evidence: Parameters<typeof commitPromptDelivery>[2]): void {
-    void commitPromptDelivery(this.sessionId, requestId, evidence).then(() => {
-      // Emit only the durable, request-scoped receipt, after fsync. Admission and
-      // model completion are neither a persistence acknowledgement nor a replay.
-      const receipt = getPromptReceipt(this.sessionId, requestId);
-      if (receipt.status === "committed") this.emit({ type: "prompt_delivery", requestId, receipt });
-    }).catch((error) => {
-      this.failPromptDelivery(requestId, error);
-    });
-  }
-
-  private mutatePromptQueue<T extends object>(action: () => T, recalling = false): T & { cancelledPromptRequestIds: string[]; recalledPromptRequestIds?: string[] } {
-    const queues = this.inner.agent as unknown as { steeringQueue: { messages: object[] }; followUpQueue: { messages: object[] } };
-    const before = [...queues.steeringQueue.messages, ...queues.followUpQueue.messages];
-    let result: T;
-    this.mutatingPromptQueue = true;
-    try { result = action(); }
-    finally { this.mutatingPromptQueue = false; }
-    const remaining = new Set([...queues.steeringQueue.messages, ...queues.followUpQueue.messages]);
-    const removedIds = before.filter(message => !remaining.has(message)).map(message => this.promptReceiptMessages.get(message));
-    if (recalling) {
-      if ("entries" in result && Array.isArray(result.entries)) {
-        result = { ...result, entries: result.entries.map((entry, index) => ({ ...entry,
-          ...(removedIds[index] ? { requestId: removedIds[index] } : {}),
-        })) };
-      } else if (removedIds.length === 1 && removedIds[0]) {
-        result = { ...result, requestId: removedIds[0] };
-      }
-    }
-    const cancelledPromptRequestIds: string[] = [];
-    const recalledPromptRequestIds: string[] = [];
-    for (const message of before) {
-      const requestId = this.promptReceiptMessages.get(message);
-      if (!requestId || remaining.has(message)) continue;
-      // These operations remove exact SDK queue objects synchronously. Do not
-      // infer cancellation from matching text or from a later empty queue.
-      if (recalling) recallPromptDelivery(this.sessionId, requestId);
-      else cancelPromptDelivery(this.sessionId, requestId);
-      this.promptReceiptMessages.delete(message);
-      this.queuedDeliveries.delete(message);
-      (recalling ? recalledPromptRequestIds : cancelledPromptRequestIds).push(requestId);
-    }
-    this.publishQueueUpdate();
-    return { ...result, cancelledPromptRequestIds, ...(recalling ? { recalledPromptRequestIds } : {}) };
-  }
-
-  start(): void {
-    this.unsubscribe = this.inner.subscribe((event: AgentEvent) => {
-      if (event.type === "queue_update") {
-        // The SDK publishes additions before inserting the raw object and
-        // removals before awaiting message_start extensions. Project after its
-        // synchronous mutation, retaining dequeued objects until message_end.
-        if (!this.mutatingPromptQueue && !this.queueUpdateScheduled) {
-          this.queueUpdateScheduled = true;
-          // SDK queue notifications precede the prompt's preflight identity
-          // binding. Use the existing admission transaction, not a new queue,
-          // so viewers never receive an unbound copy of the same submission.
-          void this.promptAdmissionTail.then(() => {
-            this.queueUpdateScheduled = false;
-            if (this.isAlive()) this.publishQueueUpdate();
-          });
-        }
-        return;
-      }
-      let deliveredRequestId: string | undefined;
-      if (event.type === "message_start") {
-        reconcileDeliveredImageOnlyMessage(this.inner, event.message);
-        if ((event.message as { role?: string } | undefined)?.role === "user" && this.startedPromptRequestId) {
-          this.promptReceiptMessages.set(event.message as object, this.startedPromptRequestId);
-          this.startedPromptRequestId = null;
-        }
-      }
-      if (event.type === "message_end" && event.message && typeof event.message === "object") {
-        this.queuedDeliveries.delete(event.message);
-        const requestId = this.promptReceiptMessages.get(event.message);
-        deliveredRequestId = requestId;
-        if (requestId) {
-          this.promptReceiptMessages.delete(event.message);
-          const message = event.message;
-          // SDK public listeners run just before appendMessage. Confirm in the
-          // next microtask, after its synchronous append, using object/entry ID.
-          queueMicrotask(() => {
-            try {
-              const entry = this.inner.sessionManager.getEntries().find(e => e.type === "message" && e.message === message);
-              const sessionFile = this.inner.sessionManager.getSessionFile();
-              if (!entry || !sessionFile) throw new Error("User entry has no persisted identity");
-              this.confirmPromptDelivery(requestId, { sessionFile, entryId: entry.id });
-            } catch (error) { this.failPromptDelivery(requestId, error); }
-          });
-        }
-      }
-      if (event.type === "agent_start") {
-        this.agentRunNeedsCompletion = true;
-        getProjectStatusLedger().begin(this.sessionId);
-      }
-      if (event.type === "agent_end") {
-        const messages = Array.isArray(event.messages) ? event.messages : this.inner.agent.state?.messages || [];
-        const last = messages.at(-1) as { role?: string; stopReason?: string } | undefined;
-        getProjectStatusLedger().finish(this.sessionId, last?.role === "assistant" ? last.stopReason : "error", this.suppressCompletionNotifications);
-        invalidateSessionListCache();
-        // Every tool call of the run has finished; nothing is left to replay.
-        this.activeToolEvents.clear();
-      }
-      this.trackActiveToolEvent(event);
-      if (IDLE_RESET_EVENT_TYPES.has(event.type)) this.resetIdleTimer();
-      // Deliver the user bubble and current queue as one wire event. A consumer
-      // need not wait for a DOM mirror or another state request to remove it.
-      if (event.type === "message_end" && (event.message as { role?: string } | undefined)?.role === "user") {
-        this.emit({ ...event, ...(deliveredRequestId ? { requestId: deliveredRequestId } : {}), queuedMessages: this.clientQueuedMessages() } as AgentEvent);
-      } else {
-        this.emit(event);
-      }
-      if (event.type === "agent_settled") this.notifyAgentRunCompleteIfIdle();
-    });
-    this.resetIdleTimer();
-  }
-
-  /**
-   * Keep the latest start or update of each running tool call for onEvent() to
-   * replay. Calls a tool makes itself (a codemode script's, which carry
-   * `parentToolCallId`) are left out: a reconnecting client would show each as a
-   * top-level tool, and the parent's own update already reports them. A nested
-   * end can still arrive after its parent's, and is ignored like the rest.
-   */
-  private trackActiveToolEvent(event: AgentEvent): void {
-    const toolCallId = event.toolCallId;
-    if (typeof toolCallId !== "string" || isNestedToolExecutionEvent(event)) return;
-    if (event.type === "tool_execution_start" || event.type === "tool_execution_update") {
-      this.activeToolEvents.set(toolCallId, event);
-    } else if (event.type === "tool_execution_end") {
-      this.activeToolEvents.delete(toolCallId);
-      const nestedPrefix = `${toolCallId}/`;
-      for (const id of this.activeToolEvents.keys()) {
-        if (id.startsWith(nestedPrefix)) this.activeToolEvents.delete(id);
-      }
-    }
-  }
-
-  private notifyAgentRunCompleteIfIdle(): void {
-    if (!this.agentRunNeedsCompletion || this.isRunning()) return;
-    this.agentRunNeedsCompletion = false;
-    if (this.suppressCompletionNotifications) return;
-    if (!this.chatOnly) {
-      try { reviewCompletedLearning(this.inner as unknown as AgentSession, this.cwd, this.latestUserEntryId() ?? "unknown"); }
-      catch (error) { console.warn("[pi-web] 后台复盘未启动:", error instanceof Error ? error.message : "存储不可用"); }
-    }
-    try {
-      this.onAgentRunComplete?.(this.sessionId);
-    } catch (error) {
-      console.error("[pi-web] completion listener failed:", error instanceof Error ? error.message : error);
-    }
-  }
-
-  beginExtensionBinding(): void {
-    void this.ensureExtensionsBound().catch((err) => {
-      console.error("[pi-web] failed to dispatch session_start to extensions:", err instanceof Error ? err.message : err);
-    });
-  }
-
-  async waitUntilReady(): Promise<void> {
-    await this.waitForExtensionsBound();
-  }
-
-  private ensureExtensionsBound(): Promise<void> {
-    if (this.extensionsBound) return Promise.resolve();
-    if (this.extensionBindingPromise) return this.extensionBindingPromise;
-
-    this.extensionBindingError = null;
-    this.extensionBindingPromise = (async () => {
-      if (!this._alive) return;
-      const uiContext = this.createExtensionUiContext();
-      if (typeof this.inner.bindExtensions === "function") {
-        const bindExtensions = this.inner.bindExtensions as (bindings: {
-          uiContext?: ExtensionUiContextLike;
-          mode?: "rpc";
-          commandContextActions?: ExtensionCommandContextActionsLike;
-          shutdownHandler?: () => void;
-          onError?: (error: { extensionPath: string; event: string; error: string }) => void;
-        }) => Promise<void>;
-        await bindExtensions.call(this.inner, {
-          uiContext,
-          mode: "rpc",
-          commandContextActions: this.createExtensionCommandContextActions(),
-          shutdownHandler: () => this.emit({
-            type: "extension_ui_request",
-            id: randomUUID(),
-            method: "notify",
-            notifyType: "warning",
-            message: "Extension requested shutdown, but shutdown is not supported in Agent Web Plus.",
-          } as ExtensionUiRequest as AgentEvent),
-          onError: (error) => this.emit({
-            type: "extension_error",
-            extensionPath: error.extensionPath,
-            event: error.event,
-            error: error.error,
-          }),
-        });
-      } else {
-        this.inner.extensionRunner.setUIContext?.(uiContext, "rpc");
-      }
-      this.extensionsBound = true;
-      console.log(`[pi-web] session_start dispatched to extensions for session ${this.inner.sessionId}`);
-    })().catch((err) => {
-      this.extensionBindingError = err;
-      throw err;
-    });
-
-    return this.extensionBindingPromise;
-  }
-
-  private async waitForExtensionsBound(): Promise<void> {
-    try {
-      if (this.extensionBindingPromise) await this.extensionBindingPromise;
-    } catch (err) {
-      throw err instanceof Error ? err : new Error(String(err));
-    }
-    if (this.extensionBindingError) {
-      throw this.extensionBindingError instanceof Error
-        ? this.extensionBindingError
-        : new Error(String(this.extensionBindingError));
-    }
-  }
-
-  /** The session's extension commands as pi looks them up: by invocation name, with the extension's path. */
-  private extensionCommandCandidates(): McpCommandCandidate[] {
-    try {
-      return this.inner.extensionRunner.getRegisteredCommands().map((command) => ({
-        name: command.invocationName,
-        sourceInfo: command.sourceInfo,
-      }));
-    } catch {
-      // Unreadable: treat the prompt as one that may start a run, as before.
-      return [];
-    }
-  }
-
-  private shouldWaitForExtensions(type: string): boolean {
-    return type === "set_composer_mode"
-      || type === "prompt"
-      || type === "steer"
-      || type === "follow_up"
-      || type === "get_commands"
-      || type === "get_state";
-  }
-
-  private async withFinalIdleReset<T>(operation: () => Promise<T>): Promise<T> {
-    try {
-      return await operation();
-    } finally {
-      this.resetIdleTimer();
-    }
-  }
-
-  /** Apply a coding tool selection; `carry` defaults to the tools active now. */
-  setActiveToolSelection(toolNames: string[], carry: readonly string[] = this.inner.getActiveToolNames()): void {
-    this.inner.setActiveToolsByName(resolveActiveToolNames(this.inner, toolNames, carry));
-  }
-
-  /**
-   * pi restores the target branch's loadout from its transcript when it navigates the tree,
-   * which can bring back coding tools the pinned preset leaves out and drop codemode, so a
-   * normal session applies its selection again. Chat only declares no tools, and a
-   * subagent's tools are fixed by its profile; both keep what pi restored.
-   */
-  private async navigateTreeKeepingToolSelection(
-    targetId: string,
-    options: { summarize?: boolean },
-  ): Promise<{ cancelled: boolean }> {
-    const activeBefore = this.inner.getActiveToolNames();
-    const result = await this.inner.navigateTree(targetId, options);
-    if (result.cancelled || this.chatOnly) return { cancelled: result.cancelled };
-
-    const entries = this.inner.sessionManager.getEntries() as unknown as SessionEntry[];
-    if (!readSubagentSessionResources(entries)) {
-      const activeAfter = this.inner.getActiveToolNames();
-      this.setActiveToolSelection(
-        readSessionToolSelection(entries) ?? activeAfter,
-        [...activeAfter, ...activeBefore.filter((name) => SESSION_TOOL_NAMES.has(name))],
-      );
-    }
-    return { cancelled: false };
-  }
-
-  private emit(event: AgentEvent): void {
-    for (const listener of this.listeners) {
-      try {
-        listener(event);
-      } catch (error) {
-        console.error(
-          `[pi-web] failed to deliver ${event.type} event:`,
-          error instanceof Error ? error.message : error,
-        );
-      }
-    }
-  }
-
-  private async acquirePromptAdmission(): Promise<() => void> {
-    const previous = this.promptAdmissionTail;
-    let release!: () => void;
-    this.promptAdmissionTail = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    await previous;
-    return release;
-  }
-
-  private resetIdleTimer(): void {
-    if (this.idleTimer) clearTimeout(this.idleTimer);
-    if (!this._alive) return;
-    // A resolved timeout of 0 disables idle shutdown entirely.
-    if (SESSION_IDLE_TIMEOUT_MS === 0) return;
-    if (!this.isRunning()) this.forceShutdownOnIdle = false;
-    this.idleTimer = setTimeout(() => {
-      if (!this.forceShutdownOnIdle && (this.isRunning() || hasActiveSessionLivenessProvider({
-        sessionId: this.sessionId,
-        sessionFile: this.sessionFile || undefined,
-      }))) {
-        this.resetIdleTimer();
-        return;
-      }
-      void this.shutdown().catch((error) => {
-        console.error("[pi-web] failed to shut down idle session:", error instanceof Error ? error.message : error);
-      });
-    }, SESSION_IDLE_TIMEOUT_MS);
-  }
-
-  private persistBashOnlySession(): void {
-    const manager = this.inner.sessionManager;
-    const sessionFile = manager.getSessionFile();
-    if (!sessionFile || existsSync(sessionFile)) return;
-
-    const header = manager.getHeader();
-    if (!header) return;
-
-    const content = [header, ...manager.getEntries()]
-      .map((entry) => JSON.stringify(entry))
-      .join("\n") + "\n";
-    writeFileSync(sessionFile, content, { encoding: "utf8", flag: "wx" });
-
-    // Pi delays the first flush until a user or assistant message exists.
-    // A leading shell command is neither, so mark this SDK manager as
-    // flushed after writing its own generated entries.
-    (manager as unknown as { flushed: boolean }).flushed = true;
-    cacheSessionPath(this.inner.sessionId, sessionFile);
-  }
-
-  /** Keep a stopped submission in the native transcript without starting a model. */
-  private retainStoppedPrompt(command: Record<string, unknown>): { stopped: true; entryId: string } {
-    if (this.inner.isStreaming || this.inner.isBashRunning || this.inner.isCompacting) {
-      throw new Error("会话仍在运行，无法保存已停止的消息，请稍后重试。");
-    }
-    const manager = this.inner.sessionManager;
-    const requestId = typeof command.requestId === "string" ? command.requestId : undefined;
-    if (requestId) {
-      const saved = manager.getEntries().find((entry) => entry.type === "custom"
-        && entry.customType === "pi-web-stopped-prompt"
-        && (entry.data as { requestId?: string } | undefined)?.requestId === requestId);
-      if (saved?.type === "custom") return { stopped: true, entryId: (saved.data as { entryId: string }).entryId };
-    }
-    const text = typeof command.message === "string" ? command.message : "";
-    const images = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
-    if (!text.trim() && !images?.length) throw new Error("无法保存空消息。");
-    const message = { role: "user" as const, content: [
-      ...(text ? [{ type: "text" as const, text }] : []), ...(images ?? []),
-    ], timestamp: Date.now() };
-    const entryId = manager.appendMessage(message);
-    // SDK 1.0.4 exposes a writable transcript; the file and live context agree.
-    if (this.inner.agent.state) this.inner.agent.state.messages = [...(this.inner.agent.state.messages ?? []), message];
-    if (requestId) manager.appendCustomEntry("pi-web-stopped-prompt", { requestId, entryId });
-    if (requestId && this.inner.sessionFile) this.confirmPromptDelivery(requestId, { sessionFile: this.inner.sessionFile, entryId });
-    if (this.inner.sessionFile) cacheSessionPath(this.inner.sessionId, this.inner.sessionFile);
-    invalidateSessionListCache();
-    this.emit({ type: "message_end", message, entryId, ...(requestId ? { requestId } : {}) });
-    return { stopped: true, entryId };
-  }
-
-  onEvent(listener: EventListener): () => void {
-    this.listeners.add(listener);
-    for (const event of this.pendingUiRequests.values()) listener(event);
-    for (const event of this.activeToolEvents.values()) listener(event);
-    return () => {
-      this.listeners.delete(listener);
-    };
-  }
-
-  onDestroy(cb: () => void): void {
-    this.onDestroyCallback = cb;
-  }
-
-  /**
-   * Resolves `true` once the SDK session is disposed, or `false` after `timeoutMs`:
-   * shutdown() waits for extension binding without a deadline.
-   */
-  waitUntilDisposed(timeoutMs: number): Promise<boolean> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timedOut = new Promise<boolean>((resolve) => {
-      timer = setTimeout(() => resolve(false), timeoutMs);
-      timer.unref?.();
-    });
-    return Promise.race([this.disposed.then(() => true), timedOut]).finally(() => clearTimeout(timer));
-  }
-
-  private async withSessionReplacement<T>(
-    replacement: "fork" | "clone",
-    operation: () => Promise<T>,
-  ): Promise<T> {
-    if (this.sessionReplacement) throw new Error("Session is already being copied");
-    this.sessionReplacement = replacement;
-    try {
-      return await operation();
-    } finally {
-      if (this._alive) this.sessionReplacement = null;
-    }
-  }
-
-  private isSessionRunningForReplacement(): boolean {
-    return this.inner.isBashRunning
-      || this.inner.isStreaming
-      || this.inner.isCompacting
-      || this.pendingPromptCount > 0;
-  }
-
-  private async shutdownAfterSessionReplacement(replacement: "fork" | "clone"): Promise<void> {
-    try {
-      await this.shutdown();
-    } catch (error) {
-      console.error(
-        `[pi-web] ${replacement} succeeded, but source session shutdown failed:`,
-        error instanceof Error ? error.message : error,
-      );
-    }
-  }
-
-  async send(command: Record<string, unknown>): Promise<unknown> {
-    const type = command.type as string;
-    const allowedDuringReplacement = COMMANDS_ALLOWED_DURING_SESSION_REPLACEMENT.has(type);
-    if (this.sessionReplacement && !allowedDuringReplacement) {
-      throw new Error("Session is being copied to a new session");
-    }
-    if (SESSION_REPLACEMENT_COMMAND_TYPES.has(type) && this.activeMutatingCommands > 0) {
-      throw new Error(`Cannot ${type} while another session command is running`);
-    }
-
-    const tracksMutation = !allowedDuringReplacement;
-    if (tracksMutation) this.activeMutatingCommands += 1;
-
-    try {
-      // Status reconciliation must not postpone forced cleanup after Stop.
-      if (type !== "get_state") this.resetIdleTimer();
-      if (this.shouldWaitForExtensions(type)) await this.waitForExtensionsBound();
-      if (this.sessionReplacement && !allowedDuringReplacement) {
-        throw new Error("Session is being copied to a new session");
-      }
-
-      if (type === "prompt" || type === "retain_stopped_prompt" || type === "steer" || type === "follow_up") {
-        const imageError = validateAgentImages(command.images);
-        if (imageError) throw new Error(imageError);
-      }
-
-      switch (type) {
-      case "set_composer_mode": {
-        const mode = command.mode;
-        if (mode !== "normal" && mode !== "plan" && mode !== "goal") {
-          throw new Error("模式参数无效，只支持普通、计划和目标模式。");
-        }
-        const releaseAdmission = await this.acquirePromptAdmission();
-        try {
-          const runner = this.inner.extensionRunner;
-          const registered = runner.getCommand?.("composer-mode");
-          if (!registered || !runner.createCommandContext) {
-            throw new Error("该会话未加载模式扩展，请在空闲时重新加载扩展。");
-          }
-          // Invoke the existing extension's public command API. This is a
-          // configuration change, so it never enters prompt/MCP/model preflight.
-          await registered.handler(mode, runner.createCommandContext());
-          const text = this.extensionStatuses.get("composer-modes");
-          let status: { version?: number; mode?: string } | null = null;
-          try { status = typeof text === "string" ? JSON.parse(text) : null; } catch { /* fail closed below */ }
-          if (status?.version !== 1 || status.mode !== mode) {
-            throw new Error("模式扩展未确认切换，请稍后重试。");
-          }
-          return { extensionStatuses: [{ key: "composer-modes", text }] };
-        } finally { releaseAdmission(); }
-      }
-
-      case "retain_stopped_prompt": {
-        if (typeof command.requestId !== "string" || !/^[a-zA-Z0-9-]{16,80}$/.test(command.requestId)) {
-          throw new Error("已停止消息的标识无效。");
-        }
-        const releaseAdmission = await this.acquirePromptAdmission();
-        try {
-          if (this.isRunning()) throw new Error("会话仍在运行，无法保存已停止的消息，请稍后重试。");
-          return this.retainStoppedPrompt(command);
-        } finally { releaseAdmission(); }
-      }
-
-      case "prompt": {
-        // Serialize only admission. Once the preceding prompt has either
-        // passed or failed preflight, the SDK can atomically decide whether
-        // this submission starts a run or joins its streaming queue.
-        const releaseAdmission = await this.acquirePromptAdmission();
-        try {
-          // During agent_settled the SDK is no longer streaming, but prompt()
-          // defers input and returns before preflight. Finish that native run
-          // before admitting another prompt so its early return cannot become
-          // a false queue acknowledgement. Streaming admission stays immediate.
-          if (!this.inner.isStreaming && this.pendingNativePrompts.size) {
-            await Promise.allSettled([...this.pendingNativePrompts]);
-            if (!this.isAlive()) throw new Error("Session closed before prompt admission");
-          }
-          if (this.inner.isBashRunning) {
-            throw new Error("Cannot send a prompt while a shell command is running");
-          }
-          if (!this.isRunning()) await this.applyNextTurnSettings();
-          if (this.extensionUiAbortController.signal.aborted) {
-            this.extensionUiAbortController = new AbortController();
-          }
-          const promptImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
-          const streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
-          const promptText = typeof command.message === "string" ? command.message : "";
-          const isExtensionCommand = promptText.startsWith("/") && this.extensionCommandCandidates().some(
-            candidate => candidate.name === promptText.slice(1).split(" ")[0],
-          );
-          const requestId = typeof command.requestId === "string" ? command.requestId : null;
-          const stopEpoch = this.promptStopEpoch;
-          let preflightAccepted = false;
-          let promptDisposition: "handled" | "queued" | "started" | undefined;
-          let preflightSettled = false;
-          let promptSettled = false;
-          let acceptPreflight!: () => void;
-          let rejectPreflight!: (error: unknown) => void;
-          const preflight = new Promise<void>((resolve, reject) => {
-            acceptPreflight = () => {
-              preflightAccepted = true;
-              this.agentRunNeedsCompletion = true;
-              if (preflightSettled) return;
-              preflightSettled = true;
-              resolve();
-            };
-            rejectPreflight = (error) => {
-              if (preflightSettled) return;
-              preflightSettled = true;
-              reject(error);
-            };
-          });
-          const finishPrompt = () => {
-            if (this.startedPromptRequestId === command.requestId) this.startedPromptRequestId = null;
-            if (promptSettled) return;
-            promptSettled = true;
-            if (requestId) this.activePromptRequestIds.delete(requestId);
-            this.pendingPromptCount = Math.max(0, this.pendingPromptCount - 1);
-            this.resetIdleTimer();
-            this.notifyAgentRunCompleteIfIdle();
-          };
-
-          this.pendingPromptCount += 1;
-          if (requestId) this.activePromptRequestIds.add(requestId);
-          // A prompt that may start a run first connects the session's MCP servers and
-          // waits for the ones still connecting. The SDK runs before_agent_start before a
-          // run has an abort signal, so Stop is honoured here: it ends the wait, and the
-          // message is retained in the transcript without a model call. pi runs an
-          // extension command before anything else and starts no run for it: another
-          // extension's command skips this, and the built-in `/mcp`, which acts on the
-          // registered servers, registers them without waiting (`mcpPromptPreparation()`).
-          const mcpPreparation = this.mcpHost && !this.inner.isStreaming && !(streamingBehavior && this.queuePausedByStop && !isExtensionCommand)
-            ? mcpPromptPreparation(typeof command.message === "string" ? command.message : "", this.extensionCommandCandidates())
-            : "none";
-          if (this.mcpHost && mcpPreparation !== "none") {
-            const controller = new AbortController();
-            const waited = this.mcpHost.prepareForPrompt(controller.signal, { wait: mcpPreparation === "wait" })
-              .catch((error: unknown) => {
-                console.error("[pi-web] MCP servers could not be prepared:", error instanceof Error ? error.message : error);
-              });
-            const wait = { controller, done: waited.then(() => undefined, () => undefined) };
-            this.mcpPromptWait = wait;
-            try {
-              await waited;
-              if (controller.signal.aborted && !streamingBehavior) {
-                try { return this.retainStoppedPrompt(command); }
-                finally { finishPrompt(); }
-              }
-            } finally {
-              if (this.mcpPromptWait === wait) this.mcpPromptWait = null;
-            }
-          }
-          // Reuse the SDK queue objects already owned by queue-actions. A queue
-          // edit/reorder keeps object identity; ambiguous additions stay unconfirmed.
-          const queues = this.inner.agent as unknown as { steeringQueue?: { messages: object[] }; followUpQueue?: { messages: object[] } };
-          const queueBefore = new Set([...(queues.steeringQueue?.messages ?? []), ...(queues.followUpQueue?.messages ?? [])]);
-          const onPreflightResult = (disposition: "handled" | "queued" | "started") => {
-            if (disposition === "started" && stopEpoch !== this.promptStopEpoch) {
-              // The SDK has entered its run lifecycle here. Throwing would skip
-              // its cleanup and leave isStreaming stuck. Use its native abort;
-              // the admitted user message is delivered and persisted normally.
-              void this.inner.abort().catch(error => console.error("[pi-web] preflight Stop failed:", error));
-            }
-            else if (disposition === "started" && !streamingBehavior) this.queuePausedByStop = false;
-            promptDisposition = disposition;
-            if (requestId) {
-              if (disposition === "started") this.startedPromptRequestId = requestId;
-              else if (disposition === "queued") {
-                const added = [...(queues.steeringQueue?.messages ?? []), ...(queues.followUpQueue?.messages ?? [])].filter(message => !queueBefore.has(message));
-                if (added.length === 1) {
-                  this.promptReceiptMessages.set(added[0], requestId);
-                  this.queuedDeliveries.set(added[0], queues.steeringQueue?.messages.includes(added[0]) ? "steering" : "followUp");
-                  // The SDK's earlier queue_update precedes this identity binding.
-                  // Publish the identified snapshot before acknowledging admission.
-                  this.publishQueueUpdate();
-                }
-              } else {
-                // Extension commands can intentionally produce no user bubble.
-                // Their original input is already in the durable inbox.
-                this.confirmPromptDelivery(requestId, { handled: true });
-              }
-            }
-            acceptPreflight();
-          };
-          let prompt: Promise<void>;
-          try {
-            if (streamingBehavior && this.queuePausedByStop && !this.inner.isStreaming && !isExtensionCommand) {
-              // Stop may arrive before this queued HTTP request. Keep its exact
-              // text/images in the SDK queue instead of starting a fresh run.
-              const enqueue = streamingBehavior === "steer"
-                ? this.inner.steer(command.message as string, promptImages?.length ? promptImages : undefined, { source: "rpc" })
-                : this.inner.followUp(command.message as string, promptImages?.length ? promptImages : undefined, { source: "rpc" });
-              prompt = enqueue.then(disposition => { onPreflightResult(disposition); });
-            } else {
-              prompt = this.inner.prompt(command.message as string, {
-                ...(promptImages?.length ? { images: promptImages } : {}),
-                ...(streamingBehavior ? { streamingBehavior } : {}),
-                source: "rpc",
-                // Match pi's RPC contract: acknowledge only after synchronous prompt
-                // validation and extension preflight have accepted the submission.
-                // Every disposition (handled, queued, started) is an acceptance; a
-                // rejected prompt never calls this and rejects `prompt` instead.
-                preflightResult: onPreflightResult,
-              });
-            }
-          } catch (error) {
-            finishPrompt();
-            throw error;
-          }
-
-          this.pendingNativePrompts.add(prompt);
-          void prompt.then(() => {
-            this.pendingNativePrompts.delete(prompt);
-            // Compatibility fallback if a future SDK resolves without invoking
-            // the internal callback. This waits for the run, but never acks early.
-            acceptPreflight();
-            finishPrompt();
-            // A steering/follow-up request can race with settlement and start
-            // its own run. Only an actual queue acceptance belongs to the old
-            // run; started/handled requests still need wrapper completion.
-            if (promptDisposition !== "queued") this.emit({ type: "prompt_done" });
-          }, (error) => {
-            this.pendingNativePrompts.delete(prompt);
-            rejectPreflight(error);
-            finishPrompt();
-            invalidateSessionListCache();
-            // A preflight rejection is returned by the POST itself. Only an
-            // unexpected failure after acceptance needs the asynchronous event.
-            if (preflightAccepted) {
-              this.emit({
-                type: "prompt_error",
-                errorMessage: error instanceof Error ? error.message : String(error),
-              });
-              if (promptDisposition !== "queued") this.emit({ type: "prompt_done" });
-            }
-          }).catch((error) => {
-            console.error(
-              "[pi-web] prompt completion handler failed:",
-              error instanceof Error ? error.message : error,
-            );
-          });
-
-          await preflight;
-          return null;
-        } finally {
-          releaseAdmission();
-        }
-      }
-
-      case "abort": {
-        this.queuePausedByStop = true;
-        this.promptStopEpoch += 1;
-        if (this.abortCleanupPromise) return { accepted: true };
-
-        let resolveAbortCleanup!: () => void;
-        const abortCleanupOwner = new Promise<void>((resolve) => {
-          resolveAbortCleanup = resolve;
-        });
-        this.abortCleanupPromise = abortCleanupOwner;
-
-        // Stop cancels deferred lock work, but never releases a lock while a tool is still writing.
-        try {
-          cancelSessionWakeups(this.sessionId);
-          cancelCollaborationWakeups(this.sessionId);
-          cancelOdooLanWakeups(this.sessionId);
-        } catch (error) {
-          console.error("[pi-web] failed to cancel deferred lock work on Stop:", error instanceof Error ? error.message : error);
-        }
-        this.forceShutdownOnIdle = true;
-        // Stop must unwind extension commands that have not started the agent yet.
-        try {
-          this.extensionUiAbortController.abort(new DOMException("Extension UI cancelled by Stop", "AbortError"));
-        } catch (error) {
-          console.error("[pi-web] failed to cancel extension UI on Stop:", error instanceof Error ? error.message : error);
-        }
-        // A prompt still waiting for MCP servers is withdrawn before it starts a run.
-        const mcpWait = this.mcpPromptWait;
-        if (mcpWait) {
-          try {
-            mcpWait.controller.abort();
-          } catch (error) {
-            console.error("[pi-web] failed to cancel MCP prompt wait on Stop:", error instanceof Error ? error.message : error);
-          }
-        }
-        let sdkAbort: Promise<void>;
-        try {
-          // AgentSession.abort() signals the active run synchronously, then waits for idle.
-          sdkAbort = this.inner.abort();
-        } catch (error) {
-          sdkAbort = Promise.reject(error);
-        }
-        void Promise.allSettled([mcpWait?.done ?? Promise.resolve(), sdkAbort])
-          .then(([mcpResult, abortResult]) => {
-            if (mcpResult.status === "rejected") {
-              console.error("[pi-web] MCP prompt wait cleanup failed after Stop:", mcpResult.reason instanceof Error ? mcpResult.reason.message : mcpResult.reason);
-            }
-            if (abortResult.status === "rejected") {
-              console.error("[pi-web] SDK abort cleanup failed after Stop:", abortResult.reason instanceof Error ? abortResult.reason.message : abortResult.reason);
-              this.emit({ type: "extension_ui_request", id: randomUUID(), method: "notify", notifyType: "error", message: "停止请求未能完成，请重试；后台任务尚未确认结束。" } as ExtensionUiRequest as AgentEvent);
-            }
-          })
-          .catch((error) => {
-            console.error("[pi-web] Stop cleanup failed:", error instanceof Error ? error.message : error);
-          })
-          .finally(() => {
-            try {
-              if (!this.isRunning()) this.forceShutdownOnIdle = false;
-              this.resetIdleTimer();
-            } catch (error) {
-              console.error("[pi-web] failed to reset session idle timer after Stop:", error instanceof Error ? error.message : error);
-            } finally {
-              if (this.abortCleanupPromise === abortCleanupOwner) this.abortCleanupPromise = null;
-              resolveAbortCleanup();
-            }
-          });
-        return { accepted: true };
-      }
-
-      case "get_state": {
-        const model = this.inner.model;
-        const contextUsage = this.inner.getContextUsage();
-        const queuedMessages = this.clientQueuedMessages();
-        return {
-          sessionId: this.inner.sessionId,
-          sessionFile: this.inner.sessionFile ?? "",
-          isStreaming: this.inner.isStreaming,
-          isPromptRunning: this.pendingPromptCount > 0,
-          isBashRunning: this.inner.isBashRunning,
-          isCompacting: this.inner.isCompacting,
-          autoCompactionEnabled: this.inner.autoCompactionEnabled,
-          autoRetryEnabled: this.inner.autoRetryEnabled,
-          model: this.nextTurnSettings.model ?? (model ? { id: model.id, provider: model.provider } : undefined),
-          activeModel: model ? { id: model.id, provider: model.provider } : undefined,
-          nextTurnSettings: this.nextTurnSettings,
-          messageCount: 0,
-          pendingMessageCount: queuedMessages.steering.length + queuedMessages.followUp.length,
-          queuedMessages,
-          contextUsage: contextUsage
-            ? { percent: contextUsage.percent, contextWindow: contextUsage.contextWindow, tokens: contextUsage.tokens }
-            : null,
-          // An exact prompt is projected onto each run by the inline extension;
-          // the SDK state only shows Pi's structured sections.
-          systemPrompt: this.exactSystemPrompt?.() ?? this.inner.agent.state?.systemPrompt ?? "",
-          thinkingLevel: this.nextTurnSettings.thinkingLevel ?? this.inner.agent.state?.thinkingLevel ?? "off",
-          extensionStatuses: this.getExtensionStatuses(),
-          extensionWidgets: this.getExtensionWidgets(),
-        };
-      }
-
-      case "set_model": {
-        const { provider, modelId } = command as { provider: string; modelId: string };
-        let model = this.inner.modelRuntime.getModel(provider, modelId);
-        if (!model) {
-          await this.inner.modelRuntime.refresh({ allowNetwork: false });
-          model = this.inner.modelRuntime.getModel(provider, modelId);
-        }
-        if (!model) throw new Error(`模型不存在：${provider}/${modelId}`);
-        if (this.isRunning()) {
-          if (this.inner.modelRuntime.checkAuth && !await this.inner.modelRuntime.checkAuth(provider)) {
-            throw new Error("所选模型认证失败，请检查该模型的认证配置。");
-          }
-          const requestedThinking = this.nextTurnSettings.thinkingLevel
-            ?? this.inner.settingsManager?.getModelThinkingLevel(model.provider, model.id)
-            ?? this.inner.settingsManager?.getDefaultThinkingLevel()
-            ?? this.inner.agent.state?.thinkingLevel ?? "off";
-          const thinkingLevel = clampModelThinkingLevel(requestedThinking as ModelThinkingLevel,
-            getSupportedThinkingLevels(model as Parameters<typeof getSupportedThinkingLevels>[0]))!;
-          this.saveNextTurnSettings({ ...this.nextTurnSettings, model: { id: model.id, provider: model.provider }, thinkingLevel });
-        } else {
-          await this.inner.setModel(model);
-          if (this.nextTurnSettings.model) this.saveNextTurnSettings({ ...this.nextTurnSettings, model: undefined });
-        }
-        invalidateModelsCache();
-        invalidateSessionListCache();
-        return { id: model.id, provider: model.provider, thinkingLevel: this.nextTurnSettings.thinkingLevel ?? this.inner.agent.state?.thinkingLevel ?? "off" };
-      }
-
-      case "fork": {
-        if (this.inner.isBashRunning) {
-          throw new Error("Cannot fork while a shell command is running");
-        }
-        // Forking copies finished entries from disk into a new file and never
-        // touches this AgentSession, so a running source keeps its run. Only an
-        // idle source is shut down, because the browser moves to the child.
-        const keepSource = this.isSessionRunningForReplacement();
-        return this.withSessionReplacement("fork", async () => {
-          const entryId = command.entryId as string;
-          const sessionManager = this.inner.sessionManager;
-          const currentSessionFile = this.inner.sessionFile;
-
-          if (!sessionManager.isPersisted()) return { cancelled: true };
-          if (!currentSessionFile) throw new Error("Persisted session is missing a session file");
-
-          const entry = sessionManager.getEntry(entryId);
-          if (!entry) throw new Error("Invalid entry ID for forking");
-
-          const sessionDir = sessionManager.getSessionDir();
-          let newSessionFile: string;
-          let forkedManager: SessionManager;
-
-          if (!entry.parentId) {
-            // Fork before the first message: create an empty session linked to this one
-            forkedManager = SessionManager.create(sessionManager.getCwd(), sessionDir, {
-              parentSession: currentSessionFile,
-            });
-            newSessionFile = forkedManager.getSessionFile() as string;
-          } else {
-            // Fork after some history: copy path up to (but not including) the fork point
-            if (!existsSync(currentSessionFile)) throw new Error(UNSAVED_SESSION_FORK_ERROR);
-            forkedManager = SessionManager.open(currentSessionFile, sessionDir);
-            const forkedPath = forkedManager.createBranchedSession(entry.parentId);
-            if (!forkedPath) throw new Error("Failed to create forked session");
-            newSessionFile = forkedPath;
-          }
-
-          if (!existsSync(newSessionFile)) {
-            const header = forkedManager.getHeader();
-            if (!header) throw new Error("Forked session is missing a session header");
-            const content = [header, ...forkedManager.getEntries()]
-              .map((forkedEntry) => JSON.stringify(forkedEntry))
-              .join("\n") + "\n";
-            writeFileSync(newSessionFile, content, { encoding: "utf8", flag: "wx" });
-          }
-
-          const newSessionId = forkedManager.getSessionId();
-          if (entry.parentId && existsSync(newSessionFile)) {
-            const branchTargetManager = SessionManager.open(newSessionFile, sessionDir);
-            const branchEntries = branchTargetManager.getEntries();
-            if (branchEntries.length > 0) {
-              const inheritedEntryIds = branchEntries
-                .filter((e) => e.type !== "custom" || (e as { customType?: string }).customType !== FORK_PROVENANCE_TYPE)
-                .map((e) => e.id)
-                .filter((id): id is string => typeof id === "string" && Boolean(id));
-              if (inheritedEntryIds.length > 0) {
-                const provenanceData = prepareForkProvenance(
-                  sessionManager.getEntries(),
-                  sessionManager.getSessionId(),
-                  currentSessionFile,
-                  entry.parentId,
-                  inheritedEntryIds,
-                );
-                branchTargetManager.appendCustomEntry(FORK_PROVENANCE_TYPE, provenanceData);
-
-                // 重新读取并验证 marker 确实持久化落盘
-                const verifyManager = SessionManager.open(newSessionFile, sessionDir);
-                const verifyEntries = verifyManager.getEntries();
-                const verified = verifyEntries.some(
-                  (e) =>
-                    e.type === "custom" &&
-                    (e as { customType?: string }).customType === FORK_PROVENANCE_TYPE &&
-                    Boolean((e as { data?: { inheritedEntryIds?: string[] } }).data?.inheritedEntryIds?.length),
-                );
-                if (!verified) {
-                  throw new Error(`Failed to verify fork provenance persistence in ${newSessionFile}`);
-                }
-              }
-            }
-          }
-          cacheSessionPath(newSessionId, newSessionFile);
-          invalidateSessionListCache();
-          if (!keepSource) await this.shutdownAfterSessionReplacement("fork");
-          return { cancelled: false, newSessionId };
-        });
-      }
-
-      case "fork_branch": {
-        if (this.inner.isBashRunning) {
-          throw new Error("Cannot fork while a shell command is running");
-        }
-        const entryId = command.entryId as string;
-        const sessionManager = this.inner.sessionManager;
-        const currentSessionFile = this.inner.sessionFile;
-        if (!sessionManager.isPersisted()) return { cancelled: true };
-        if (!currentSessionFile) throw new Error("Persisted session is missing a session file");
-        if (!sessionManager.getEntry(entryId)) throw new Error("Invalid entry ID for forking");
-        if (!existsSync(currentSessionFile)) throw new Error(UNSAVED_SESSION_FORK_ERROR);
-
-        const sourceEntries = sessionManager.getEntries();
-        const parentSessionId = sessionManager.getSessionId();
-        const sessionDir = sessionManager.getSessionDir();
-        const sourceManager = SessionManager.open(currentSessionFile, sessionDir);
-        const forkedPath = sourceManager.createBranchedSession(entryId);
-        if (!forkedPath) throw new Error("Failed to create forked session");
-
-        if (existsSync(forkedPath)) {
-          const branchTargetManager = SessionManager.open(forkedPath, sessionDir);
-          const branchEntries = branchTargetManager.getEntries();
-          if (branchEntries.length > 0) {
-            const inheritedEntryIds = branchEntries
-              .filter((e) => e.type !== "custom" || (e as { customType?: string }).customType !== FORK_PROVENANCE_TYPE)
-              .map((e) => e.id)
-              .filter((id): id is string => typeof id === "string" && Boolean(id));
-            if (inheritedEntryIds.length > 0) {
-              const provenanceData = prepareForkProvenance(
-                sourceEntries,
-                parentSessionId,
-                currentSessionFile,
-                entryId,
-                inheritedEntryIds,
-              );
-              branchTargetManager.appendCustomEntry(FORK_PROVENANCE_TYPE, provenanceData);
-
-              // 重新读取并验证 marker 确实持久化落盘
-              const verifyManager = SessionManager.open(forkedPath, sessionDir);
-              const verifyEntries = verifyManager.getEntries();
-              const verified = verifyEntries.some(
-                (e) =>
-                  e.type === "custom" &&
-                  (e as { customType?: string }).customType === FORK_PROVENANCE_TYPE &&
-                  Boolean((e as { data?: { inheritedEntryIds?: string[] } }).data?.inheritedEntryIds?.length),
-              );
-              if (!verified) {
-                throw new Error(`Failed to verify fork_branch provenance persistence in ${forkedPath}`);
-              }
-            }
-          }
-        }
-
-        const newSessionId = SessionManager.open(forkedPath, sessionDir).getSessionId();
-        cacheSessionPath(newSessionId, forkedPath);
-        invalidateSessionListCache();
-        return { cancelled: false, newSessionId };
-      }
-
-      case "clone": {
-        if (this.isSessionRunningForReplacement()) {
-          throw new Error("Cannot clone while the session is running");
-        }
-        const sessionManager = this.inner.sessionManager;
-        const currentSessionFile = this.inner.sessionFile;
-        const leafId = typeof command.leafId === "string" ? command.leafId : sessionManager.getLeafId();
-        const branchHasAssistant = leafId && sessionManager.getBranch(leafId).some(
-          (entry) => entry.type === "message" && entry.message.role === "assistant",
-        );
-
-        if (!sessionManager.isPersisted() || !leafId || !branchHasAssistant) return { cancelled: true };
-        if (!currentSessionFile || !existsSync(currentSessionFile)) return { cancelled: true };
-
-        return this.withSessionReplacement("clone", async () => {
-          const sessionDir = sessionManager.getSessionDir();
-          const sourceManager = SessionManager.open(currentSessionFile, sessionDir);
-          const clonedPath = sourceManager.createBranchedSession(leafId);
-          if (!clonedPath || !existsSync(clonedPath)) throw new Error("Failed to clone current session branch");
-
-          const newSessionId = SessionManager.open(clonedPath, sessionDir).getSessionId();
-          cacheSessionPath(newSessionId, clonedPath);
-          invalidateSessionListCache();
-          await this.shutdownAfterSessionReplacement("clone");
-          return { cancelled: false, newSessionId };
-        });
-      }
-
-      case "navigate_tree": {
-        if (this.inner.isBashRunning) {
-          throw new Error("Cannot navigate while a shell command is running");
-        }
-        return this.navigateTreeKeepingToolSelection(command.targetId as string, {});
-      }
-
-      case "set_thinking_level": {
-        const level = command.level as string;
-        if (!["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(level)) {
-          throw new Error("思考深度参数无效，请重新选择。");
-        }
-        if (this.isRunning()) {
-          const selected = this.nextTurnSettings.model ?? this.inner.model;
-          const model = selected && this.inner.modelRuntime.getModel(selected.provider, selected.id);
-          const thinkingLevel = clampModelThinkingLevel(level as ModelThinkingLevel, model
-            ? getSupportedThinkingLevels(model as Parameters<typeof getSupportedThinkingLevels>[0]) : null)!;
-          this.saveNextTurnSettings({ ...this.nextTurnSettings, thinkingLevel });
-        }
-        else {
-          this.setThinkingLevel(level);
-          if (this.nextTurnSettings.thinkingLevel !== undefined) this.saveNextTurnSettings({ ...this.nextTurnSettings, thinkingLevel: undefined });
-        }
-        invalidateSessionListCache();
-        return { thinkingLevel: this.nextTurnSettings.thinkingLevel ?? this.inner.agent.state?.thinkingLevel ?? "off" };
-      }
-
-      case "compact": {
-        try {
-          return await this.withFinalIdleReset(() =>
-            this.inner.compact(command.customInstructions as string | undefined)
-          );
-        } finally {
-          invalidateSessionListCache();
-        }
-      }
-
-      case "set_session_name": {
-        const name = (command.name as string | undefined)?.trim();
-        if (!name) throw new Error("Session name cannot be empty");
-        this.inner.setSessionName(name);
-        invalidateSessionListCache();
-        return null;
-      }
-
-      case "get_session_stats": {
-        const rawStats = this.inner.getSessionStats();
-        const entries = this.inner.sessionManager.getEntries() as SessionEntry[];
-        const computed = computeSessionStats(entries);
-        return {
-          ...rawStats,
-          ...computed,
-          sessionId: rawStats?.sessionId ?? this.sessionId,
-          sessionFile: rawStats?.sessionFile ?? this.sessionFile,
-          sessionName: this.inner.sessionManager.getSessionName(),
-        };
-      }
-
-      case "get_last_assistant_text": {
-        return { text: this.inner.getLastAssistantText() ?? "" };
-      }
-
-      case "set_auto_compaction": {
-        this.inner.setAutoCompactionEnabled(command.enabled as boolean);
-        return null;
-      }
-
-      case "get_queue_actions": {
-        return snapshot(this.inner);
-      }
-
-      case "get_queued_message": {
-        return getQueuedMessage(this.inner, command.token as string);
-      }
-
-      case "promote_queued_message": {
-        return promote(this.inner, command.token as string);
-      }
-
-      case "recall_queued_message": {
-        return this.mutatePromptQueue(() => recall(this.inner, command.token as string), true);
-      }
-
-      case "delete_queued_message": {
-        return this.mutatePromptQueue(() => deleteQueued(this.inner, command.token as string));
-      }
-
-      case "recall_all_queued_messages": {
-        return this.mutatePromptQueue(() => recallAll(this.inner, command.tokens as string[]), true);
-      }
-
-      case "reorder_queued_message": {
-        return reorderQueued(this.inner, command.tokens, command.token, command.targetToken);
-      }
-
-      case "clear_queue": {
-        // Full clear only: pi has no single-item dequeue, and clear+requeue
-        // races against the agent loop pulling messages mid-flight.
-        return this.mutatePromptQueue(() => this.inner.clearQueue());
-      }
-
-      case "steer": {
-        const steerImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
-        await this.inner.steer(command.message as string, steerImages?.length ? steerImages : undefined);
-        return null;
-      }
-
-      case "follow_up": {
-        const followImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
-        await this.inner.followUp(command.message as string, followImages?.length ? followImages : undefined);
-        return null;
-      }
-
-      case "get_tools": {
-        // A hidden tool is withdrawn: pi ignores it when setting the active tools.
-        const all: ToolInfo[] = this.inner.getAllTools().filter((t) => t.exposure !== "hidden");
-        const active = new Set<string>(this.inner.getActiveToolNames());
-        // The definition's description is not always what the model gets: `prepareLoadout`
-        // hooks rewrite the declared ones (codemode lists its nested tools and the MCP types).
-        const declared = new Map((this.inner.agent.state?.tools ?? []).map((t) => [t.name, t.description]));
-        // Active and callable, but requests leave the declaration out: codemode's "only" mode
-        // does this to active `direct` tools. The set is private to pi 0.99's AgentSession.
-        const hiddenDeclarations: unknown = Reflect.get(this.inner, "_hiddenDeclarations");
-        const hidden = hiddenDeclarations instanceof Set ? hiddenDeclarations : new Set<unknown>();
-        return all.map((t) => ({
-          ...t,
-          description: declared.get(t.name) ?? t.description,
-          active: active.has(t.name),
-          declarationHidden: hidden.has(t.name),
-        }));
-      }
-
-      case "get_commands": {
-        const commands: SlashCommandInfo[] = [];
-        for (const registered of this.inner.extensionRunner.getRegisteredCommands()) {
-          commands.push({
-            name: registered.invocationName,
-            description: registered.description,
-            source: "extension",
-            sourceInfo: registered.sourceInfo,
-          });
-        }
-        for (const template of this.inner.promptTemplates) {
-          commands.push({
-            name: template.name,
-            description: template.description,
-            source: "prompt",
-            sourceInfo: template.sourceInfo,
-          });
-        }
-        for (const skill of this.inner.resourceLoader.getSkills().skills) {
-          commands.push({
-            name: `skill:${skill.name}`,
-            description: skill.description,
-            source: "skill",
-            sourceInfo: skill.sourceInfo,
-          });
-        }
-        return { commands };
-      }
-
-      case "set_tools": {
-        const toolNames = command.toolNames as string[];
-        this.setActiveToolSelection(toolNames);
-        return null;
-      }
-
-      case "reload": {
-        if (this.extensionUiAbortController.signal.aborted) {
-          this.extensionUiAbortController = new AbortController();
-        }
-        const activeToolNames = this.inner.getActiveToolNames();
-        await this.waitForExtensionsBound();
-        this.extensionStatuses.clear();
-        this.resetExtensionWidgetsForReload();
-        this.syncProjectTrust();
-        await this.inner.reload();
-        // pi rebuilds from the tools active before, then extensions adjust them as they start
-        // again; carry that result so a tool one switched off during reload stays off.
-        this.setActiveToolSelection(activeToolNames);
-        if (typeof this.inner.bindExtensions !== "function") {
-          this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
-        }
-        invalidateModelsCache();
-        return { success: true };
-      }
-
-      case "abort_compaction": {
-        this.inner.abortCompaction();
-        return null;
-      }
-
-      case "extension_ui_response": {
-        this.resolveExtensionUiResponse(command as ExtensionUiResponse);
-        const id = (command as ExtensionUiResponse).id;
-        const pending = this.pendingUiRequests.get(id);
-        if (pending) {
-          return { id, status: "pending" as const, request: pending as unknown as ExtensionUiRequest };
-        }
-        return { id, status: "closed" as const };
-      }
-
-      case "extension_ui_input": {
-        const id = command.id as string;
-        const data = command.data;
-        if (Array.isArray(data)) {
-          if (data.length === 0 || data.length > 256 || data.some(item => typeof item !== "string" || item.length > 65536)) {
-            throw new Error("Invalid extension input batch");
-          }
-          // Process in order in one request. Stop at close; never replay a
-          // selection through both React and synthetic keyboard events.
-          const custom = this.activeCustomUis.get(id);
-          if (!custom) throw new Error("Extension request is no longer pending");
-          custom.inputBatch = true;
-          try {
-            for (const item of data) {
-              if (!this.activeCustomUis.has(id)) break;
-              this.handleExtensionUiInput(id, item, false);
-            }
-          } finally {
-            custom.inputBatch = false;
-            if (this.activeCustomUis.has(id)) this.emitCustomUiRender(id, custom);
-          }
-        } else {
-          if (!this.activeCustomUis.has(id)) throw new Error("Extension request is no longer pending");
-          this.handleExtensionUiInput(id, data as string);
-        }
-        const pending = this.pendingUiRequests.get(id);
-        if (pending) {
-          return { id, status: "pending" as const, request: pending as unknown as ExtensionUiRequest };
-        }
-        return { id, status: "closed" as const };
-      }
-
-      case "set_auto_retry": {
-        this.inner.setAutoRetryEnabled(command.enabled as boolean);
-        return null;
-      }
-
-      case "bash": {
-        if (this.pendingPromptCount > 0 || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning) {
-          throw new Error("Cannot run a shell command while the session is busy");
-        }
-        const execution = this.inner.executeBash(
-          command.command as string,
-          undefined,
-          {
-            excludeFromContext: command.excludeFromContext as boolean | undefined,
-            operations: createProjectCommandBashOperations({
-              shellPath: this.inner.settingsManager.getShellPath(),
-            }),
-          },
-        );
-        try {
-          const result = await execution;
-          this.persistBashOnlySession();
-          return result;
-        } finally {
-          this.resetIdleTimer();
-          invalidateSessionListCache();
-        }
-      }
-
-      case "abort_bash": {
-        this.forceShutdownOnIdle = true;
-        this.inner.abortBash();
-        return null;
-      }
-
-        default:
-          throw new Error(`Unsupported command: ${type}`);
-      }
-    } finally {
-      if (tracksMutation) this.activeMutatingCommands = Math.max(0, this.activeMutatingCommands - 1);
-    }
-  }
-
-  /**
-   * Once, as closing starts and before extensions hear session_shutdown: the
-   * MCP host's own handler runs after every other extension's, and one that
-   * never returns would leave its records behind (lib/mcp-host.ts).
-   */
-  private disposeMcpHost(): void {
-    if (this.mcpHostDisposed) return;
-    this.mcpHostDisposed = true;
-    try {
-      this.mcpHost?.dispose();
-    } catch (error) {
-      console.error("[pi-web] MCP host dispose failed:", error instanceof Error ? error.message : error);
-    }
-  }
-
-  destroy(): void {
-    if (!this._alive) return;
-    this._alive = false;
-    this.startedPromptRequestId = null;
-    this.activePromptRequestIds.clear();
-    this.promptReceiptMessages = new WeakMap();
-    this.queuedDeliveries.clear();
-    this.disposeMcpHost();
-    // Tell attached SSE listeners to drop this instance so the browser
-    // EventSource errors and reconnects instead of staying OPEN on a dead wrapper.
-    this.emit({ type: "session_shutdown" });
-    if (this.idleTimer) clearTimeout(this.idleTimer);
-    if (this.inner.isBashRunning) this.inner.abortBash();
-    this.unsubscribe?.();
-    for (const pending of this.pendingUiResponses.values()) pending.cancel();
-    for (const id of Array.from(this.activeCustomUis.keys())) this.closeCustomUi(id, undefined);
-    this.pendingUiResponses.clear();
-    this.pendingUiRequests.clear();
-    this.activeToolEvents.clear();
-    this.clearExtensionWidgets(false);
-
-    const finishDispose = () => {
-      try {
-        this.inner.dispose();
-      } finally {
-        this.onDestroyCallback?.();
-        this.resolveDisposed();
-      }
-    };
-
-    // Always emit session_shutdown before dispose, even when callers skip
-    // shutdown() (process exit, direct destroy). Await when possible so
-    // extension MCP children can reap before the runner is invalidated.
-    if (this.sessionShutdownEmitted) {
-      finishDispose();
-      return;
-    }
-
-    this.sessionShutdownEmitted = true;
-    const emit = this.inner.extensionRunner?.emit;
-    if (typeof emit !== "function") {
-      finishDispose();
-      return;
-    }
-
-    void this.emitSessionShutdown(emit)
-      .catch((error) => {
-        console.error(
-          "[pi-web] session_shutdown before dispose failed:",
-          error instanceof Error ? error.message : error,
-        );
-      })
-      .finally(finishDispose);
-  }
-
-  async shutdown(): Promise<void> {
-    if (this.shutdownPromise) return this.shutdownPromise;
-    if (!this._alive) return;
-    // Closing starts before the first await, so a request that arrives while
-    // extensions shut down starts a fresh wrapper instead of prompting this one.
-    this.closing = true;
-
-    this.shutdownPromise = (async () => {
-      try {
-        try {
-          await this.waitForExtensionsBound();
-        } catch (error) {
-          console.error(
-            "[pi-web] extension binding failed before session shutdown:",
-            error instanceof Error ? error.message : error,
-          );
-        }
-        // After binding, so the host's session_start has run and finds nothing to record later.
-        this.disposeMcpHost();
-        if (!this.sessionShutdownEmitted) {
-          this.sessionShutdownEmitted = true;
-          const emit = this.inner.extensionRunner?.emit;
-          if (typeof emit === "function") await this.emitSessionShutdown(emit);
-        }
-      } finally {
-        this.destroy();
-      }
-    })();
-    return this.shutdownPromise;
-  }
-
-  /**
-   * Gives extensions at most SESSION_SHUTDOWN_DEADLINE_MS to handle
-   * session_shutdown, then returns so the SDK session is disposed and
-   * unregistered anyway. Closing an MCP connection has no upper bound: it waits
-   * for a token refresh in flight and for a stdio child whose daemonized
-   * grandchild may never close stdout.
-   */
-  private async emitSessionShutdown(
-    emit: NonNullable<AgentSessionLike["extensionRunner"]["emit"]>,
-  ): Promise<void> {
-    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<"timeout">((resolve) => {
-      deadlineTimer = setTimeout(() => resolve("timeout"), SESSION_SHUTDOWN_DEADLINE_MS);
-      // A quitting process must not wait for an extension's cleanup.
-      deadlineTimer.unref?.();
-    });
-    // A synchronous throw becomes a rejection, and a rejection that arrives
-    // after the deadline is still handled by the race below.
-    const handled = (async () => {
-      await emit.call(this.inner.extensionRunner, { type: "session_shutdown", reason: "quit" });
-      return "handled" as const;
-    })();
-    try {
-      if (await Promise.race([handled, deadline]) === "timeout") {
-        console.warn(
-          `[pi-web] extensions did not finish session_shutdown for session ${this.sessionId} within ${SESSION_SHUTDOWN_DEADLINE_MS} ms; disposing it anyway`,
-        );
-      }
-    } finally {
-      clearTimeout(deadlineTimer);
-    }
-  }
-
-  private resolveExtensionUiResponse(response: ExtensionUiResponse): void {
-    const pending = this.pendingUiResponses.get(response.id);
-    if (!pending) return;
-    pending.resolve(response);
-  }
-
-  private getExtensionStatuses(): Array<{ key: string; text: string }> {
-    return Array.from(this.extensionStatuses, ([key, text]) => ({ key, text }));
-  }
-
-  private getExtensionWidgets(): ExtensionWidgetItem[] {
-    return Array.from(this.extensionWidgets.values());
-  }
-
-  private nextExtensionWidgetGeneration(key: string): number {
-    const generation = (this.extensionWidgetGenerations.get(key) ?? 0) + 1;
-    this.extensionWidgetGenerations.set(key, generation);
-    return generation;
-  }
-
-  private disposeExtensionWidgetComponent(component: unknown): void {
-    if (!component || (typeof component !== "object" && typeof component !== "function")) return;
-    const dispose = (component as { dispose?: unknown }).dispose;
-    if (typeof dispose !== "function") return;
-    try {
-      dispose.call(component);
-    } catch {
-      // Ignore dispose errors from extension widgets.
-    }
-  }
-
-  private emitExtensionWidgetClear(key: string): void {
-    this.emit({
-      type: "extension_ui_request",
-      id: randomUUID(),
-      method: "setWidget",
-      widgetKey: key,
-      widgetLines: undefined,
-      widgetPlacement: undefined,
-    } as ExtensionUiRequest as AgentEvent);
-  }
-
-  private clearExtensionWidget(key: string, emitClear = true): number {
-    const generation = this.nextExtensionWidgetGeneration(key);
-
-    const active = this.activeExtensionWidgets.get(key);
-    this.activeExtensionWidgets.delete(key);
-    this.extensionWidgets.delete(key);
-    if (active) this.disposeExtensionWidgetComponent(active.component);
-    if (this.extensionWidgetGenerations.get(key) !== generation) return generation;
-    if (emitClear) this.emitExtensionWidgetClear(key);
-    return generation;
-  }
-
-  private clearExtensionWidgets(emitClear: boolean): void {
-    const keys = new Set([
-      ...this.extensionWidgets.keys(),
-      ...this.activeExtensionWidgets.keys(),
-    ]);
-    for (const key of keys) this.clearExtensionWidget(key, emitClear);
-  }
-
-  private resetExtensionWidgetsForReload(): void {
-    this.extensionWidgetsResetting = true;
-    try {
-      const factoryKeys = [...this.activeExtensionWidgets.keys()];
-      for (const key of factoryKeys) this.clearExtensionWidget(key);
-      // Keep the existing array-widget reload behavior: snapshots are reset and
-      // the next extension session_start repopulates them.
-      this.extensionWidgets.clear();
-    } finally {
-      this.extensionWidgetsResetting = false;
-    }
-  }
-
-  private emitExtensionWidgetError(key: string, error: unknown): void {
-    this.emit({
-      type: "extension_error",
-      extensionPath: `extension-widget:${key}`,
-      event: "setWidget",
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-
-  private failExtensionWidget(
-    key: string,
-    generation: number,
-    error: unknown,
-    clearEmitted: boolean,
-    component?: unknown,
-  ): void {
-    if (this.extensionWidgetGenerations.get(key) !== generation) {
-      this.disposeExtensionWidgetComponent(component);
-      return;
-    }
-
-    const active = this.activeExtensionWidgets.get(key);
-    let shouldEmitClear = !clearEmitted;
-    if (active?.generation === generation) {
-      shouldEmitClear = active.rendered || !active.clearEmitted;
-      this.activeExtensionWidgets.delete(key);
-      this.disposeExtensionWidgetComponent(active.component);
-    } else {
-      this.disposeExtensionWidgetComponent(component);
-    }
-    if (this.extensionWidgetGenerations.get(key) !== generation) {
-      this.emitExtensionWidgetError(key, error);
-      return;
-    }
-    this.extensionWidgets.delete(key);
-    if (shouldEmitClear) this.emitExtensionWidgetClear(key);
-    this.emitExtensionWidgetError(key, error);
-  }
-
-  private renderExtensionWidget(active: ActiveExtensionWidget): void {
-    if (
-      this.activeExtensionWidgets.get(active.key) !== active
-      || this.extensionWidgetGenerations.get(active.key) !== active.generation
-    ) return;
-
-    let lines: unknown;
-    try {
-      lines = active.component.render(DEFAULT_CUSTOM_UI_COLUMNS);
-    } catch (error) {
-      this.failExtensionWidget(active.key, active.generation, error, active.clearEmitted);
-      return;
-    }
-    if (!Array.isArray(lines) || !lines.every((line) => typeof line === "string")) {
-      this.failExtensionWidget(
-        active.key,
-        active.generation,
-        new Error("Extension widget render must return string[]"),
-        active.clearEmitted,
-      );
-      return;
-    }
-    if (
-      this.activeExtensionWidgets.get(active.key) !== active
-      || this.extensionWidgetGenerations.get(active.key) !== active.generation
-    ) return;
-
-    const widgetLines = lines as string[];
-    this.extensionWidgets.set(active.key, {
-      key: active.key,
-      lines: widgetLines,
-      placement: active.placement,
-    });
-    active.rendered = true;
-    this.emit({
-      type: "extension_ui_request",
-      id: randomUUID(),
-      method: "setWidget",
-      widgetKey: active.key,
-      widgetLines,
-      widgetPlacement: active.placement,
-    } as ExtensionUiRequest as AgentEvent);
-  }
-
-  private setExtensionWidgetFactory(
-    key: string,
-    factory: ExtensionWidgetFactory,
-    options?: { placement?: "aboveEditor" | "belowEditor" },
-  ): void {
-    const hadPrevious = this.extensionWidgets.has(key) || this.activeExtensionWidgets.has(key);
-    const generation = this.clearExtensionWidget(key, hadPrevious);
-    if (this.extensionWidgetGenerations.get(key) !== generation) return;
-    const tui = createHeadlessCustomUiTui(() => {
-      const active = this.activeExtensionWidgets.get(key);
-      if (active?.generation === generation) this.renderExtensionWidget(active);
-    }, DEFAULT_CUSTOM_UI_COLUMNS);
-
-    let component: unknown;
-    try {
-      component = factory(tui, PLAIN_TEXT_THEME);
-    } catch (error) {
-      this.failExtensionWidget(key, generation, error, hadPrevious);
-      return;
-    }
-    if (this.extensionWidgetGenerations.get(key) !== generation) {
-      this.disposeExtensionWidgetComponent(component);
-      return;
-    }
-    if (
-      !component
-      || (typeof component !== "object" && typeof component !== "function")
-      || typeof (component as { render?: unknown }).render !== "function"
-    ) {
-      this.failExtensionWidget(
-        key,
-        generation,
-        new Error("Extension widget factory must return a component with render(width)"),
-        hadPrevious,
-        component,
-      );
-      return;
-    }
-
-    const active: ActiveExtensionWidget = {
-      key,
-      component: component as ExtensionWidgetComponent,
-      placement: options?.placement ?? "aboveEditor",
-      generation,
-      clearEmitted: hadPrevious,
-      rendered: false,
-    };
-    this.activeExtensionWidgets.set(key, active);
-    this.renderExtensionWidget(active);
-  }
-
-  private getCustomUiWidth(options: unknown): number {
-    if (!options || typeof options !== "object") return DEFAULT_CUSTOM_UI_COLUMNS;
-    const overlayOptions = (options as { overlayOptions?: unknown }).overlayOptions;
-    const resolved = typeof overlayOptions === "function" ? overlayOptions() : overlayOptions;
-    if (!resolved || typeof resolved !== "object") return DEFAULT_CUSTOM_UI_COLUMNS;
-    const width = (resolved as { width?: unknown }).width;
-    return typeof width === "number" && Number.isFinite(width)
-      ? Math.max(40, Math.min(140, Math.round(width)))
-      : 92;
-  }
-
-  private emitCustomUiRender(id: string, custom: ActiveCustomUi): void {
-    if (custom.inputBatch) return;
-    let lines: string[];
-    try {
-      lines = custom.component.render(custom.width);
-    } catch (error) {
-      lines = [`Extension custom UI render failed: ${error instanceof Error ? error.message : String(error)}`];
-    }
-    if (!custom.askUser) custom.askUser = findAskUserQuestion(lines, this.inner.agent.state?.messages,
-      ["1", "true", "yes", "on"].includes(String(process.env.PI_ASK_USER_ALLOW_COMMENT).toLowerCase()));
-    const event = {
-      type: "extension_ui_request",
-      id,
-      method: "custom",
-      lines,
-      ...(custom.askUser ? { askUser: custom.askUser } : {}),
-    } as ExtensionUiRequest as AgentEvent;
-    this.pendingUiRequests.set(id, event);
-    this.emit(event);
-  }
-
-  private closeCustomUi(id: string, value: unknown): void {
-    const custom = this.activeCustomUis.get(id);
-    if (!custom || custom.settled) return;
-    custom.settled = true;
-    this.activeCustomUis.delete(id);
-    this.pendingUiRequests.delete(id);
-    try {
-      custom.component.dispose?.();
-    } catch {
-      // Ignore dispose errors from extension UI components.
-    }
-    this.emit({
-      type: "extension_ui_request",
-      id,
-      method: "custom",
-      lines: [],
-      closed: true,
-    } as ExtensionUiRequest as AgentEvent);
-    custom.resolve(value);
-  }
-
-  private handleExtensionUiInput(id: string, data: string, render = true): void {
-    const custom = this.activeCustomUis.get(id);
-    if (!custom || typeof data !== "string") return;
-    try {
-      custom.component.handleInput?.(data);
-      if (render && this.activeCustomUis.has(id)) this.emitCustomUiRender(id, custom);
-    } catch (error) {
-      this.closeCustomUi(id, undefined);
-      this.emit({
-        type: "extension_error",
-        extensionPath: `custom-ui:${id}`,
-        event: "custom_ui_input",
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  private requestExtensionCustomUi<T>(
-    factory: unknown,
-    options?: unknown,
-  ): Promise<T> {
-    if (typeof factory !== "function") return Promise.resolve(undefined as T);
-
-    const stopSignal = this.extensionUiAbortController.signal;
-    if (stopSignal.aborted) return Promise.reject(stopSignal.reason);
-
-    const id = randomUUID();
-    const width = this.getCustomUiWidth(options);
-
-    return new Promise<T>((resolve, reject) => {
-      let completed = false;
-      const tui = createHeadlessCustomUiTui(
-        () => {
-          const custom = this.activeCustomUis.get(id);
-          if (custom) this.emitCustomUiRender(id, custom);
-        },
-        width,
-      );
-      const finish = (value: T) => {
-        if (completed) return;
-        completed = true;
-        stopSignal.removeEventListener("abort", onStop);
-        if (stopSignal.aborted) reject(stopSignal.reason);
-        else resolve(value);
-      };
-      const done = (value: T) => {
-        if (this.activeCustomUis.has(id)) {
-          this.closeCustomUi(id, value);
-        } else {
-          finish(value);
-        }
-      };
-      const onStop = () => done(undefined as T);
-      stopSignal.addEventListener("abort", onStop, { once: true });
-
-      Promise.resolve()
-        .then(() => completed ? undefined : factory(tui, PLAIN_TEXT_THEME, CUSTOM_UI_KEYBINDINGS, done))
-        .then((component) => {
-          if (completed) {
-            try {
-              (component as CustomUiComponent | undefined)?.dispose?.();
-            } catch {
-              // Ignore dispose errors from a component completed before mounting.
-            }
-            return;
-          }
-          if (!component || typeof component !== "object" || typeof (component as CustomUiComponent).render !== "function") {
-            finish(undefined as T);
-            return;
-          }
-          const custom: ActiveCustomUi = {
-            component: component as CustomUiComponent,
-            width,
-            resolve: (value) => finish(value as T),
-            settled: false,
-          };
-          this.activeCustomUis.set(id, custom);
-          this.emitCustomUiRender(id, custom);
-        })
-        .catch((error) => {
-          if (completed) return;
-          this.emit({
-            type: "extension_error",
-            extensionPath: `custom-ui:${id}`,
-            event: "custom_ui",
-            error: error instanceof Error ? error.message : String(error),
-          });
-          finish(undefined as T);
-        });
-    });
-  }
-
-  private requestExtensionUi<T>(
-    request: ExtensionUiRequestBody,
-    defaultValue: T,
-    parseResponse: (response: ExtensionUiResponse) => T,
-    timeout?: number,
-    signal?: AbortSignal,
-  ): Promise<T> {
-    if (signal?.aborted) return Promise.resolve(defaultValue);
-    const stopSignal = this.extensionUiAbortController.signal;
-    if (stopSignal.aborted) return Promise.reject(stopSignal.reason);
-    const abortSignal = signal ? AbortSignal.any([signal, stopSignal]) : stopSignal;
-
-    const id = randomUUID();
-    const fullRequest = {
-      type: "extension_ui_request",
-      id,
-      ...request,
-      ...(timeout ? { timeout, expiresAt: Date.now() + timeout } : {}),
-    };
-
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      let timeoutId: ReturnType<typeof setTimeout> | undefined;
-      const cleanup = () => {
-        if (timeoutId) clearTimeout(timeoutId);
-        abortSignal.removeEventListener("abort", onAbort);
-        this.pendingUiRequests.delete(id);
-        this.pendingUiResponses.delete(id);
-        this.emit({ type: "extension_ui_closed", id });
-      };
-      const settle = (value: T) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        if (stopSignal.aborted) reject(stopSignal.reason);
-        else resolve(value);
-      };
-      const onAbort = () => settle(defaultValue);
-
-      if (timeout) timeoutId = setTimeout(() => settle(defaultValue), timeout);
-      abortSignal.addEventListener("abort", onAbort, { once: true });
-
-      this.pendingUiRequests.set(id, fullRequest as AgentEvent);
-      this.pendingUiResponses.set(id, {
-        resolve: (response) => settle(parseResponse(response)),
-        cancel: () => settle(defaultValue),
-      });
-      this.emit(fullRequest as AgentEvent);
-    });
-  }
-
-  private createExtensionUiContext(): ExtensionUiContextLike {
-    return {
-      select: (title, options, opts) => this.requestExtensionUi(
-        { method: "select", title, options, ...(opts?.timeout ? { timeout: opts.timeout } : {}) },
-        undefined,
-        (response) => "value" in response ? response.value : undefined,
-        opts?.timeout,
-        opts?.signal,
-      ),
-      confirm: (title, message, opts) => this.requestExtensionUi(
-        { method: "confirm", title, message, ...(opts?.timeout ? { timeout: opts.timeout } : {}) },
-        false,
-        (response) => "confirmed" in response ? response.confirmed : false,
-        opts?.timeout,
-        opts?.signal,
-      ),
-      input: (title, placeholder, opts) => this.requestExtensionUi(
-        { method: "input", title, ...(placeholder !== undefined ? { placeholder } : {}), ...(opts?.timeout ? { timeout: opts.timeout } : {}) },
-        undefined,
-        (response) => "value" in response ? response.value : undefined,
-        opts?.timeout,
-        opts?.signal,
-      ),
-      editor: (title, prefill, opts) => this.requestExtensionUi(
-        { method: "editor", title, ...(prefill !== undefined ? { prefill } : {}), ...(opts?.timeout ? { timeout: opts.timeout } : {}) },
-        undefined,
-        (response) => "value" in response ? response.value : undefined,
-        opts?.timeout,
-        opts?.signal,
-      ),
-      notify: (message, type) => {
-        // Routine Pi-Droid startup metadata belongs in its status, not a toast.
-        // Match only the known info banner; warnings and errors still reach users.
-        if (type === "info" && /^Pi-Droid ready — \d+ tools registered, (?:no app adaptors|\d+ app adaptor\(s\): [^\r\n]+)$/.test(message)) return;
-        // Compatibility for older Pi Mail producers: optional discovery only.
-        if (type === "warning" && message === "Pi Mail presence could not start; peer discovery may be unavailable.") {
-          console.warn("[pi-web] optional mail discovery unavailable:", message);
-          return;
-        }
-        this.emit({
-          type: "extension_ui_request",
-          id: randomUUID(),
-          method: "notify",
-          message,
-          notifyType: type,
-        } as ExtensionUiRequest as AgentEvent);
-      },
-      onTerminalInput: () => () => {},
-      setStatus: (key, text) => {
-        if (text === undefined) this.extensionStatuses.delete(key);
-        else this.extensionStatuses.set(key, text);
-        this.emit({
-          type: "extension_ui_request",
-          id: randomUUID(),
-          method: "setStatus",
-          statusKey: key,
-          statusText: text,
-        } as ExtensionUiRequest as AgentEvent);
-      },
-      setWorkingMessage: () => {},
-      setWorkingVisible: () => {},
-      setWorkingIndicator: () => {},
-      setHiddenThinkingLabel: () => {},
-      setWidget: (key, content, options) => {
-        if (!this._alive || this.extensionWidgetsResetting) return;
-        if (typeof content === "function") {
-          this.setExtensionWidgetFactory(
-            key,
-            content as unknown as ExtensionWidgetFactory,
-            options,
-          );
-          return;
-        }
-        if (content !== undefined && !Array.isArray(content)) return;
-        if (content === undefined) {
-          this.clearExtensionWidget(key);
-          return;
-        }
-        const generation = this.activeExtensionWidgets.has(key)
-          ? this.clearExtensionWidget(key)
-          : this.nextExtensionWidgetGeneration(key);
-        if (this.extensionWidgetGenerations.get(key) !== generation) return;
-        this.extensionWidgets.set(key, {
-          key,
-          lines: content,
-          placement: options?.placement ?? "aboveEditor",
-        });
-        this.emit({
-          type: "extension_ui_request",
-          id: randomUUID(),
-          method: "setWidget",
-          widgetKey: key,
-          widgetLines: content,
-          widgetPlacement: options?.placement,
-        } as ExtensionUiRequest as AgentEvent);
-      },
-      setFooter: () => {},
-      setHeader: () => {},
-      setTitle: (title) => {
-        this.emit({
-          type: "extension_ui_request",
-          id: randomUUID(),
-          method: "setTitle",
-          title,
-        } as ExtensionUiRequest as AgentEvent);
-      },
-      custom: <T = unknown>(factory: unknown, options?: unknown) => this.requestExtensionCustomUi<T>(factory, options),
-      pasteToEditor: (text) => {
-        this.emit({
-          type: "extension_ui_request",
-          id: randomUUID(),
-          method: "set_editor_text",
-          text,
-        } as ExtensionUiRequest as AgentEvent);
-      },
-      setEditorText: (text) => {
-        this.emit({
-          type: "extension_ui_request",
-          id: randomUUID(),
-          method: "set_editor_text",
-          text,
-        } as ExtensionUiRequest as AgentEvent);
-      },
-      getEditorText: () => "",
-      addAutocompleteProvider: () => {},
-      setEditorComponent: () => {},
-      getEditorComponent: () => undefined,
-      get theme() { return PLAIN_TEXT_THEME; },
-      getAllThemes: () => [],
-      getTheme: () => undefined,
-      setTheme: () => ({ success: false, error: "Theme switching is not supported in Agent Web Plus extension UI yet" }),
-      getToolsExpanded: () => false,
-      setToolsExpanded: () => {},
-    };
-  }
-
-  private createExtensionCommandContextActions(): ExtensionCommandContextActionsLike {
-    return {
-      waitForIdle: async () => {
-        const agent = this.inner.agent as { waitForIdle?: () => Promise<void> };
-        await agent.waitForIdle?.();
-      },
-      newSession: async () => ({ cancelled: true }),
-      fork: async () => ({ cancelled: true }),
-      navigateTree: (targetId, options) =>
-        this.navigateTreeKeepingToolSelection(targetId, { summarize: options?.summarize }),
-      switchSession: async () => ({ cancelled: true }),
-      reload: async () => {
-        this.extensionStatuses.clear();
-        this.resetExtensionWidgetsForReload();
-        this.syncProjectTrust();
-        await this.inner.reload({
-          beforeSessionStart: () => {
-            this.inner.extensionRunner.setUIContext?.(this.createExtensionUiContext(), "rpc");
-          },
-        });
-      },
-    };
-  }
-
-  private syncProjectTrust(): void {
-    const status = getProjectTrustStatus(this.cwd, getAgentDir());
-    this.inner.settingsManager.setProjectTrusted(status.trusted);
-  }
-}
-
-// ============================================================================
-// Session registry
-// ============================================================================
-
-declare global {
-  var __piSessions: Map<string, AgentSessionWrapper> | undefined;
-  var __piProjectStatusLedger: ProjectStatusLedger | undefined;
-  var __piStartLocks: Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>> | undefined;
-  var __piStartingSessionCwds: Map<string, number> | undefined;
-}
+import { cancelUsageLimitRecovery, recordUsageLimitFailure, recordUsageLimitRunSucceeded } from "./usage-limit-recovery";
+import { cancelIdleCompactionSession, forgetIdleCompactionSession, noteIdleCompactionActivity, type IdleCompactionSessionHandle } from "./idle-compaction";
+
+import {
+  EXTENSION_MODE,
+  CHECKPOINT_REWIND_CUSTOM_TYPE,
+  MCP_WAIT_STOPPED_MESSAGE,
+  SESSION_IDLE_TIMEOUT_MS,
+  SESSION_SHUTDOWN_DEADLINE_MS,
+  resolveSessionIdleTimeoutMs,
+  resolveSessionShutdownDeadlineMs,
+  resolveActiveToolNames,
+  IDLE_RESET_EVENT_TYPES,
+  SESSION_REPLACEMENT_COMMAND_TYPES,
+  UNSAVED_SESSION_FORK_ERROR,
+  COMMANDS_ALLOWED_DURING_CLOSING,
+  COMMANDS_ALLOWED_DURING_SESSION_REPLACEMENT,
+  CODING_TOOL_NAMES,
+  THINKING_LEVEL_NAMES,
+  PLAIN_TEXT_THEME,
+  CUSTOM_UI_KEYBINDINGS,
+  SESSION_TOOL_NAMES,
+  PlainTextTheme,
+  type AgentEvent,
+  type RpcSessionStartOptions,
+  type NextTurnSettings,
+  type EventListener,
+  type AgentRunCompleteListener,
+  type PendingUiResponse,
+  type CustomUiComponent,
+  type ExtensionWidgetComponent,
+  type ExtensionWidgetFactory,
+  type ActiveExtensionWidget,
+  type ActiveCustomUi,
+  type ExtensionUiRequestBody,
+  type ExtensionCommandContextActionsLike,
+  type AgentSessionWrapperOptions,
+} from "./rpc/rpc-types";
+import { executeRpcCommand } from "./rpc/rpc-command-handler";
+import { createRpcExtensionUi } from "./rpc/rpc-extension-ui";
+import { AgentSessionWrapper } from "./rpc-manager/AgentSessionWrapper";
+import {
+  readSessionLifecycles,
+  noteSessionStart,
+  noteSessionClose,
+  recordStartRegisteredId,
+  forgetStartRegisteredId,
+  getSessionOwnerDeliveryHandoffs,
+  getProjectStatusLedger,
+} from "./rpc-manager/session-lifecycle-state";
 
 function getRegistry(): Map<string, AgentSessionWrapper> {
   if (!globalThis.__piSessions) {
@@ -2568,6 +202,7 @@ function registerRpcWrapper(wrapper: AgentSessionWrapper): void {
   // next request registers a replacement under the same id. Finishing later,
   // the closing wrapper must not unregister that replacement.
   wrapper.onDestroy(() => {
+    noteSessionClose(sessionId);
     if (registry.get(sessionId) === wrapper) registry.delete(sessionId);
   });
   // A wrapper registered before a hot reload still unregisters by id alone.
@@ -2576,6 +211,7 @@ function registerRpcWrapper(wrapper: AgentSessionWrapper): void {
     previous.onDestroy(() => {});
   }
   registry.set(sessionId, wrapper);
+  noteSessionStart(sessionId);
   wrapper.start();
   if (!wrapper.isChatOnly()) wrapper.beginExtensionBinding();
 }
@@ -2611,6 +247,7 @@ export function abortSubagent(sessionId: string) {
   return SUBAGENT_CONTROLLER.abort(sessionId);
 }
 
+
 function getLocks(): Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>> {
   if (!globalThis.__piStartLocks) globalThis.__piStartLocks = new Map();
   return globalThis.__piStartLocks;
@@ -2631,15 +268,24 @@ const closingSessionWaits = new WeakMap<AgentSessionWrapper, { done: boolean; pr
  */
 function closingRpcSessionWait(sessionId: string): Promise<void> | null {
   const closing = getRegistry().get(sessionId);
-  // A wrapper from before a hot reload may lack waitUntilDisposed.
-  if (!closing || closing.isAlive() || typeof closing.waitUntilDisposed !== "function") return null;
+  const handoff = getSessionOwnerDeliveryHandoffs().get(sessionId);
+  if (!closing || closing.isAlive()) return handoff ?? null;
+  // A wrapper retained across hot reload may predate the receipt fence. Keep
+  // its established lifecycle path; only wrappers with the native fence can
+  // extend replacement waiting through receipt commits.
+  if (typeof closing.waitUntilDisposed !== "function") return handoff ?? null;
   let wait = closingSessionWaits.get(closing);
   if (!wait) {
     const entry = { done: false, promise: Promise.resolve() };
     entry.promise = closing.waitUntilDisposed(SESSION_SHUTDOWN_DEADLINE_MS + CLOSING_SESSION_WAIT_MARGIN_MS)
       .then((disposed) => {
-        if (!disposed) console.warn(`[pi-web] session ${sessionId} is still shutting down; starting it again anyway`);
+        if (!disposed) {
+          console.warn(`[pi-web] session ${sessionId} is still shutting down; sealing receipts before replacement`);
+          closing.sealDeliveryCommits?.();
+        }
+        return closing.waitForDeliveryCommits?.();
       })
+      .then(() => getSessionOwnerDeliveryHandoffs().get(sessionId))
       .finally(() => { entry.done = true; });
     closingSessionWaits.set(closing, entry);
     wait = entry;
@@ -2672,8 +318,33 @@ function trackStartingSession(cwd: string): () => void {
   };
 }
 
+/** Applies updated global steeringMode & followUpMode to live sessions. */
+export async function applyQueueModesToLiveSessions(): Promise<void> {
+  await Promise.all(Array.from(getRegistry().values(), async (wrapper) => {
+    if (!wrapper.isAlive()) return;
+    const { settingsManager, agent } = wrapper.inner;
+    try {
+      await settingsManager.reload();
+      agent.steeringMode = settingsManager.getSteeringMode();
+      agent.followUpMode = settingsManager.getFollowUpMode();
+    } catch {
+      // Unreadable settings keep this session's current modes until reload.
+    }
+  }));
+}
+
 export function getRpcSession(sessionId: string): AgentSessionWrapper | undefined {
   return getRegistry().get(sessionId);
+}
+
+/**
+ * The session's wrapper while it is alive, for reads that should come from its in-memory
+ * `SessionManager` rather than the file. A closing wrapper is left out: its replacement may
+ * already be reading the file.
+ */
+export function getLiveRpcSession(sessionId: string): AgentSessionWrapper | undefined {
+  const rpc = getRpcSession(sessionId);
+  return rpc?.isAlive() ? rpc : undefined;
 }
 
 export interface SetRpcSessionToolsResult {
@@ -2688,10 +359,28 @@ export interface SetRpcSessionToolsResult {
  * the pin is retracted and the session is rebuilt, because the loadout that
  * settings.json defaultTools resolves to is only known once pi builds the session.
  */
+export function hasBusyRpcSessionForCwd(cwd: string): boolean {
+  const targetCwd = normalizeRpcCwd(cwd);
+  if (getStartingSessionCwds().has(targetCwd)) return true;
+  return Array.from(getRegistry().values()).some(
+    (session) => normalizeRpcCwd(session.cwd) === targetCwd && session.isRunning(),
+  );
+}
+
+export async function destroyRpcSessionsForCwd(cwd: string): Promise<number> {
+  const targetCwd = normalizeRpcCwd(cwd);
+  const sessions = Array.from(getRegistry().values()).filter(
+    (session) => normalizeRpcCwd(session.cwd) === targetCwd,
+  );
+  await Promise.all(sessions.map((session) => session.shutdown()));
+  return sessions.length;
+}
+
 export async function setRpcSessionTools(
   sessionId: string,
   sessionFile: string | undefined,
   requestedToolNames: unknown,
+  options?: { webUser?: ResolvedWebUser | null },
 ): Promise<SetRpcSessionToolsResult> {
   const toolNames = requestedToolNames === undefined
     ? undefined
@@ -2706,7 +395,7 @@ export async function setRpcSessionTools(
     const pending = closingRpcSessionWait(sessionId) ?? getLocks().get(sessionId);
     if (pending) {
       await pending.catch(() => undefined);
-      return setRpcSessionTools(sessionId, sessionFile, requestedToolNames);
+      return setRpcSessionTools(sessionId, sessionFile, requestedToolNames, options);
     }
     const manager = SessionManager.open(sessionFile, undefined);
     if (readSubagentSessionResources(manager.getEntries() as unknown as SessionEntry[])) {
@@ -2715,7 +404,7 @@ export async function setRpcSessionTools(
     if (toolNames === undefined) appendClearedSessionToolSelection(manager);
     else appendSessionToolSelection(manager, toolNames);
     invalidateSessionListCache();
-    const started = await startRpcSession(sessionId, sessionFile, undefined);
+    const started = await startRpcSession(sessionId, sessionFile, undefined, options?.webUser ? { webUser: options.webUser } : undefined);
     return { session: started.session, sessionId: started.realSessionId, recreated: false };
   }
 
@@ -2747,7 +436,7 @@ export async function setRpcSessionTools(
   await existing.shutdown();
 
   if (persistedFile) {
-    const started = await startRpcSession(sessionId, persistedFile, undefined);
+    const started = await startRpcSession(sessionId, persistedFile, undefined, options?.webUser ? { webUser: options.webUser } : undefined);
     return { session: started.session, sessionId: started.realSessionId, recreated: true };
   }
 
@@ -2758,185 +447,11 @@ export async function setRpcSessionTools(
     ...(currentThinkingLevel && THINKING_LEVEL_NAMES.has(currentThinkingLevel as ThinkingLevel)
       ? { thinkingLevel: currentThinkingLevel as ThinkingLevel }
       : {}),
+    ...(options?.webUser ? { webUser: options.webUser } : {}),
   });
   return { session: started.session, sessionId: started.realSessionId, recreated: true };
 }
 
-function runtimeMessageText(entry: SessionMessageEntry): string {
-  if (entry.message.role === "bashExecution") return "";
-  const content = entry.message.content;
-  if (typeof content === "string") return content;
-  return content
-    .map((block) => block.type === "text" ? block.text : "")
-    .filter(Boolean)
-    .join(" ");
-}
-
-function runtimeMessageActivityMs(entry: SessionMessageEntry): number | undefined {
-  if (entry.message.role !== "user" && entry.message.role !== "assistant") return undefined;
-  if (typeof entry.message.timestamp === "number") return entry.message.timestamp;
-  const timestamp = new Date(entry.timestamp).getTime();
-  return Number.isNaN(timestamp) ? undefined : timestamp;
-}
-
-/**
- * Return live sessions that should be visible in the session list. Pi delays
- * the first JSONL flush until an assistant message exists, so an accepted new
- * prompt must temporarily be described from its in-memory SessionManager.
- */
-export function getRpcSessionInfos(options: { includeTransient?: boolean } = {}): SessionInfo[] {
-  const sessions: SessionInfo[] = [];
-  for (const session of getRegistry().values()) {
-    if (typeof session.isAlive !== "function" || !session.isAlive()) continue;
-
-    const manager = session.inner?.sessionManager;
-    if (!manager) continue;
-    const header = manager.getHeader();
-    const entries = manager.getEntries() as unknown as Array<
-      { type: string; timestamp: string } | SessionMessageEntry
-    >;
-    const messages = entries.filter((entry): entry is SessionMessageEntry => entry.type === "message");
-    const firstUserMessage = messages.find((entry) => entry.message.role === "user");
-    const sessionFile = manager.getSessionFile() ?? session.sessionFile;
-    const persisted = Boolean(sessionFile && existsSync(sessionFile));
-    const subagent = readSubagentRun(entries as unknown as SessionEntry[], header?.id ?? session.sessionId, sessionFile ?? "");
-
-    // An ensure_session call creates an idle, empty runtime while the composer
-    // loads commands. Do not leak it into history before a prompt is accepted.
-    if (!persisted && !options.includeTransient && (!session.isRunning() || !firstUserMessage)) continue;
-
-    const created = header?.timestamp
-      ?? entries[0]?.timestamp
-      ?? new Date().toISOString();
-    const headerTimestamp = new Date(created).getTime();
-    let lastActivityMs = Number.isNaN(headerTimestamp) ? Date.now() : headerTimestamp;
-    for (const message of messages) {
-      const activityMs = runtimeMessageActivityMs(message);
-      if (activityMs !== undefined) lastActivityMs = Math.max(lastActivityMs, activityMs);
-    }
-
-    sessions.push({
-      path: sessionFile ?? "",
-      id: header?.id ?? session.sessionId,
-      cwd: header?.cwd ?? session.cwd,
-      name: manager.getSessionName(),
-      created,
-      modified: new Date(lastActivityMs).toISOString(),
-      messageCount: messages.length,
-      firstMessage: firstUserMessage ? runtimeMessageText(firstUserMessage) || "(no messages)" : "(no messages)",
-      ...(subagent ? {
-        parentSessionId: subagent.parentSessionId,
-        relation: {
-          kind: "subagent" as const,
-          parentSessionId: subagent.parentSessionId,
-          profile: subagent.profile,
-          description: subagent.description,
-          status: session.isRunning() ? "running" as const : subagent.status,
-        },
-      } : {}),
-      transient: !persisted,
-    });
-  }
-  return sessions;
-}
-
-export function hasBusyRpcSessionForCwd(cwd: string): boolean {
-  const targetCwd = normalizeRpcCwd(cwd);
-  if (getStartingSessionCwds().has(targetCwd)) return true;
-  return Array.from(getRegistry().values()).some(
-    (session) => normalizeRpcCwd(session.cwd) === targetCwd && session.isRunning(),
-  );
-}
-
-export async function destroyRpcSessionsForCwd(cwd: string): Promise<number> {
-  const targetCwd = normalizeRpcCwd(cwd);
-  const sessions = Array.from(getRegistry().values()).filter(
-    (session) => normalizeRpcCwd(session.cwd) === targetCwd,
-  );
-  await Promise.all(sessions.map((session) => session.shutdown()));
-  return sessions.length;
-}
-
-function getProjectStatusLedger(): ProjectStatusLedger {
-  return globalThis.__piProjectStatusLedger ??= new ProjectStatusLedger();
-}
-export function forgetRpcProjectStatus(sessionId: string): void {
-  try {
-    cancelCollaborationWakeups(sessionId);
-    cancelOdooLanWakeups(sessionId);
-  } catch {}
-  getProjectStatusLedger().forget(sessionId);
-}
-export function getRpcProjectStatusSnapshot() {
-  return getProjectStatusLedger().snapshot(getRunningRpcSessionIds(), [...getRegistry().values()]
-    .filter(session => session.isAlive())
-    .map(session => ({ sessionId: session.sessionId, pendingRequests: session.getPendingProjectRequests() })));
-}
-
-let lastKnownWaitingSessions: Record<string, OdooWaitingSessionInfo> = {};
-
-export async function getRpcWaitingSessionsSnapshot(): Promise<{
-  sessions: Record<string, OdooWaitingSessionInfo>;
-  authorityAvailable: boolean;
-}> {
-  try {
-    const client = await resolveOdooLanClient();
-    if (client && client.isConfigured()) {
-      let snapshot = client.getCachedSnapshot();
-      if (!snapshot) {
-        try {
-          snapshot = await Promise.race([
-            client.status(),
-            new Promise<never>((_, reject) =>
-              setTimeout(() => reject(new Error("Timeout")), 1500),
-            ),
-          ]);
-        } catch {}
-      }
-      if (snapshot && !snapshot.resources.some(resource=>resource.status==='unknown')) {
-        const projected = projectOdooWaitingSessions(snapshot, client.instanceId);
-        lastKnownWaitingSessions = projected;
-        return {
-          sessions: projected,
-          authorityAvailable: true,
-        };
-      }
-      // 权威断线或快照未就绪：保留已知等待映射，标记 authorityAvailable: false，绝不清空成空闲
-      return {
-        sessions: lastKnownWaitingSessions,
-        authorityAvailable: false,
-      };
-    }
-  } catch {
-    // 捕获配置或网络异常，返回已知等待并标记不可用，绝不拖垮 native running 状态
-    return {
-      sessions: lastKnownWaitingSessions,
-      authorityAvailable: false,
-    };
-  }
-  return {
-    sessions: {},
-    authorityAvailable: true,
-  };
-}
-
-export function getRunningRpcSessionIds(): string[] {
-  const ids = new Set<string>();
-  for (const [sessionId, session] of getRegistry()) {
-    if (session.isRunning()) ids.add(session.sessionId || sessionId);
-  }
-  return [...ids];
-}
-
-export function getCompletionNotificationSuppressedRpcSessionIds(): string[] {
-  const ids = new Set<string>();
-  for (const [sessionId, session] of getRegistry()) {
-    if (session.isRunning() && session.hasSuppressedCompletionNotifications()) {
-      ids.add(session.sessionId || sessionId);
-    }
-  }
-  return [...ids];
-}
 
 /**
  * Get or create an AgentSession for the given session.
@@ -2951,7 +466,11 @@ export async function startRpcSession(
   cwd: string | undefined,
   options: RpcSessionStartOptions = {},
 ): Promise<{ session: AgentSessionWrapper; realSessionId: string }> {
-  const { initialModel, allowInitialModelFallback, thinkingLevel } = options;
+  const { initialModel, allowInitialModelFallback, thinkingLevel, newSessionId, webUser } = options;
+  if (newSessionId !== undefined && (sessionFile || sessionId !== newSessionId ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(newSessionId))) {
+    throw new Error("Invalid reserved worker session identity");
+  }
   const requestedToolNames = options.toolNames === undefined
     ? undefined
     : validateSessionToolSelection(options.toolNames);
@@ -2959,10 +478,16 @@ export async function startRpcSession(
   const locks = getLocks();
 
   const existing = registry.get(sessionId);
-  if (existing?.isAlive()) return { session: existing, realSessionId: sessionId };
+  if (existing?.isAlive()) {
+    if (newSessionId) throw new Error("Reserved worker identity is already active");
+    return { session: existing, realSessionId: sessionId };
+  }
 
   const inflight = locks.get(sessionId);
-  if (inflight) return inflight;
+  if (inflight) {
+    if (newSessionId) throw new Error("Reserved worker identity is already starting");
+    return inflight;
+  }
 
   const closingWait = closingRpcSessionWait(sessionId);
   if (closingWait) {
@@ -2980,7 +505,7 @@ export async function startRpcSession(
     sessionManager = SessionManager.open(sessionFile, undefined);
   } else {
     if (!cwd) throw new Error("cwd is required for a new session");
-    sessionManager = SessionManager.create(cwd, undefined);
+    sessionManager = SessionManager.create(cwd, undefined, newSessionId ? { id: newSessionId } : undefined);
   }
   const sessionCwd = sessionManager.getCwd();
   const subagentResources = sessionFile
@@ -3038,17 +563,33 @@ export async function startRpcSession(
     const exactSystemPromptRef: { current?: () => string } = {};
     const exactSystemPromptExtension = createExactSystemPromptExtension(() => exactSystemPromptRef.current?.());
     const usesExactSystemPrompt = chatOnly || subagentResources?.exactSystemPrompt !== undefined;
+    const wrapperRef: { current?: AgentSessionWrapper } = {};
+    const resolveWrapperSessionId = () => wrapperRef.current?.sessionId ?? sessionId;
     // codemode, tool-search, and mcp, as the pi CLI loads them, and the host that decides
     // which MCP servers the session connects (ADR 0006).
     const builtins = subagentResources || chatOnly
       ? undefined
       : await createPiWebBuiltinExtensions({ agentDir });
+    const effectiveUserPerms = webUser ? resolveEffectiveUserPermissionsForUser(webUser) : null;
+    const userPromptAppendix = !subagentResources && webUser && effectiveUserPerms
+      ? buildUserSessionPromptAppendix(webUser, effectiveUserPerms, { agentDir })
+      : "";
+    const memberSkillsOverride =
+      !subagentResources && webUser?.role === "member" && effectiveUserPerms && !effectiveUserPerms.allSkills
+        ? ((base: { skills: Array<{ name: string } & Record<string, unknown>>; diagnostics: unknown[] }) => ({
+            skills: base.skills.filter((skill) => isSkillAllowedByPermissions(skill.name, effectiveUserPerms)),
+            diagnostics: base.diagnostics,
+          }))
+        : undefined;
+    const eventBus = createEventBus();
+    const webPlugins = new WebPluginHost(eventBus);
     const services = await createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
       settingsManager,
       resourceLoaderOptions: subagentResources
         ? {
+            eventBus,
             noExtensions: !subagentResources.loadExtensions,
             noSkills: !subagentResources.loadSkills,
             noPromptTemplates: true,
@@ -3079,19 +620,49 @@ export async function startRpcSession(
                   ]
                 : []),
               ...(usesExactSystemPrompt ? [exactSystemPromptExtension] : []),
+              createThinkingLeakSanitizerExtension(),
             ],
             ...(!chatOnly ? { extensionsOverride: (base) => preferUserShellExtensions(base) } : {}),
           }
         : chatOnly
-          ? { ...CHAT_ONLY_RESOURCE_LOADER_OPTIONS, extensionFactories: [exactSystemPromptExtension] }
+          ? { ...CHAT_ONLY_RESOURCE_LOADER_OPTIONS, eventBus, extensionFactories: [exactSystemPromptExtension, createThinkingLeakSanitizerExtension()] }
         : {
+            eventBus,
             extensionFactories: [
+              ...windowsComposerFactory(),
+              ...linuxComposerFactory(),
               createProgressCommentaryExtension(),
+              createThinkingLeakSanitizerExtension(),
               createLearningRecallExtension(sessionCwd),
               ...(builtins?.extensions ?? []),
               createReadOnlyMcpPolicyExtension(),
+              createToolSafetyPolicyExtension(),
               createCollaborationExtension({ agentDir }),
+              createWorkgroupReportExtension({ agentDir }),
+              createWorkgroupDispatchExtension({ agentDir }),
               createOdooLanExtension({ agentDir }),
+              createMagicKeywordExtension(resolveWrapperSessionId),
+              createResilienceExtension({ agentDir, sessionId: resolveWrapperSessionId }),
+              createTtsrExtension({
+                agentDir,
+                sessionId: resolveWrapperSessionId,
+                onInterrupt: (payload) => wrapperRef.current?.handleTtsrInterrupt(payload),
+              }),
+              createHashlineEditExtension({ agentDir, cwd: sessionCwd }),
+              createStagedEditExtension({
+                agentDir,
+                sessionId: resolveWrapperSessionId,
+                cwd: sessionCwd,
+                onStagedProposal: (proposal) => wrapperRef.current?.emitNoticeEvent({ type: "staged_edit_pending", proposal } as AgentEvent),
+                onStagedResolved: (proposal) => wrapperRef.current?.emitNoticeEvent({ type: "staged_edit_resolved", id: proposal.id, proposal } as AgentEvent),
+              }),
+              createVirtualUriExtension({ agentDir, cwd: sessionCwd }),
+              createWatchdogExtension({
+                agentDir,
+                sessionId: resolveWrapperSessionId,
+                cwd: sessionCwd,
+                onAdvice: (advice) => wrapperRef.current?.emitNoticeEvent({ type: "watchdog_advice", advice } as AgentEvent),
+              }),
               createProjectCommandBashExtension({
                 cwd: sessionCwd,
                 settings: settingsManager,
@@ -3110,10 +681,28 @@ export async function startRpcSession(
                 isBuiltInSubagentsEnabled,
               ),
             ],
-            extensionsOverride: (base) => preferUserShellExtensions(preferPiWebSubagentExtension(base)),
+            ...(userPromptAppendix
+              ? {
+                  appendSystemPromptOverride: (base: string[]) =>
+                    base.includes(userPromptAppendix) ? base : [...base, userPromptAppendix],
+                }
+              : {}),
+            ...(memberSkillsOverride ? { skillsOverride: memberSkillsOverride as never } : {}),
+            extensionsOverride: (base) => preferLinuxComposerRuntime(preferWindowsComposerRuntime(preferUserShellExtensions(preferPiWebSubagentExtension(base)), agentDir), agentDir),
           },
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
     });
+    try {
+      const startupIssues = collectStartupIssues({
+        diagnostics: services.diagnostics,
+        modelsJsonError: services.modelRuntime.getError(),
+        extensions: services.resourceLoader?.getExtensions?.(),
+      });
+      for (const issue of limitStartupNotices(startupIssues)) {
+        console.warn(`[pi-web] startup ${issue.type}: ${issue.message}`);
+      }
+    } catch { /* Startup issue logging must never block session startup. */ }
+    void rememberProviderModels(services.modelRuntime).catch(() => {});
     const scope = await resolveVisibleModels(
       services.modelRuntime,
       services.settingsManager.getEnabledModels(),
@@ -3155,21 +744,24 @@ export async function startRpcSession(
       ...(subagentResources ? { excludeTools: [...SUBAGENT_CONTROL_TOOL_NAMES] } : {}),
     });
 
-    const persistedPreferences = await persistExplicitStartupPreferences(
-      services.settingsManager,
-      {
-        ...(effectiveInitialModel ? { model: effectiveInitialModel } : {}),
-        ...(thinkingLevel ? { thinkingLevel } : {}),
-      },
-      {
-        ...(inner.model
-          ? { model: { provider: inner.model.provider, modelId: inner.model.id } }
-          : {}),
-        thinkingLevel: inner.thinkingLevel,
-        supportsThinking: inner.supportsThinking(),
-      },
-    );
-    if (persistedPreferences.modelDefaultChanged) invalidateModelsCache();
+    const allowGlobalSettingsPersist = shouldPersistGlobalStartupPreferences(webUser);
+    if (allowGlobalSettingsPersist) {
+      const persistedPreferences = await persistExplicitStartupPreferences(
+        services.settingsManager,
+        {
+          ...(effectiveInitialModel ? { model: effectiveInitialModel } : {}),
+          ...(thinkingLevel ? { thinkingLevel } : {}),
+        },
+        {
+          ...(inner.model
+            ? { model: { provider: inner.model.provider, modelId: inner.model.id } }
+            : {}),
+          thinkingLevel: inner.thinkingLevel,
+          supportsThinking: inner.supportsThinking(),
+        },
+      );
+      if (persistedPreferences.modelDefaultChanged) invalidateModelsCache();
+    }
 
     // If specific tool names were requested (non-empty), set the active tools to the
     // requested builtin coding tools PLUS all extension/package tools, so installed
@@ -3186,10 +778,17 @@ export async function startRpcSession(
       : chatOnly
         ? subagentResources
           ? () => subagentResources.appendSystemPrompt[0] ?? ""
-          : () => contextFilesSystemPrompt(inner.resourceLoader.getAgentsFiles().agentsFiles)
+          : () => {
+              const ctxPrompt = contextFilesSystemPrompt(inner.resourceLoader.getAgentsFiles().agentsFiles);
+              return userPromptAppendix
+                ? (ctxPrompt ? `${ctxPrompt}\n\n${userPromptAppendix}` : userPromptAppendix)
+                : ctxPrompt;
+            }
         : undefined;
     exactSystemPromptRef.current = exactSystemPrompt;
     const wrapper = new AgentSessionWrapper(inner, {
+      webPlugins,
+      rememberWebCards: !chatOnly && !subagentResources,
       exactSystemPrompt,
       chatOnly,
       onAgentRunComplete: (completedSessionId) => {
@@ -3199,12 +798,30 @@ export async function startRpcSession(
       },
       suppressCompletionNotifications: Boolean(subagentResources),
       ...(builtins?.mcpHost ? { mcpHost: builtins.mcpHost } : {}),
+      ...(webUser ? { webUser } : {}),
     });
+    wrapperRef.current = wrapper;
     const realSessionId = inner.sessionId as string;
+    recordStartRegisteredId(sessionId, realSessionId);
     registerRpcWrapper(wrapper);
+    try {
+      if (!subagentResources && !realSessionId.startsWith("__recreate__")) {
+        await wrapper.reconcileDurableStateOnStartup().catch(() => {});
+        if (!wrapper.isRunning()) {
+          const interrupted = getDurableRunJournal().detectInterruptedRuns({ sessionId: realSessionId })[0];
+          if (interrupted?.canAutoContinue) {
+            const resumed = getDurableRunJournal().consumeContinuation(realSessionId);
+            if (resumed.ok) {
+              void wrapper.send({ type: "prompt", message: resumed.continuePrompt, internalAutoResume: true }).catch(() => {});
+            }
+          }
+        }
+      }
+    } catch { /* Durable interrupted-run check must never block session startup. */ }
 
     return { session: wrapper, realSessionId };
   })().finally(() => {
+    forgetStartRegisteredId(sessionId);
     locks.delete(sessionId);
     finishStartingSession();
   });
@@ -3212,3 +829,35 @@ export async function startRpcSession(
   locks.set(sessionId, starting);
   return starting;
 }
+
+
+export { AgentSessionWrapper };
+export type RpcSession = AgentSessionWrapper;
+
+export {
+  CHECKPOINT_REWIND_CUSTOM_TYPE,
+  MCP_WAIT_STOPPED_MESSAGE,
+  SESSION_IDLE_TIMEOUT_MS,
+  SESSION_SHUTDOWN_DEADLINE_MS,
+  resolveSessionIdleTimeoutMs,
+  resolveSessionShutdownDeadlineMs,
+  resolveActiveToolNames,
+  type AgentEvent,
+  type RpcSessionStartOptions,
+} from "./rpc/rpc-types";
+
+export {
+  getRpcSessionInfos,
+  forgetRpcProjectStatus,
+  getRpcProjectStatusSnapshot,
+  markPiCompletionsViewed,
+  getRpcWaitingSessionsSnapshot,
+  getRunningRpcSessionIds,
+  getCompletionNotificationSuppressedRpcSessionIds,
+  getRpcSessionDebugSnapshots,
+  getRpcSessionLifecycle,
+  getRpcStartingSessionIds,
+  getLocalMemoryMaintenanceSnapshot,
+  type RpcSessionDebugEntry,
+} from "./rpc/rpc-session-queries";
+

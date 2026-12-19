@@ -48,3 +48,10 @@ test("storage operations gracefully catch errors without throwing", () => {
   assert.match(source, /try \{[\s\S]*?window\.localStorage\.setItem[\s\S]*?\} catch/);
 });
 
+test("supports custom initial drag measurement and external panel ref", () => {
+  assert.match(source, /getInitialDragWidth\?: \(\) => number;/);
+  assert.match(source, /panelRef\?: MutableRefObject<HTMLElement \| null>;/);
+  assert.match(source, /const startWidth = getInitialDragWidth \? getInitialDragWidth\(\) : widthRef\.current;/);
+});
+
+

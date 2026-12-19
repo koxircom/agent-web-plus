@@ -1,7 +1,11 @@
 import { codexConnectionIdentity, isCodexSessionId } from "./execution-engine-settings";
+import { decodeCodexSessionId, LEGACY_CONNECTION_ID } from "./codex-connection-session-id";
+import { codexBridgeConnectionIdentity } from "./execution-engines/codex-bridge-client";
 import { deleteCodexSession, isCodexUncertainDeleteError, confirmCodexDeleteMissing } from "./execution-engines/codex-engine";
+import { deleteAcpSession } from "./execution-engines/acp-engine";
+import { isAcpSessionId } from "./execution-engines/acp-session-id";
 import { deleteSessions } from "./session-delete";
-import type { SessionDeletionOrigin } from "./session-deletion-audit";
+import { recordConfirmedExternalSessionDeletions, type SessionDeletionOrigin } from "./session-deletion-audit";
 
 export type BatchDeleteState = "deleted" | "missing" | "failed" | "unknown" | "not_started";
 
@@ -50,7 +54,12 @@ export type BatchDeleteFrame =
 
 export type BatchDeleteExecutionOptions = {
   signal?: AbortSignal;
+  /** Compatibility for older callers; applies only to fixed legacy sessions. */
   expectedCodexIdentity?: string;
+  /** Immutable per-source identities captured when a job is admitted. */
+  expectedCodexIdentities?: Record<string, string>;
+  /** Per-source preflight failures; affected IDs are never dispatched. */
+  codexIdentityErrors?: Record<string, string>;
   reconcileUncertainDeletes?: boolean;
   origin?: SessionDeletionOrigin;
   onFrame?: (frame: BatchDeleteFrame) => boolean | void;
@@ -108,8 +117,59 @@ export async function executeBatchDelete(
     return { results, deletedSessionIds: [], stopped: true };
   }
 
-  const expectedCodexIdentity = uniqueIds.some(isCodexSessionId)
-    ? options.expectedCodexIdentity ?? await codexConnectionIdentity() : undefined;
+  const expectedIdentities = new Map<string, string>();
+  const identityErrorsByConnection = new Map<string, string>();
+  const identityErrorsBySession = new Map<string, string>();
+  const codexIds = uniqueIds.filter(isCodexSessionId);
+  const connectionIds = new Set<string>();
+  for (const id of codexIds) {
+    try {
+      connectionIds.add(decodeCodexSessionId(id).connectionId);
+    } catch {
+      identityErrorsBySession.set(id, "Codex 会话标识格式不正确；未派发删除");
+    }
+  }
+  const hasAdmissionBindings = options.expectedCodexIdentities !== undefined || options.codexIdentityErrors !== undefined;
+  const resolveIdentity = async (connectionId: string) =>
+    connectionId === LEGACY_CONNECTION_ID ? codexConnectionIdentity() : codexBridgeConnectionIdentity(connectionId);
+  await Promise.all([...connectionIds].map(async (connectionId) => {
+    const captured = options.expectedCodexIdentities?.[connectionId];
+    const captureError = options.codexIdentityErrors?.[connectionId];
+    if (captureError) {
+      identityErrorsByConnection.set(connectionId, "来源连接身份无法核验；未派发删除");
+      return;
+    }
+    if (typeof captured === "string" && captured.length > 0) {
+      expectedIdentities.set(connectionId, captured);
+      return;
+    }
+    if (hasAdmissionBindings) {
+      identityErrorsByConnection.set(connectionId, "来源连接身份未绑定；未派发删除");
+      return;
+    }
+    if (connectionId === LEGACY_CONNECTION_ID && options.expectedCodexIdentity) {
+      expectedIdentities.set(connectionId, options.expectedCodexIdentity);
+      return;
+    }
+    try {
+      const resolved = await resolveIdentity(connectionId);
+      if (typeof resolved !== "string" || !resolved) throw new Error("identity unavailable");
+      expectedIdentities.set(connectionId, resolved);
+    } catch {
+      identityErrorsByConnection.set(connectionId, "来源连接身份无法核验；未派发删除");
+    }
+  }));
+  const identityErrorForSession = (id: string) => {
+    const malformed = identityErrorsBySession.get(id);
+    if (malformed) return malformed;
+    try {
+      const connectionId = decodeCodexSessionId(id).connectionId;
+      return identityErrorsByConnection.get(connectionId) ??
+        (expectedIdentities.has(connectionId) ? undefined : "来源连接身份未绑定；未派发删除");
+    } catch {
+      return "Codex 会话标识格式不正确；未派发删除";
+    }
+  };
   const resultsMap = new Map<string, BatchDeleteRowResult>();
   const confirmedDeletedSet = new Set<string>();
   let processed = 0;
@@ -135,6 +195,19 @@ export async function executeBatchDelete(
     }
 
     if (isCodexSessionId(id)) {
+      const preflightError = identityErrorForSession(id);
+      if (preflightError) {
+        resultsMap.set(id, { id, ok: false, state: "not_started", error: preflightError });
+        i++;
+        continue;
+      }
+      const connectionId = decodeCodexSessionId(id).connectionId;
+      const expectedCodexIdentity = expectedIdentities.get(connectionId);
+      if (!expectedCodexIdentity) {
+        resultsMap.set(id, { id, ok: false, state: "not_started", error: "来源连接身份未绑定；未派发删除" });
+        i++;
+        continue;
+      }
       const startOk = safeSendFrame(options.onFrame, {
         type: "item-start",
         id,
@@ -167,6 +240,7 @@ export async function executeBatchDelete(
 
       try {
         await deleteCodexSession(id, expectedCodexIdentity);
+        recordConfirmedExternalSessionDeletions([id], options.origin ?? "api-batch");
         const itemRes: BatchDeleteRowResult = { id, ok: true, state: "deleted" };
         resultsMap.set(id, itemRes);
         confirmedDeletedSet.add(id);
@@ -186,6 +260,7 @@ export async function executeBatchDelete(
             : 500;
 
         if (status === 404) {
+          recordConfirmedExternalSessionDeletions([id], options.origin ?? "api-batch");
           const itemRes: BatchDeleteRowResult = { id, ok: true, state: "missing", missing: true };
           resultsMap.set(id, itemRes);
           confirmedDeletedSet.add(id);
@@ -206,8 +281,13 @@ export async function executeBatchDelete(
           }
           const errorMsg = error instanceof Error ? error.message : "Codex 删除失败";
 
-          if (uncertain && options.reconcileUncertainDeletes && expectedCodexIdentity &&
-              await confirmCodexDeleteMissing(id, expectedCodexIdentity)) {
+          let missingConfirmed = false;
+          if (uncertain && options.reconcileUncertainDeletes && expectedCodexIdentity) {
+            try { missingConfirmed = await confirmCodexDeleteMissing(id, expectedCodexIdentity); }
+            catch { /* Reconciliation failure preserves uncertainty; never replays the mutation. */ }
+          }
+          if (missingConfirmed) {
+            recordConfirmedExternalSessionDeletions([id], options.origin ?? "api-batch");
             const itemRes: BatchDeleteRowResult = { id, ok: true, state: "missing", missing: true };
             resultsMap.set(id, itemRes);
             confirmedDeletedSet.add(id);
@@ -215,7 +295,10 @@ export async function executeBatchDelete(
             if (!safeSendFrame(options.onFrame, { type: "result", processed, total,
               result: itemRes, deletedSessionIds: [id] })) stopped = true;
           } else if (uncertain) {
-            const itemRes: BatchDeleteRowResult = { id, ok: false, state: "unknown", error: errorMsg };
+            const itemRes: BatchDeleteRowResult = {
+              id, ok: false, state: "unknown",
+              error: `${errorMsg}；删除结果待核对，不会自动重试`,
+            };
             resultsMap.set(id, itemRes);
             processed++;
             stopped = true;
@@ -244,11 +327,72 @@ export async function executeBatchDelete(
         }
       }
       i++;
+    } else if (isAcpSessionId(id)) {
+      const startOk = safeSendFrame(options.onFrame, {
+        type: "item-start",
+        id,
+        index: i + 1,
+        total,
+      });
+      if (!startOk) {
+        stopped = true;
+        resultsMap.set(id, {
+          id,
+          ok: false,
+          state: "not_started",
+          error: "流式传输中断，未派发此项",
+        });
+        i++;
+        continue;
+      }
+
+      if (options.signal?.aborted) {
+        stopped = true;
+        resultsMap.set(id, {
+          id,
+          ok: false,
+          state: "not_started",
+          error: "请求已取消",
+        });
+        i++;
+        continue;
+      }
+
+      try {
+        await deleteAcpSession(id);
+        recordConfirmedExternalSessionDeletions([id], options.origin ?? "api-batch");
+        const itemRes: BatchDeleteRowResult = { id, ok: true, state: "deleted" };
+        resultsMap.set(id, itemRes);
+        confirmedDeletedSet.add(id);
+        processed++;
+        const frameOk = safeSendFrame(options.onFrame, {
+          type: "result",
+          processed,
+          total,
+          result: itemRes,
+          deletedSessionIds: [id],
+        });
+        if (!frameOk) stopped = true;
+      } catch (error: unknown) {
+        const errorMsg = error instanceof Error ? error.message : "Antigravity ACP 删除失败";
+        const itemRes: BatchDeleteRowResult = { id, ok: false, state: "failed", error: errorMsg };
+        resultsMap.set(id, itemRes);
+        processed++;
+        const frameOk = safeSendFrame(options.onFrame, {
+          type: "result",
+          processed,
+          total,
+          result: itemRes,
+          deletedSessionIds: [],
+        });
+        if (!frameOk) stopped = true;
+      }
+      i++;
     } else {
       // 连续 Pi 会话 chunk 批处理
       const chunk: string[] = [];
       let nextIdx = i;
-      while (nextIdx < total && !isCodexSessionId(uniqueIds[nextIdx])) {
+      while (nextIdx < total && !isCodexSessionId(uniqueIds[nextIdx]) && !isAcpSessionId(uniqueIds[nextIdx])) {
         chunk.push(uniqueIds[nextIdx]);
         nextIdx++;
       }
@@ -447,11 +591,11 @@ export function createBatchDeleteStream(
           onFrame: sendFrame,
         });
       } catch (fatalError: unknown) {
+        // A broken stream cannot safely invent a terminal receipt; let clients
+        // distinguish truncation from a completed batch and reconcile server truth.
         if (!isClosed) {
           isClosed = true;
-          try {
-            controller.error(fatalError);
-          } catch {}
+          try { controller.error(fatalError); } catch {}
         }
       } finally {
         if (!isClosed) {

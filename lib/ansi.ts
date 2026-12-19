@@ -3,6 +3,7 @@ const ANSI_ESCAPE_AT_START_RE = /^\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~]|\][^\x07]
 const TUI_CURSOR_MARKER_RE = /\x1B_pi:c\x07/g;
 
 export function stripAnsi(text: string): string {
+  if (!text.includes("\x1B")) return text;
   return text.replace(TUI_CURSOR_MARKER_RE, "").replace(ANSI_ESCAPE_RE, "");
 }
 

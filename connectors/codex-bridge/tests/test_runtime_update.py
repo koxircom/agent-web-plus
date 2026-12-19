@@ -77,6 +77,14 @@ class RuntimeUpdateTest(unittest.TestCase):
         native={'status':'running','socketPath':self.c.control_socket,'appServerVersion':'0.162.1'}
         with patch.object(self.c,'command',side_effect=[SimpleNamespace(stdout='codex-cli 0.163.0\n'),SimpleNamespace(stdout=json.dumps(native))]):
             self.assertEqual(self.c.probe(),self.snapshot)
+    def test_foreign_mount_namespace_never_reports_gateway_cli_as_native(self):
+        external = RuntimeUpdate(self.exe, self.root, '/proc/1/root/tmp/native-socket')
+        with patch.object(external, 'command') as command:
+            status = external.status()
+        command.assert_not_called()
+        self.assertIsNone(status['codexCliInstalledVersion'])
+        self.assertIsNone(status['codexCliRunningVersion'])
+        self.assertEqual(status['codexCliRuntimeStatus'], 'unknown')
     def test_activity_blocks_tasks_queue_goal_and_unreadable_status(self):
         del self.c.activity
         for status,queue,goal in [('active',[],None),('idle',[{'id':'q'}],None),('idle',[],{'status':'active'}),('unknown',[],None)]:

@@ -13,6 +13,7 @@ const {
   ExtensionStatusBar,
   formatExtensionStatusLine,
   sanitizeExtensionStatusText,
+  getSafeSessionTitle,
 } = await jiti.import("./ExtensionStatusBar.tsx");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 
@@ -99,4 +100,62 @@ test("shared composer protocol does not reserve a JSON footer or hide other tool
  assert.equal(renderStatusBar({statuses:[composer]}), "");
  const html = renderStatusBar({statuses:[composer,{key:"lsp",text:"LSP 已就绪"}]});
  assert.match(html,/LSP 已就绪/); assert.doesNotMatch(html,/目标正文|composer-modes|&quot;version/);
+});
+
+test("getSafeSessionTitle filters out UUIDs and raw IDs while preserving clean titles", () => {
+  assert.equal(getSafeSessionTitle(null), "会话");
+  assert.equal(getSafeSessionTitle(undefined), "会话");
+  assert.equal(getSafeSessionTitle({ id: "s-1", name: "" }), "会话");
+  assert.equal(getSafeSessionTitle({ id: "s-1", name: "   " }), "会话");
+  assert.equal(
+    getSafeSessionTitle({
+      id: "a52c3c90-9512-4217-ba5e-851f82be8fe5",
+      name: "a52c3c90-9512-4217-ba5e-851f82be8fe5",
+    }),
+    "会话",
+  );
+  assert.equal(
+    getSafeSessionTitle({
+      id: "uuid-test",
+      name: "12345678-1234-1234-1234-123456789abc",
+    }),
+    "会话",
+  );
+  assert.equal(
+    getSafeSessionTitle({ id: "raw-session-id", name: "raw-session-id" }),
+    "会话",
+  );
+  assert.equal(
+    getSafeSessionTitle({
+      id: "session-ok",
+      name: "Odoo 18 报表与进销存优化",
+    }),
+    "Odoo 18 报表与进销存优化",
+  );
+});
+
+test("archived collapsed-title logic keeps native LSP status when sidebarCollapsed is true", () => {
+  const html = renderStatusBar({
+    statuses: [{ key: "lsp", text: "LSP 已就绪" }],
+    sidebarCollapsed: true,
+    collapsedTitle: "Odoo 18 报表与进销存优化",
+  });
+
+  assert.doesNotMatch(html, /pi-enh-collapsed-session-title-badge/);
+  assert.doesNotMatch(html, /has-collapsed-title/);
+  assert.match(html, /LSP 已就绪/);
+  assert.match(html, /extension-status-line/);
+});
+
+test("renders fallback slot when shelf has no statuses or widgets even when sidebarCollapsed is true", () => {
+  const html = renderStatusBar({
+    statuses: [],
+    widgets: [],
+    sidebarCollapsed: true,
+    collapsedTitle: "Odoo 18 报表与进销存优化",
+    renderSlot: true,
+  });
+
+  assert.match(html, /chat-composer-status-slot/);
+  assert.doesNotMatch(html, /extension-status-shelf/);
 });

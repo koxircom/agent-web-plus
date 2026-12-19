@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createJiti } from "jiti";
 
@@ -20,8 +21,10 @@ const {
 } = await jiti.import("./MessageView.tsx");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 const { splitFinalAssistantBlocks } = await jiti.import("@/lib/message-display");
+const { projectCodexPage, projectCodexRow } = await jiti.import("@/lib/execution-engines/codex-projection");
 const { clearExpandedToolCalls, setToolCallExpanded } = await jiti.import("@/lib/tool-call-expansion");
-const { completeActiveToolResult } = await jiti.import("@/lib/tool-public-status");
+const { completeActiveToolResult, createToolProcessSummary, includeToolInProcessSummary } = await jiti.import("@/lib/tool-public-status");
+const { ProcessDetailsGroup } = await jiti.import("./chat-window/ProcessDetailsGroup.tsx");
 
 function renderMessage(message, props = {}) {
   return renderToStaticMarkup(
@@ -60,6 +63,45 @@ test("updates a reused message when its written files change", () => {
   const props = { message: { role: "assistant", content: [] } };
   assert.equal(MessageView.compare(props, props), true);
   assert.equal(MessageView.compare(props, { ...props, writtenFiles: [{ path: "/tmp/result.txt" }] }), false);
+});
+
+test("memo comparison tracks live task identity, start time, and precision", () => {
+  const props = {
+    message: { role: "user", content: "working" },
+    liveTaskTiming: { taskId: "task-a", startedAt: 1000, approximate: true },
+  };
+  assert.equal(MessageView.compare(props, { ...props, liveTaskTiming: { ...props.liveTaskTiming } }), true);
+  assert.equal(MessageView.compare(props, { ...props, liveTaskTiming: { ...props.liveTaskTiming, taskId: "task-b" } }), false);
+  assert.equal(MessageView.compare(props, { ...props, liveTaskTiming: { ...props.liveTaskTiming, startedAt: 2000 } }), false);
+  assert.equal(MessageView.compare(props, { ...props, liveTaskTiming: { ...props.liveTaskTiming, approximate: false } }), false);
+});
+
+test("keeps message metrics hosts timer-free and renders the live timer left-aligned below streaming output", () => {
+  const liveTaskTiming = { taskId: "task-live", startedAt: Date.now() - 1250 };
+  const userHtml = renderMessage({ role: "user", content: "running" }, { liveTaskTiming });
+  assert.match(userHtml, /<div data-pi-enh-message-metrics-host="true" data-pi-enh-message-role="user" data-pi-native-live-timer-owner="true"[^>]*><\/div>/);
+  assert.doesNotMatch(userHtml, /class="pi-native-live-timer"|data-pi-native-live-timer="true"|class="pi-enh-live-timer"|⏱️ 运行中/);
+  assert.doesNotMatch(userHtml, /data-pi-enh-message-metrics-host="true"[^>]*>[^<]/);
+
+  const assistantHtml = renderMessage({
+    role: "assistant",
+    content: [{ type: "text", text: "answer" }],
+  }, { liveTaskTiming });
+  assert.match(assistantHtml, /data-pi-enh-message-metrics-host="true" data-pi-enh-message-role="assistant" data-pi-enh-message-compact="false" data-pi-native-live-timer-owner="true"[^>]*><\/div>/);
+  assert.doesNotMatch(assistantHtml, /class="pi-native-live-timer"|data-pi-native-live-timer="true"|class="pi-enh-live-timer"|⏱️ 运行中/);
+
+  const inactiveHtml = renderMessage({ role: "user", content: "idle" });
+  assert.doesNotMatch(inactiveHtml, /class="pi-native-live-timer"|data-pi-native-live-timer="true"|class="pi-enh-live-timer"/);
+
+  const chatWindowSrc = readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(chatWindowSrc, /<MessageView[\s\S]{0,400}liveTaskTiming=/);
+  const statusIdx = chatWindowSrc.indexOf('data-pi-native-agent-status="true"');
+  const uploadIdx = chatWindowSrc.indexOf("<SessionUploadRecords");
+  assert.ok(statusIdx > uploadIdx && uploadIdx > -1, "running timer status row must appear after output content and SessionUploadRecords");
+  const statusBlock = chatWindowSrc.slice(statusIdx, chatWindowSrc.indexOf("{bashRunning && !pendingBash", statusIdx));
+  assert.match(statusBlock, /data-pi-native-live-timer-row="true"/);
+  assert.match(statusBlock, /justifyContent:\s*"flex-start"/);
+  assert.match(statusBlock, /<NativeLiveStopwatch\s+key=\{nativeTaskTiming\.taskId\}\s+timing=\{nativeTaskTiming\}/);
 });
 
 test("matches response model aliases and otherwise includes the provider", () => {
@@ -353,16 +395,34 @@ test("marks persisted assistant messages with their source entry", () => {
   assert.match(html, /data-entry-id="assistant-entry"/);
 });
 
-test("renders a complete SDK skill expansion as a compact command", () => {
+test("renders a complete SDK skill expansion as a collapsed skill block", () => {
   const html = renderMessage({
     role: "user",
     content: COMPLETE_SKILL_EXPANSION,
   });
 
-  assert.match(html, /\/skill:review/);
+  assert.match(html, /技能：|Skill: /);
+  assert.match(html, />review</);
   assert.match(html, /src\/main\.ts/);
   assert.match(html, /aria-expanded="false"/);
   assert.doesNotMatch(html, /Review the supplied files/);
+  assert.doesNotMatch(html, /&lt;skill/);
+});
+
+test("a session quoted in a skill's arguments shows as its own block", () => {
+  const html = renderMessage({
+    role: "user",
+    content: COMPLETE_SKILL_EXPANSION.replace(
+      "src/main.ts",
+      'src/main.ts\n\n<session-reference title="甲" id="01a1d03f-83b1-7311-b88e-4fa7a73ace2f" path="/x.jsonl" messages="2">\nUser: hi\n</session-reference>',
+    ),
+  });
+
+  assert.match(html, /src\/main\.ts/);
+  assert.match(html, />甲</);
+  assert.equal(html.split('aria-expanded="false"').length, 3);
+  assert.doesNotMatch(html, /session-reference/);
+  assert.doesNotMatch(html, /User: hi/);
 });
 
 test("does not collapse incomplete skill-looking user text", () => {
@@ -403,6 +463,42 @@ test("renders user-message images as buttons that open a larger preview", () => 
 
   assert.match(html, /<button[^>]+aria-label="预览图片"[^>]*>/);
   assert.match(html, /<img[^>]+src="data:image\/png;base64,YWJj"/);
+});
+
+test("renders historical and live Codex user images above text with right alignment", () => {
+  const meta = {
+    id: "12345678-1234-1234-1234-123456789abc",
+    title: "Synthetic image history",
+    cwd: "/synthetic/project",
+    status: "idle",
+  };
+  const row = {
+    key: "synthetic-user-row",
+    turnId: "synthetic-turn",
+    order: 0,
+    version: "1",
+    role: "user",
+    text: "Inspect these two images",
+    attachments: [
+      { type: "image", inlineId: "a".repeat(64) },
+      { type: "image", inlineId: "b".repeat(64) },
+    ],
+  };
+  const historical = projectCodexPage({ epoch: "synthetic", sequence: 1, rows: [row], meta }, `codex:${meta.id}`).context.messages[0];
+  const live = projectCodexRow(row, meta)[0];
+
+  for (const message of [historical, live]) {
+    const html = renderMessage(message);
+    const imageArea = html.indexOf('data-user-message-images="true"');
+    const textBubble = html.indexOf('data-user-message-bubble="true"');
+    assert.notEqual(imageArea, -1);
+    assert.notEqual(textBubble, -1);
+    assert.ok(imageArea < textBubble, "images should appear above the user text bubble");
+    assert.match(html, /data-user-message-images="true"[^>]*style="[^"]*justify-content:flex-end/);
+    assert.equal((html.match(/<img\b/g) ?? []).length, 2);
+    assert.match(html, /inline=a{64}/);
+    assert.match(html, /inline=b{64}/);
+  }
 });
 
 test("marks apply_patch returned failures as errors even when isError is unset", () => {
@@ -494,6 +590,12 @@ test("compact progress keeps copy in the model row and preserves final answer me
   assert(!final.includes('data-pi-native-progress-message'));
   const props = { message, compactProgress: true };
   assert.equal(MessageView.compare(props, { ...props, compactProgress: false }), false);
+  const commentary = renderMessage(message, { compactProgress: true, hideRepeatedHeader: true, showTimestamp: false });
+  assert.match(commentary, /data-pi-codex-commentary-bullet="true"/);
+  assert.match(commentary, /阶段检查完成/);
+  assert.doesNotMatch(commentary, />compact</);
+  assert.equal((commentary.match(/class="assistant-message-copy"/g) ?? []).length, 0, "process commentary never shows the copy button");
+  assert.equal(MessageView.compare(props, { ...props, hideRepeatedHeader: true }), false);
 });
 
 const { parsePeerMailDisplay, getReadablePeerMailText } = await jiti.import("@/lib/pi-mail-display");
@@ -616,4 +718,267 @@ test("SDK display:false custom messages render no card and keep their source pay
   for (const display of [true, undefined]) {
     assert.match(renderMessage({ role: "custom", customType: "extension", display, content: "Visible extension message" }), /Visible extension message/);
   }
+});
+
+test("quick-action analysis is hidden by custom type while ordinary matching text remains visible", () => {
+  const analysis = {
+    role: "custom",
+    customType: "pi-quick-action-analysis",
+    display: true,
+    content: "pi-quick-action-analysis",
+    details: { action: { enabled: true, message: "Continue" } },
+    timestamp: Date.now(),
+  };
+  const before = structuredClone(analysis);
+  assert.equal(renderMessage(analysis), "");
+  assert.deepEqual(analysis, before);
+
+  const ordinary = {
+    role: "custom",
+    customType: "extension",
+    display: true,
+    content: "pi-quick-action-analysis",
+    timestamp: Date.now(),
+  };
+  assert.match(renderMessage(ordinary), /pi-quick-action-analysis/);
+
+  const compaction = renderMessage({ role: "custom", customType: "compaction", display: true, content: "Visible summary", timestamp: Date.now() });
+  assert.notEqual(compaction, "");
+  assert.match(compaction, /Visible summary/);
+});
+
+test("assistant reply strips stray terminal escape sequences", () => {
+  const html = renderMessage({
+    role: "assistant",
+    content: [{ type: "text", text: "\x1b[1mDone\x1b[0m: **ok**" }],
+  });
+  assert.doesNotMatch(html, /\x1b|\[1m|\[0m/);
+  assert.match(html, /Done:/);
+});
+
+test("assistant footer consolidates into one compact token trigger when turnUsage is present", () => {
+  const html = renderMessage(
+    {
+      role: "assistant",
+      timestamp: Date.now(),
+      usage: { input: 262, output: 646, cacheRead: 89600, cacheWrite: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.008 } },
+      content: [{ type: "text", text: "Done" }],
+    },
+    {
+      entryId: "entry-1",
+      turnUsage: {
+        input: 86422,
+        output: 9196,
+        cacheRead: 2660096,
+        cacheWrite: 0,
+        totalTokens: 2755714,
+        cost: 0.2654,
+        stepCount: 35,
+        toolStepCount: 34,
+        model: "gpt-6.1-terra",
+        lastStep: { input: 262, output: 646, cacheRead: 89600, cacheWrite: 0, cost: 0.008 },
+        subagent: null,
+        subagentIncomplete: false,
+      },
+    },
+  );
+  assert.match(html, /data-pi-native-turn-usage="true"/);
+  assert.match(html, /2\.76M tokens · \$0\.2654 · 35步/);
+  assert.doesNotMatch(html, /data-pi-inline-usage-trigger="true"/);
+  assert.doesNotMatch(html, /cache R/);
+});
+
+test("process group technical step hides repeated model header and intermediate token pills", () => {
+  const technicalMsg = {
+    role: "assistant",
+    provider: "anthropic",
+    model: "claude-test",
+    timestamp: Date.now(),
+    usage: {
+      input: 12000,
+      output: 340,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 12340,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+    },
+    content: [
+      { type: "thinking", thinking: "先检查配置文件" },
+      { type: "toolCall", toolCallId: "tc-1", toolName: "read", arguments: { path: "next.config.ts" } },
+    ],
+  };
+  const toolResult = { role: "toolResult", toolCallId: "tc-1", toolName: "read", content: [{ type: "text", text: "ok" }], isError: false, timestamp: Date.now() };
+  const toolStates = createToolProcessSummary();
+  includeToolInProcessSummary(toolStates, technicalMsg.content[1], toolResult, technicalMsg.timestamp, { settled: true });
+  const html = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(
+        ProcessDetailsGroup,
+        {
+          toolStates,
+          reveal: true,
+          t: (k) => k,
+        },
+        React.createElement(MessageView, {
+          message: technicalMsg,
+          entryId: "entry-tech-1",
+          showTimestamp: false,
+          compactProgress: false,
+          toolCallsSettled: true,
+          toolResults: new Map([["tc-1", toolResult]]),
+        }),
+      ),
+    ),
+  );
+  assert.match(html, /data-pi-process-compact="true"/);
+  assert.match(html, /data-pi-native-progress-message="true"/);
+  assert.doesNotMatch(html, /claude-test/);
+  assert.doesNotMatch(html, /data-pi-native-turn-usage="true"/);
+  assert.doesNotMatch(html, /data-pi-inline-usage-trigger="true"/);
+  assert.doesNotMatch(html, /data-pi-native-message-footer="true"/);
+});
+
+test("renders clear notices when completed assistant turns end without public text", () => {
+  const unclosedHtml = renderMessage({
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash-sg",
+    content: [{ type: "text", text: "<thinking>思考未闭合\n真实回复正文" }],
+    stopReason: "stop",
+  });
+  assert.match(unclosedHtml, /data-pi-no-reply-notice="unclosed-thinking"/);
+  assert.match(unclosedHtml, /未闭合/);
+
+  const thinkingOnlyHtml = renderMessage({
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash-sg",
+    content: [{ type: "thinking", thinking: "只有思考内容" }],
+    stopReason: "stop",
+  });
+  assert.match(thinkingOnlyHtml, /data-pi-no-reply-notice="thinking-only"/);
+
+  const abortedHtml = renderMessage({
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash-sg",
+    content: [],
+    stopReason: "aborted",
+  });
+  assert.match(abortedHtml, /data-pi-no-reply-notice="aborted"/);
+  assert.match(abortedHtml, /中断/);
+
+  const emptyHtml = renderMessage({
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash-sg",
+    content: [],
+    stopReason: "stop",
+  });
+  assert.match(emptyHtml, /data-pi-no-reply-notice="empty"/);
+});
+
+test("renders clear alert when assistant turn ends on leaked pseudo-tool XML markup", () => {
+  const html = renderMessage({
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash",
+    content: [{ type: "text", text: "<thinking>准备执行</thinking>\n\n<parameter name=\"bash\">" }],
+    stopReason: "stop",
+  });
+  assert.match(html, /data-pi-no-reply-notice="leaked-tool-call"/);
+  assert.match(html, /工具调用标记/);
+});
+
+test("malformed <thinking leak is folded into a thinking block, not rendered as body text", () => {
+  const html = renderMessage({
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash",
+    content: [{ type: "text", text: "<thinkingMaybe keep the raw details in a collapsible <details>. Design: create a helper" }],
+    stopReason: "toolUse",
+  });
+  assert.equal(html.includes("Maybe keep the raw details"), true);
+  assert.equal(html.includes("Design: create a helper"), true);
+  // The leaked monologue must live inside the thinking block, never as a body text paragraph
+  assert.equal(html.includes("data-message-text"), false);
+});
+
+test("stray closing thinking tags render no empty commentary bullet", () => {
+  const html = renderMessage({
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash",
+    content: [{ type: "text", text: "</thinking></thinking>" }],
+    stopReason: "stop",
+  });
+  assert.equal(html.includes("</thinking>"), false);
+  assert.equal(html.includes("data-message-text"), false);
+});
+
+test("nested gateway JSON provider error renders readable title and hint with collapsible raw detail", () => {
+  const inner = JSON.stringify({
+    code: 11115,
+    msg: "prompt is too long: 1295250 tokens > 1048576 maximum",
+    displayMsg: { zh: "内容过长，请精简或新建任务" },
+    displayTips: { zh: "本次输入加上历史对话超过了模型上限。请精简内容、删掉大附件，或新建任务。" },
+  });
+  const raw = `502: ${JSON.stringify({ message: inner, type: "upstream_error" })}`;
+  const html = renderMessage({
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash",
+    content: [],
+    stopReason: "error",
+    errorMessage: raw,
+  });
+  assert.match(html, /内容过长，请精简或新建任务/);
+  assert.match(html, /本次输入加上历史对话超过了模型上限/);
+  assert.match(html, /prompt is too long: 1295250 tokens &gt; 1048576 maximum/);
+  assert.match(html, /<details/);
+});
+
+test("suppresses no-reply notices when rendered inside ProcessDetailsGroup with withNotices=false", () => {
+  const splitThinkingChunk = {
+    role: "assistant",
+    provider: "workbuddy2api",
+    model: "deepseek-v4.1-flash",
+    content: [{ type: "thinking", thinking: "用户要求优化门户登录后的询价单列表页面操作列：" }],
+    stopReason: "stop",
+  };
+  const html = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { initialLocale: "zh-CN" },
+      React.createElement(
+        ProcessDetailsGroup,
+        {
+          toolStates: (() => {
+            const summary = createToolProcessSummary();
+            includeToolInProcessSummary(
+              summary,
+              { type: "toolCall", toolCallId: "tc-ds-1", toolName: "bash", arguments: { command: "ls" } },
+              { role: "toolResult", toolCallId: "tc-ds-1", toolName: "bash", content: [{ type: "text", text: "ok" }], isError: false, timestamp: Date.now() },
+              Date.now(),
+              { settled: true },
+            );
+            return summary;
+          })(),
+          reveal: true,
+          t: (k) => k,
+        },
+        React.createElement(MessageView, {
+          message: splitThinkingChunk,
+          compactProgress: false,
+          showTimestamp: false,
+          withNotices: false,
+        }),
+      ),
+    ),
+  );
+  assert.match(html, /用户要求优化门户登录后的询价单列表页面操作列/);
+  assert.doesNotMatch(html, /data-pi-no-reply-notice/);
+  assert.doesNotMatch(html, /模型仅输出了思考过程/);
 });

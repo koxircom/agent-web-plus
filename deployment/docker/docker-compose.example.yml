@@ -1,0 +1,29 @@
+services:
+  agent-web-plus:
+    build:
+      context: ../..
+      dockerfile: deployment/docker/Dockerfile
+    container_name: agent-web-plus
+    restart: unless-stopped
+    ports:
+      - "${AWP_PORT:-30141}:30141"
+    environment:
+      PORT: "30141"
+      PI_WEB_HOSTNAME: "0.0.0.0"
+      PI_WEB_NO_OPEN: "1"
+      # Set a strong password before exposing beyond localhost:
+      PI_WEB_PASSWORD: "${PI_WEB_PASSWORD:-}"
+      PI_WEB_ALLOWED_HOSTS: "${PI_WEB_ALLOWED_HOSTS:-}"
+    volumes:
+      - awp_agent_data:/root/.pi/agent
+      - awp_workspace:/workspace
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:30141/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  awp_agent_data:
+  awp_workspace:

@@ -1,11 +1,13 @@
 import { codexConnectionIdentity } from "@/lib/execution-engine-settings";
+import { codexBridgeConnectionIdentity } from "@/lib/execution-engines/codex-bridge-client";
 import { NextRequest, NextResponse } from "next/server";
+import { readOnlyGitEnvironment } from "@/lib/git-environment";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import fs from "fs";
 import path from "path";
 import {
-  getAllowedFileRoots,
+  getAllowedFileRootsForRequest,
   isExistingFilePathAllowed,
   isFilePathAllowed,
   isWindowsAbsolutePath,
@@ -13,6 +15,7 @@ import {
 import { buildEntriesFromFiles, filterFileEntries, type FileIndexEntry } from "@/lib/file-fuzzy";
 import {
   codexWorkspaceJson,
+  resolveCodexWorkspaceConnectionId,
   resolveCodexWorkspaceTarget,
   shouldUseCodexWorkspace,
   type CodexWorkspaceTarget,
@@ -71,7 +74,7 @@ async function listWithGit(cwd: string): Promise<FileListing | null> {
     const { stdout } = await execFileAsync(
       "git",
       ["-C", cwd, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-      { timeout: 10_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LC_ALL: "C" } },
+      { timeout: 10_000, maxBuffer: 64 * 1024 * 1024, env: readOnlyGitEnvironment() },
     );
     const all = stdout.split("\0").filter(Boolean);
     if (all.length > GIT_HARD_CAP) {
@@ -183,9 +186,13 @@ export async function GET(req: NextRequest) {
     const query = req.nextUrl.searchParams.get("q")?.slice(0, MAX_QUERY_LENGTH) ?? "";
     const sessionId = req.nextUrl.searchParams.get("sessionId");
     const requestedEngine = req.nextUrl.searchParams.get("engine") ?? req.nextUrl.searchParams.get("executionEngine");
-    if (await shouldUseCodexWorkspace(sessionId, requestedEngine)) {
-      const target = await resolveCodexWorkspaceTarget(cwd);
-      const cacheKey = `codex:${await codexConnectionIdentity()}:${target.project.key}:${target.fullPath}`;
+    const rawConnectionId = req.nextUrl.searchParams.get("connectionId");
+    if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
+    const connectionId = resolveCodexWorkspaceConnectionId(sessionId, rawConnectionId);
+    if (await shouldUseCodexWorkspace(sessionId, requestedEngine, connectionId)) {
+      const target = await resolveCodexWorkspaceTarget(cwd, connectionId, sessionId);
+      const identity = connectionId ? await codexBridgeConnectionIdentity(connectionId) : await codexConnectionIdentity();
+      const cacheKey = `codex:${connectionId || "legacy"}:${identity}:${target.project.key}:${target.fullPath}`;
       const cache = getIndexCache();
       const now = Date.now();
       let cached = cache.get(cacheKey);
@@ -207,7 +214,7 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ files: files.slice(0, MAX_FILES), truncated: hardTruncated || files.length > MAX_FILES });
     }
 
-    const allowedRoots = await getAllowedFileRoots();
+    const allowedRoots = await getAllowedFileRootsForRequest(req);
     if (!isFilePathAllowed(cwd, allowedRoots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }

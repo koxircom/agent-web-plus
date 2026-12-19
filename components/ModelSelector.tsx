@@ -4,7 +4,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode, type CSSPropertie
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { useLiquidGlassMenu } from "@/hooks/useLiquidGlassMenu";
 import { composerModelLabel } from "@/lib/composer-model-label";
+import { resolveProviderGroupBrand } from "@/lib/model-brand";
+import { ModelLogo } from "./ModelLogo";
 
 export interface ModelSelectorOption {
   provider: string;
@@ -31,6 +34,9 @@ interface ModelSelectorProps {
   showIcon?: boolean;
   showChevron?: boolean;
   renderLabel?: (label: string, id?: string) => ReactNode;
+  renderOptionLabel?: (label: string, id?: string) => ReactNode;
+  panelMinWidth?: number;
+  compactMenu?: boolean;
 }
 
 const MODEL_FILTER_THRESHOLD = 8;
@@ -71,15 +77,25 @@ export function ModelSelector({
   showIcon = true,
   showChevron = variant === "field",
   renderLabel,
+  renderOptionLabel,
+  panelMinWidth,
+  compactMenu = false,
 }: ModelSelectorProps) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [anchorRect, setAnchorRect] = useState<{ top: number; right: number; bottom: number; left: number; width: number } | null>(null);
   const [filter, setFilter] = useState("");
+  useLiquidGlassMenu({
+    open: open && Boolean(anchorRect),
+    panelRef,
+    listRef,
+    syncKey: `${filter}:${value?.provider ?? ""}:${value?.modelId ?? ""}`,
+  });
   const locked = disabled || busy;
   const sortedOptions = useMemo(() => [...options].sort(compareModelOptions), [options]);
   const filteredOptions = filterModelOptions(sortedOptions, filter);
@@ -92,24 +108,13 @@ export function ModelSelector({
     else modelsByProvider.push({ provider: option.provider, options: [option] });
   }
 
+  const selectedOption = value
+    ? sortedOptions.find((option) => option.modelId === value.modelId && option.provider === value.provider)
+    : undefined;
   const rawName = selectedLabel ?? (value
-    ? sortedOptions.find((option) => option.modelId === value.modelId && option.provider === value.provider)?.name ?? value.modelId
+    ? selectedOption?.name ?? value.modelId
     : emptyLabel ?? (loading ? "加载模型…" : sortedOptions.length > 0 ? t("chat.selectModel") : t("chat.noAvailableModels")));
   const currentName = variant === "toolbar" && value && !selectedLabel ? composerModelLabel(rawName) : rawName;
-
-  useEffect(() => {
-    const handleOutsideClick = (event: MouseEvent) => {
-      if (
-        rootRef.current && !rootRef.current.contains(event.target as Node)
-        && panelRef.current && !panelRef.current.contains(event.target as Node)
-      ) {
-        setOpen(false);
-        setFilter("");
-      }
-    };
-    document.addEventListener("mousedown", handleOutsideClick);
-    return () => document.removeEventListener("mousedown", handleOutsideClick);
-  }, []);
 
   useEffect(() => {
     if (!locked) return;
@@ -141,10 +146,24 @@ export function ModelSelector({
       if (event.key !== "Escape" || event.isComposing) return;
       event.preventDefault();
       event.stopPropagation();
+      event.stopImmediatePropagation?.();
       setFilter("");
       setOpen(false);
       triggerRef.current?.focus({ preventScroll: true });
     };
+    const handleOutsideClick = (event: PointerEvent) => {
+      const target = event.target instanceof Node ? event.target : null;
+      if (target && !target.isConnected) return;
+      if (
+        panelRef.current?.contains(target) ||
+        triggerRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setFilter("");
+      setOpen(false);
+    };
+    window.addEventListener("pointerdown", handleOutsideClick, true);
     window.addEventListener("keydown", handleMenuEscape, true);
     const viewport = window.visualViewport;
     window.addEventListener("resize", updateForViewportChange);
@@ -153,6 +172,7 @@ export function ModelSelector({
     viewport?.addEventListener("scroll", updateForViewportChange);
 
     return () => {
+      window.removeEventListener("pointerdown", handleOutsideClick, true);
       window.removeEventListener("keydown", handleMenuEscape, true);
       window.removeEventListener("resize", updateForViewportChange);
       window.removeEventListener("scroll", updateOnScroll, true);
@@ -182,18 +202,19 @@ export function ModelSelector({
     : {
         display: "flex",
         alignItems: "center",
-        justifyContent: isMobile ? "flex-start" : undefined,
+        justifyContent: isMobile && !compactMenu ? "flex-start" : undefined,
         gap: 6,
-        width: isMobile ? "100%" : undefined,
+        width: isMobile && !compactMenu ? "100%" : undefined,
         maxWidth: isMobile ? "100%" : 220,
         height: "var(--model-selector-height, 32px)",
         padding: isMobile ? "var(--model-selector-padding-block, 8px) 10px" : "var(--model-selector-padding-block, 8px) 12px",
         paddingInlineStart: `var(--model-selector-padding-start, ${isMobile ? "10px" : "12px"})`,
+        paddingInlineEnd: `var(--model-selector-padding-end, ${isMobile ? "10px" : "12px"})`,
         overflow: "hidden",
         border: "none",
-        borderRadius: 9,
+        borderRadius: "var(--model-selector-radius, 9px)",
         background: open ? "var(--bg-hover)" : "none",
-        color: "var(--text-muted)",
+        color: "var(--model-selector-color, var(--text-muted))",
         cursor: locked ? "not-allowed" : "pointer",
         fontSize: 12,
         opacity: locked ? 0.5 : 1,
@@ -211,8 +232,9 @@ export function ModelSelector({
   return (
     <div
       ref={rootRef}
+      data-pi-native-model-selector="true"
       className={`model-selector is-${variant}${locked ? " is-disabled" : ""}`}
-      style={{ position: "relative", width: variant === "field" || isMobile ? "100%" : undefined, minWidth: 0, flex: variant === "toolbar" && isMobile ? "1 1 auto" : undefined }}
+      style={{ position: "relative", width: variant === "field" || (isMobile && !compactMenu) ? "100%" : undefined, minWidth: 0, flex: variant === "toolbar" && isMobile && !compactMenu ? "1 1 auto" : undefined }}
     >
       <button
         ref={triggerRef}
@@ -244,7 +266,7 @@ export function ModelSelector({
             return;
           }
           event.currentTarget.style.background = open ? "var(--bg-hover)" : variant === "field" ? "var(--bg)" : "none";
-          event.currentTarget.style.color = variant === "field" ? "var(--text)" : "var(--text-muted)";
+          event.currentTarget.style.color = variant === "field" ? "var(--text)" : "var(--model-selector-color, var(--text-muted))";
         }}
       >
         {showIcon && (busy ? (
@@ -252,16 +274,14 @@ export function ModelSelector({
             <path d="M21 12a9 9 0 1 1-2.64-6.36" />
           </svg>
         ) : (
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0 }}>
-            <rect x="4" y="4" width="16" height="16" rx="2" />
-            <rect x="9" y="9" width="6" height="6" />
-            <line x1="9" y1="1" x2="9" y2="4" /><line x1="15" y1="1" x2="15" y2="4" />
-            <line x1="9" y1="20" x2="9" y2="23" /><line x1="15" y1="20" x2="15" y2="23" />
-            <line x1="20" y1="9" x2="23" y2="9" /><line x1="20" y1="14" x2="23" y2="14" />
-            <line x1="1" y1="9" x2="4" y2="9" /><line x1="1" y1="14" x2="4" y2="14" />
-          </svg>
+          <ModelLogo
+            provider={value?.provider}
+            modelId={value?.modelId}
+            name={value ? selectedOption?.name ?? currentName : undefined}
+            size={14}
+          />
         ))}
-        <span style={{ flex: "var(--model-selector-label-flex, 1)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{renderLabel?.(currentName, value?.modelId) ?? currentName}</span>
+        <span style={{ flex: "var(--model-selector-label-flex, 1)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", lineHeight: 1.45 }}>{renderLabel?.(currentName, value?.modelId) ?? currentName}</span>
         {showChevron && (
           <svg data-menu-chevron="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, color: "var(--text-dim)" }}>
             <polyline points="6 9 12 15 18 9" />
@@ -280,15 +300,32 @@ export function ModelSelector({
         const verticalPosition = openAbove
           ? { bottom: viewportHeight - anchorRect.top + 6 }
           : { top: anchorRect.bottom + 6 };
-        const horizontalPosition: CSSProperties = isMobile
+        const maxPanelWidth = Math.max(148, Math.min(360, viewportWidth - 16));
+        const resolvedMinWidth = Math.min(panelMinWidth ?? 240, maxPanelWidth);
+        const alignRightEdge = variant === "toolbar" && anchorRect.right > viewportWidth * 0.55;
+        const horizontalPosition: CSSProperties = isMobile && !compactMenu
           ? { left: 8, right: 8, maxWidth: "calc(100vw - 16px)" }
-          : { left: anchorRect.left, width: "max-content", minWidth: anchorRect.width, maxWidth: Math.max(anchorRect.width, viewportWidth - anchorRect.left - 8) };
+          : alignRightEdge
+            ? {
+                right: Math.max(8, Math.min(viewportWidth - resolvedMinWidth - 8, viewportWidth - anchorRect.right)),
+                width: "max-content",
+                minWidth: resolvedMinWidth,
+                maxWidth: Math.min(maxPanelWidth, Math.max(resolvedMinWidth, anchorRect.right - 8)),
+              }
+            : {
+                left: Math.max(8, Math.min(anchorRect.left, viewportWidth - Math.min(Math.max(resolvedMinWidth + 16, 168), maxPanelWidth) - 8)),
+                width: variant === "field" ? anchorRect.width : "max-content",
+                minWidth: variant === "field" ? anchorRect.width : resolvedMinWidth,
+                maxWidth: variant === "field" ? Math.max(anchorRect.width, viewportWidth - anchorRect.left - 8) : maxPanelWidth,
+              };
 
         return createPortal(
           <div
             ref={panelRef}
             className="pi-native-menu-motion"
             role="listbox"
+            data-pi-native-model-menu="true"
+            data-pi-compact-menu={compactMenu ? "true" : undefined}
             aria-label={ariaLabel}
             style={{
               position: "fixed",
@@ -299,39 +336,39 @@ export function ModelSelector({
               flexDirection: "column",
               maxHeight,
               overflow: "hidden",
-              border: "1px solid var(--border)",
-              borderRadius: 8,
-              background: "var(--bg)",
-              boxShadow: openAbove ? "0 -4px 16px rgba(0,0,0,0.10)" : "0 4px 16px rgba(0,0,0,0.10)",
+              border: "1px solid var(--ow-menu-border, var(--border))",
+              borderRadius: compactMenu ? 12 : 16,
+              background: "var(--ow-menu-bg, var(--bg))",
+              boxShadow: "var(--ow-menu-shadow, 0 12px 32px rgba(0,0,0,0.20))",
+              backdropFilter: "blur(14px)",
             }}
           >
             {showFilter && (
-              <div style={{ flexShrink: 0, padding: "6px 8px", borderBottom: "1px solid var(--border)" }}>
+              <div style={{ flexShrink: 0, padding: "6px 8px", borderBottom: "1px solid var(--ow-border, var(--border))" }}>
                 <input
                   value={filter}
                   onChange={(event) => setFilter(event.target.value)}
                   placeholder={t("chat.filterModels")}
                   aria-label={t("chat.filterModels")}
-                  autoFocus={!isMobile}
                   autoComplete="off"
                   spellCheck={false}
                   style={{
                     boxSizing: "border-box",
                     width: "100%",
                     minWidth: isMobile ? 0 : 220,
-                    padding: "5px 8px",
-                    border: "1px solid var(--border)",
-                    borderRadius: 5,
+                    padding: "6px 9px",
+                    border: "1px solid var(--ow-border, var(--border))",
+                    borderRadius: 10,
                     outline: "none",
-                    background: "var(--bg)",
+                    background: "var(--ow-input-bg, var(--bg))",
                     color: "var(--text)",
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
+                    fontFamily: "var(--font-sans)",
+                    fontSize: 12,
                   }}
                 />
               </div>
             )}
-            <div style={{ minHeight: 0, overflowY: "auto" }}>
+            <div ref={listRef} style={{ minHeight: 0, overflowY: "auto", padding: compactMenu ? "3px 0" : "4px 0" }}>
               {onClear && !filter.trim() && (
                 <ModelOptionButton active={!value} label={emptyLabel ?? "Default"} onClick={() => {
                   setOpen(false);
@@ -343,11 +380,14 @@ export function ModelSelector({
                 <div style={{ padding: "8px 12px", color: "var(--text-dim)", fontSize: 12, whiteSpace: "nowrap" }}>
                   {filter.trim() ? t("chat.noMatchingModels") : t("chat.noAvailableModels")}
                 </div>
-              ) : modelsByProvider.map((group, index) => (
+              ) : modelsByProvider.map((group, index) => {
+                const groupBrand = showIcon ? resolveProviderGroupBrand(group.provider, group.options) : null;
+                return (
                 <div key={group.provider}>
                   {modelsByProvider.length > 1 && (
-                    <div style={{ padding: "6px 12px 4px", borderTop: index > 0 || onClear ? "1px solid var(--border)" : "none", color: "var(--text-dim)", fontSize: 10, fontWeight: 600, letterSpacing: 0, textTransform: "uppercase" }}>
-                      {group.provider}
+                    <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 12px 4px", borderTop: index > 0 || onClear ? "1px solid var(--ow-border, var(--border))" : "none", color: "var(--text-dim)", fontSize: 10.5, fontWeight: 600, letterSpacing: "0.04em", textTransform: "uppercase" }}>
+                      {groupBrand && <ModelLogo brand={groupBrand} size={11} />}
+                      <span>{group.provider}</span>
                     </div>
                   )}
                   {group.options.map((option) => (
@@ -355,13 +395,17 @@ export function ModelSelector({
                       key={`${option.provider}:${option.modelId}`}
                       active={option.modelId === value?.modelId && option.provider === value?.provider}
                       disabled={option.disabled}
+                      compact={compactMenu}
                       label={option.name}
-                      children={renderLabel?.(option.name, option.modelId)}
+                      icon={showIcon ? <ModelLogo provider={option.provider} modelId={option.modelId} name={option.name} size={14} /> : undefined}
                       onClick={() => choose(option)}
-                    />
+                    >
+                      {(renderOptionLabel ?? renderLabel)?.(option.name, option.modelId)}
+                    </ModelOptionButton>
                   ))}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>,
           document.body,
@@ -371,7 +415,8 @@ export function ModelSelector({
   );
 }
 
-function ModelOptionButton({ active, disabled = false, label, children, onClick }: { active: boolean; disabled?: boolean; label: string; children?: ReactNode; onClick: () => void }) {
+function ModelOptionButton({ active, disabled = false, compact = false, label, icon, children, onClick }: { active: boolean; disabled?: boolean; compact?: boolean; label: string; icon?: ReactNode; children?: ReactNode; onClick: () => void }) {
+  const activeColor = compact ? "var(--pi-brand-fg, var(--text))" : "var(--text)";
   return (
     <button
       type="button"
@@ -380,14 +425,15 @@ function ModelOptionButton({ active, disabled = false, label, children, onClick 
       aria-disabled={disabled || undefined}
       disabled={disabled}
       onClick={onClick}
-      style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", padding: "7px 12px", border: "none", background: active ? "var(--bg-selected)" : "none", color: active ? "var(--text)" : disabled ? "var(--text-dim)" : "var(--text-muted)", cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.55 : 1, fontSize: 12, fontWeight: active ? 600 : 400, textAlign: "left", whiteSpace: "nowrap" }}
-      onMouseEnter={(event) => { if (!active && !disabled) event.currentTarget.style.background = "var(--bg-hover)"; }}
-      onMouseLeave={(event) => { if (!active && !disabled) event.currentTarget.style.background = "none"; }}
+      style={{ display: "flex", alignItems: "center", gap: compact ? 7 : 8, width: "calc(100% - 8px)", margin: "1px 4px", padding: compact ? "5px 8px" : "7px 9px", border: "none", borderRadius: compact ? 7 : 8, background: active ? "var(--ow-menu-selected, var(--ow-hover, var(--bg-hover)))" : "none", color: active ? activeColor : disabled ? "var(--text-dim)" : "var(--text-muted)", cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.55 : 1, fontSize: 12, fontWeight: active ? 600 : 450, textAlign: "left", whiteSpace: "nowrap", transition: "background-color 130ms ease, color 130ms ease" }}
+      onMouseEnter={(event) => { if (!active && !disabled) { event.currentTarget.style.background = "var(--ow-hover, var(--bg-hover))"; event.currentTarget.style.color = activeColor; } }}
+      onMouseLeave={(event) => { if (!active && !disabled) { event.currentTarget.style.background = "none"; event.currentTarget.style.color = "var(--text-muted)"; } }}
     >
+      {icon}
+      <span title={label} style={{ flex: 1, display: compact ? "inline-flex" : undefined, alignItems: compact ? "center" : undefined, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{children ?? label}</span>
       {active
-        ? <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true"><polyline points="1.5 5 4 7.5 8.5 2.5" /></svg>
+        ? <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke={activeColor} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true"><polyline points="1.5 5 4 7.5 8.5 2.5" /></svg>
         : <span style={{ width: 10, flexShrink: 0 }} />}
-      <span title={label} style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{children ?? label}</span>
     </button>
   );
 }

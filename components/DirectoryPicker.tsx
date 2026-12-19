@@ -1,8 +1,9 @@
 "use client";
 
-import { type CSSProperties, type FormEvent, useCallback, useEffect, useState } from "react";
+import { type CSSProperties, type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
+import { useEnhancementPreference } from "@/hooks/useEnhancementPreference";
 
 interface DirectoryEntry {
   name: string;
@@ -27,7 +28,7 @@ const panelSurfaceStyle: CSSProperties = {
   overflow: "hidden",
   background: "var(--bg)",
   border: "1px solid var(--border)",
-  borderRadius: 10,
+  borderRadius: 16,
   boxShadow: "0 8px 32px rgba(0,0,0,0.18)",
 };
 
@@ -64,10 +65,11 @@ const secondaryActionStyle: CSSProperties = {
   color: "var(--text-muted)",
 };
 
-async function loadDirectories(directory?: string, engine?: "pi" | "codex"): Promise<BrowseResponse> {
+async function loadDirectories(directory?: string, engine?: "pi" | "codex" | "acp", connectionId?: string | null): Promise<BrowseResponse> {
   const params = new URLSearchParams();
   if (directory) params.set("path", directory);
   if (engine) params.set("engine", engine);
+  if (connectionId && connectionId !== "legacy") params.set("connectionId", connectionId);
   const query = params.size ? `?${params}` : "";
   const response = await fetch(`/api/cwd/browse${query}`);
   const data = await response.json() as BrowseResponse;
@@ -75,8 +77,12 @@ async function loadDirectories(directory?: string, engine?: "pi" | "codex"): Pro
   return data;
 }
 
-async function createDirectory(parentPath: string, name: string, engine?: "pi" | "codex"): Promise<string> {
-  const response = await fetch(`/api/cwd/browse${engine ? `?engine=${engine}` : ""}`, {
+async function createDirectory(parentPath: string, name: string, engine?: "pi" | "codex" | "acp", connectionId?: string | null): Promise<string> {
+  const params = new URLSearchParams();
+  if (engine) params.set("engine", engine);
+  if (connectionId && connectionId !== "legacy") params.set("connectionId", connectionId);
+  const query = params.size ? `?${params}` : "";
+  const response = await fetch(`/api/cwd/browse${query}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ path: parentPath, name }),
@@ -114,13 +120,15 @@ interface Props {
   onCancel: () => void;
   onSelect: (path: string) => void;
   initialPath?: string;
-  executionEngine?: "pi" | "codex";
+  executionEngine?: "pi" | "codex" | "acp";
+  connectionId?: string | null;
   busy?: boolean;
   error?: string | null;
 }
 
-export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngine, busy = false, error }: Props) {
+export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngine, connectionId, busy = false, error }: Props) {
   const { t } = useI18n();
+  const workspaceHoverEnabled = useEnhancementPreference("workspace-picker-hover");
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
   const [currentPath, setCurrentPath] = useState("");
   const [parentDirectory, setParentDirectory] = useState<string | null>(null);
@@ -134,28 +142,50 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
   const [createError, setCreateError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
 
-  const navigateTo = useCallback(async (directory?: string) => {
+  const lifecycleRevision = useRef(0);
+  const navigationRevision = useRef(0);
+  const pathInputRevision = useRef(0);
+  const backdropPressRef = useRef(false);
+  const createBackdropPressRef = useRef(false);
+  const pathInputRef = useRef<HTMLInputElement>(null);
+
+  const navigateTo = useCallback(async (directory?: string, inputRevision = pathInputRevision.current) => {
+    const revision = ++navigationRevision.current;
     setLoading(true);
     setLoadError(null);
     try {
-      const data = await loadDirectories(directory, executionEngine);
+      const data = await loadDirectories(directory, executionEngine, connectionId);
+      if (revision !== navigationRevision.current) return;
       const nextPath = data.path ?? directory ?? "/";
       setCurrentPath(nextPath);
       setParentDirectory(data.parentPath ?? null);
-      setPathInput(nextPath);
+      // Preserve a path the user typed while this request was pending.
+      if (inputRevision === pathInputRevision.current) setPathInput(nextPath);
       setDirectories(data.directories ?? []);
       setDrives(data.drives ?? null);
     } catch (cause) {
-      setLoadError(cause instanceof Error ? cause.message : String(cause));
+      if (revision === navigationRevision.current) setLoadError(cause instanceof Error ? cause.message : String(cause));
     } finally {
-      setLoading(false);
+      if (revision === navigationRevision.current) setLoading(false);
     }
-  }, [executionEngine]);
+  }, [executionEngine, connectionId]);
 
   useEffect(() => {
     setPortalTarget(document.body);
+    setCreating(false);
+    setCreateOpen(false);
+    setCreateError(null);
+    setDirectoryName("");
     void navigateTo(initialPath || undefined);
+    return () => {
+      lifecycleRevision.current += 1;
+      navigationRevision.current += 1;
+    };
   }, [initialPath, navigateTo]);
+
+  useEffect(() => {
+    if (loadError || error) pathInputRef.current?.focus();
+  }, [loadError, error]);
 
   const handlePathSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -163,12 +193,31 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
     if (candidate) void navigateTo(candidate);
   };
 
-  const closeCreateDialog = () => {
+  const closeCreateDialog = useCallback(() => {
     if (creating) return;
     setCreateOpen(false);
     setDirectoryName("");
     setCreateError(null);
-  };
+  }, [creating]);
+
+  useEffect(() => {
+    const onDocumentKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || event.key !== "Escape") return;
+      if (createOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        closeCreateDialog();
+        return;
+      }
+      if (!busy) {
+        event.preventDefault();
+        event.stopPropagation();
+        onCancel();
+      }
+    };
+    document.addEventListener("keydown", onDocumentKeyDown, true);
+    return () => document.removeEventListener("keydown", onDocumentKeyDown, true);
+  }, [createOpen, busy, closeCreateDialog, onCancel]);
 
   // Open the new directory rather than selecting it, so "Select this folder" stays the
   // picker's only commit point and nested folders can be created the same way.
@@ -176,22 +225,28 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
     const name = directoryName.trim();
     if (!currentPath || !name || creating) return;
 
+    const lifecycle = lifecycleRevision.current;
+    const navigation = navigationRevision.current;
+    const inputRevision = pathInputRevision.current;
     setCreating(true);
     setCreateError(null);
     try {
-      const createdPath = await createDirectory(currentPath, name, executionEngine);
+      const createdPath = await createDirectory(currentPath, name, executionEngine, connectionId);
+      if (lifecycle !== lifecycleRevision.current || navigation !== navigationRevision.current) return;
       setCreateOpen(false);
       setDirectoryName("");
-      await navigateTo(createdPath);
+      await navigateTo(createdPath, inputRevision);
     } catch (cause) {
-      setCreateError(cause instanceof Error ? cause.message : String(cause));
+      if (lifecycle === lifecycleRevision.current && navigation === navigationRevision.current) {
+        setCreateError(cause instanceof Error ? cause.message : String(cause));
+      }
     } finally {
-      setCreating(false);
+      if (lifecycle === lifecycleRevision.current) setCreating(false);
     }
   };
 
   const hasUncommittedPath = pathInput.trim() !== currentPath;
-  const canSelect = Boolean(currentPath) && !hasUncommittedPath && !busy;
+  const canSelect = Boolean(currentPath) && !hasUncommittedPath && !busy && !loading && !loadError;
   const canCreate = executionEngine !== "codex" && canSelect && !loading;
   const canNavigateUp = Boolean(parentDirectory) || isWindowsDriveRoot(currentPath);
 
@@ -203,15 +258,24 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
       role="dialog"
       aria-modal="true"
       aria-label={t("directoryPicker.selectDirectory")}
+      onPointerDown={(event) => {
+        backdropPressRef.current = event.target === event.currentTarget;
+      }}
       onClick={(event) => {
-        if (event.target === event.currentTarget && !busy) onCancel();
+        const pressedBackdrop = backdropPressRef.current;
+        backdropPressRef.current = false;
+        if (pressedBackdrop && event.target === event.currentTarget && !busy) onCancel();
+      }}
+      onPointerCancel={() => {
+        backdropPressRef.current = false;
       }}
       onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape" && !busy) onCancel();
       }}
       style={{ position: "fixed", inset: 0, zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(0,0,0,0.35)" }}
     >
-      <div className="directory-picker-panel" data-pi-native-directory-picker="true" style={{ ...panelSurfaceStyle, position: "relative", width: 520, maxWidth: "calc(100vw - 16px)", height: "min(620px, calc(100dvh - 16px))", maxHeight: "calc(100dvh - 16px)", display: "flex", flexDirection: "column" }}>
+      <div className="directory-picker-panel" data-pi-native-directory-picker="true" data-pi-workspace-hover={workspaceHoverEnabled ? "true" : undefined} style={{ ...panelSurfaceStyle, position: "relative", width: 520, maxWidth: "calc(100vw - 16px)", height: "min(620px, calc(100dvh - 16px))", maxHeight: "calc(100dvh - 16px)", display: "flex", flexDirection: "column" }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0, padding: "12px 18px", borderBottom: "1px solid var(--border)" }}>
           <div style={{ minWidth: 0, flex: 1 }}>
             <div style={{ color: "var(--text)", fontWeight: 700, fontSize: 15 }}>{t("directoryPicker.selectDirectory")}</div>
@@ -238,6 +302,7 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
             {t("directoryPicker.directoryPath")}
           </label>
           <input
+            ref={pathInputRef}
             className="directory-picker-path"
             id="directory-path"
             type="text"
@@ -247,6 +312,7 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
             autoComplete="off"
             spellCheck={false}
             onChange={(event) => {
+              pathInputRevision.current += 1;
               setPathInput(event.target.value);
               setLoadError(null);
             }}
@@ -276,7 +342,7 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
                     type="button"
                     onClick={() => void navigateTo(drive.path)}
                     title={drive.path}
-                    style={{ width: "100%", minHeight: 34, display: "flex", alignItems: "center", gap: 7, padding: "6px 8px", border: 0, borderRadius: 5, background: "none", color: "var(--text-muted)", cursor: "pointer", textAlign: "left", fontFamily: "var(--font-mono)", fontSize: 11 }}
+                    style={{ width: "100%", minHeight: 34, display: "flex", alignItems: "center", gap: 7, padding: "6px 8px", border: 0, borderRadius: 8, background: "none", color: "var(--text-muted)", cursor: "pointer", textAlign: "left", fontFamily: "var(--font-mono)", fontSize: 11 }}
                   >
                     <DriveIcon />
                     <span>{drive.name}</span>
@@ -294,7 +360,7 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
                 type="button"
                 onClick={() => void navigateTo(entry.path)}
                 title={entry.path}
-                style={{ width: "100%", minHeight: 30, display: "flex", alignItems: "center", gap: 7, padding: "5px 8px", border: 0, borderRadius: 5, background: "none", color: "var(--text-muted)", cursor: "pointer", textAlign: "left", fontFamily: "var(--font-mono)", fontSize: 11 }}
+                style={{ width: "100%", minHeight: 30, display: "flex", alignItems: "center", gap: 7, padding: "5px 8px", border: 0, borderRadius: 8, background: "none", color: "var(--text-muted)", cursor: "pointer", textAlign: "left", fontFamily: "var(--font-mono)", fontSize: 11 }}
               >
                 <FolderIcon />
                 <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{entry.name}</span>
@@ -323,7 +389,7 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
           <button
             className="directory-picker-action"
             type="button"
-            onClick={() => onSelect(currentPath)}
+            onClick={() => { if (canSelect) onSelect(currentPath); }}
             disabled={!canSelect}
             title={hasUncommittedPath ? t("directoryPicker.openBeforeSelecting") : t("directoryPicker.selectCurrentDirectory")}
             style={{ ...primaryActionStyle, opacity: canSelect ? 1 : 0.6, cursor: canSelect ? "pointer" : "default" }}
@@ -335,11 +401,20 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
         {createOpen && (
           <div
             style={{ position: "absolute", inset: 0, zIndex: 1, display: "flex", alignItems: "center", justifyContent: "center", padding: 12, background: "rgba(0,0,0,0.35)" }}
+            onPointerDown={(event) => {
+              createBackdropPressRef.current = event.target === event.currentTarget;
+            }}
             onClick={(event) => {
-              if (event.target === event.currentTarget) closeCreateDialog();
+              const pressedBackdrop = createBackdropPressRef.current;
+              createBackdropPressRef.current = false;
+              if (pressedBackdrop && event.target === event.currentTarget) closeCreateDialog();
+            }}
+            onPointerCancel={() => {
+              createBackdropPressRef.current = false;
             }}
             onKeyDown={(event) => {
               event.stopPropagation();
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
               if (event.key === "Escape") closeCreateDialog();
             }}
           >

@@ -13,6 +13,9 @@ const acceptedMessage='已接收消息：原文必须持续可见。';
 const sendingMessage='正在发送的普通消息';
 const recalledMessage='新标签撤回原文：第一行保留\n第二行也必须保留。';
 const recalledRow={requestId:'recalled-delivery-fixture',sessionId:session.id,message:recalledMessage,status:'recalled',createdAt:Date.now()};
+const otherSessionId='prompt-delivery-other';
+const otherMessage='其他会话原文仍须保留。';
+const otherRejectedRow={requestId:'other-session-rejected-fixture',sessionId:otherSessionId,message:otherMessage,status:'unconfirmed',createdAt:Date.now()};
 
 const bundle=await build({stdin:{resolveDir:root,loader:'tsx',contents:`
  import React from 'react';import{createRoot}from'react-dom/client';
@@ -29,7 +32,7 @@ const sessionReadWaiters=[];
 let inboxRows=[];
 let holdPromptResponses=false;
 let holdSessionResponses=false;
-let apiWrites=0;
+let apiWrites=0;const writePaths=[];
 function json(res,data){res.setHeader('content-type','application/json');res.end(JSON.stringify(data));}
 function notifyPromptWaiters(){for(let i=promptCountWaiters.length-1;i>=0;i--){const waiter=promptCountWaiters[i];if(promptPosts.length>=waiter.count){promptCountWaiters.splice(i,1);waiter.resolve();}}}
 function waitForPromptCount(count){if(promptPosts.length>=count)return Promise.resolve();return new Promise(resolve=>promptCountWaiters.push({count,resolve}));}
@@ -38,8 +41,9 @@ function releaseSessionRead(res){const index=heldSessionResponses.indexOf(res);i
 function respondToPrompt(requestId){const res=heldResponses.get(requestId);if(!res)return false;heldResponses.delete(requestId);json(res,{success:true,data:{isStreaming:false,model,thinkingLevel:'off'},receipt:{status:'accepted'}});return true;}
 const server=http.createServer(async(req,res)=>{
  const url=new URL(req.url,'http://127.0.0.1');
- if(url.pathname.startsWith('/api/')&&req.method==='POST')apiWrites++;
+ if(url.pathname.startsWith('/api/')&&req.method==='POST'&&!url.pathname.endsWith('/lease')){apiWrites++;writePaths.push(url.pathname);}
  if(url.pathname==='/bundle.js'){res.setHeader('content-type','text/javascript');return res.end(bundle.outputFiles[0].text);}
+ if(url.pathname===`/api/agent/${otherSessionId}`&&req.method==='GET'&&url.searchParams.has('requestId'))return json(res,{status:'rejected',error:'isolated fixture rejection'});
  if(url.pathname==='/api/agent/prompt-delivery-fixture/events'){
   res.setHeader('content-type','text/event-stream');res.setHeader('cache-control','no-cache');streams.add(res);req.on('close',()=>streams.delete(res));
   res.write(`data: ${JSON.stringify({type:'connected',isStreaming:false,pendingExtensionUiIds:[]})}\n\n`);return;
@@ -76,11 +80,15 @@ try{
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  browser=await chromium.launch({headless:true});
  const origin=`http://127.0.0.1:${server.address().port}`;
- for(const width of [1280,390]){
+ const testWidths = process.env.PW_WIDTH ? [Number(process.env.PW_WIDTH)] : [1280,390];
+ for(const width of testWidths){
+  if (process.env.PW_SCENARIO !== 'recalled-and-other') {
   // Accepted prompts remain silent in the real ChatWindow surface.
   holdPromptResponses=false;inboxRows=[];
   {
    const context=await browser.newContext({locale:'zh-CN',viewport:{width,height:844},hasTouch:width<500});
+   // This fixture asserts the sessionStorage fallback; real IndexedDB is covered separately on K80.
+   await context.addInitScript(() => Object.defineProperty(window, 'indexedDB', { value: undefined, configurable: true }));
    const page=await context.newPage();page.on('pageerror',error=>pageErrors.push(error.message));
    page.on('request',request=>{if(new URL(request.url()).origin!==origin)externalRequests.push(request.url());});
    await page.goto(origin);await page.locator('textarea').last().waitFor();
@@ -105,6 +113,8 @@ try{
   holdPromptResponses=true;inboxRows=[];
   {
    const context=await browser.newContext({locale:'zh-CN',viewport:{width,height:844},hasTouch:width<500});
+   // This fixture asserts the sessionStorage fallback; real IndexedDB is covered separately on K80.
+   await context.addInitScript(() => Object.defineProperty(window, 'indexedDB', { value: undefined, configurable: true }));
    const page=await context.newPage();page.on('pageerror',error=>pageErrors.push(error.message));
    page.on('request',request=>{if(new URL(request.url()).origin!==origin)externalRequests.push(request.url());});
    await page.goto(origin);await page.locator('textarea').last().waitFor();
@@ -128,12 +138,16 @@ try{
    await context.close();
   }
 
+  }
+  if (process.env.PW_SCENARIO === 'accepted-sending') continue;
   // A fresh tab has no sessionStorage. Hydrate a recalled row through the
   // session interaction snapshot and inspect it only after opening history.
   holdPromptResponses=false;holdSessionResponses=true;inboxRows=[recalledRow];
   {
    const writesBefore=apiWrites,promptPostsBefore=promptPosts.length;
    const context=await browser.newContext({locale:'zh-CN',viewport:{width,height:844},hasTouch:width<500});
+   // This fixture asserts the sessionStorage fallback; real IndexedDB is covered separately on K80.
+   await context.addInitScript(() => Object.defineProperty(window, 'indexedDB', { value: undefined, configurable: true }));
    const page=await context.newPage();page.on('pageerror',error=>pageErrors.push(error.message));
    page.on('request',request=>{if(new URL(request.url()).origin!==origin)externalRequests.push(request.url());});
    await page.addInitScript(()=>{window.__freshPromptStoreWasEmpty=sessionStorage.getItem('pi-web:unconfirmed-prompts-v1')===null;});
@@ -168,13 +182,39 @@ try{
    assert.equal(await page.locator('.pi-native-extension-column > *').count(),0,'the native saved-prompt dialog does not create an extension dock surface');
    assert.equal(await page.getByRole('dialog').count(),0,'no unrelated extension dialog is open');
    assert.equal(promptPosts.length,promptPostsBefore,'hydration never resends the recalled prompt');
-   assert.equal(apiWrites,writesBefore,'initial recalled hydration makes no local API writes');
+   assert.equal(apiWrites,writesBefore,'initial recalled hydration writes: '+JSON.stringify(writePaths.slice(writesBefore)));
    receipts.push({width,scenario:'fresh-tab-recalled',requestId:recalledRow.requestId,status:'recalled',legacyCardCount:0,historyOpened:true,originalTextPresent:savedText.includes(recalledMessage),sessionStorageInitiallyEmpty:true,textareaPreservedAcrossHydration:true,noPromptReplay:true,noApiWrites:true});
+   await context.close();
+  }
+
+  // A tab can contain recovery rows owned by another session. Rejected
+  // cross-session checks must keep the original until its owner is opened.
+  {
+   const context=await browser.newContext({locale:'zh-CN',viewport:{width,height:844},hasTouch:width<500});
+   // This fixture asserts the sessionStorage fallback; real IndexedDB is covered separately on K80.
+   await context.addInitScript(() => Object.defineProperty(window, 'indexedDB', { value: undefined, configurable: true }));
+   const page=await context.newPage();page.on('pageerror',error=>pageErrors.push(error.message));
+   page.on('request',request=>{if(new URL(request.url()).origin!==origin)externalRequests.push(request.url());});
+   await page.addInitScript(row=>sessionStorage.setItem('pi-web:unconfirmed-prompts-v1',JSON.stringify([row])),otherRejectedRow);
+   const promptPostsBefore=promptPosts.length;
+   await page.goto(origin);await page.locator('textarea').last().waitFor();
+   const historyButton=page.getByRole('button',{name:'已保留消息'});await historyButton.waitFor({state:'visible',timeout:5000});await historyButton.click();
+   const dialog=page.getByRole('dialog',{name:'已保留消息'});
+   const savedRow=dialog.locator(`[data-pi-saved-prompt-session-id="${otherSessionId}"]`);await savedRow.waitFor();
+   const rowText=await savedRow.textContent();assert.ok(rowText?.includes('其他会话'),'other-session rows are clearly labelled');
+   assert.ok(rowText?.includes(otherSessionId),'other-session identifier is visible for finding its owner');
+   await savedRow.locator('details > summary').click();await savedRow.getByText(otherMessage,{exact:true}).waitFor();
+   await savedRow.getByRole('button',{name:'核对状态'}).click();
+   await page.getByText('已确认这条消息未发送。为避免跨会话恢复丢失草稿，原文仍保留；请切回对应会话后再恢复。',{exact:true}).waitFor();
+   const retained=await page.evaluate(()=>JSON.parse(sessionStorage.getItem('pi-web:unconfirmed-prompts-v1')||'[]'));
+   assert.ok(retained.some(row=>row.requestId===otherRejectedRow.requestId&&row.message===otherMessage),'cross-session rejection keeps the original in tab storage');
+   assert.equal(promptPosts.length,promptPostsBefore,'cross-session verification never replays the message');
+   receipts.push({width,scenario:'cross-session-rejected',requestId:otherRejectedRow.requestId,otherSessionLabelVisible:true,originalTextVisible:true,retainedAfterCheck:true,noPromptReplay:true});
    await context.close();
   }
  }
  assert.deepEqual(pageErrors,[]);assert.deepEqual(externalRequests,[],'all browser requests stay inside the local HTTP fixture');
- console.log(JSON.stringify({status:'passed',viewportWidths:[1280,390],productionRequests:0,externalRequests,apiWrites,promptPosts:promptPosts.map(({requestId,message})=>({requestId,message})),receipts,pageErrors},null,2));
+ console.log(JSON.stringify({status:'passed',viewportWidths:testWidths,productionRequests:0,externalRequests,apiWrites,promptPosts:promptPosts.map(({requestId,message})=>({requestId,message})),receipts,pageErrors},null,2));
 }finally{
  holdPromptResponses=false;holdSessionResponses=false;for(const [requestId] of heldResponses)respondToPrompt(requestId);
  for(const response of [...heldSessionResponses])releaseSessionRead(response);

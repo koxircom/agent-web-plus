@@ -8,6 +8,7 @@ import time
 import unittest
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from bridge.clients.codex.fork_helper import (
@@ -23,6 +24,7 @@ class MockChat:
         self.id = thread_id
         self.state = state
         self.condition = threading.RLock()
+        self.actions = threading.RLock()
         self.timeline = Timeline()
         self.sequence = state.get("sequence", 1)
 
@@ -203,6 +205,7 @@ class ForkHelperTests(unittest.TestCase):
                 self.records = outer.records
                 self.registry_lock = threading.RLock()
                 self.lock = threading.RLock()
+                self.owner_states = {}
                 self.executable = str(outer.executable_fixture)
                 self.uploads = {}
                 self.catalog_reader = None
@@ -220,6 +223,14 @@ class ForkHelperTests(unittest.TestCase):
 
             def session(self, thread_id, attach=False):
                 return self.outer.chat
+
+            def _shared_owner_state(self, thread_id):
+                with self.registry_lock:
+                    state = self.owner_states.get(thread_id)
+                    if state is None:
+                        state = SimpleNamespace(gate=threading.RLock(), session=threading.RLock())
+                        self.owner_states[thread_id] = state
+                    return state
 
             def _with_title_override(self, _id, view):
                 return view
@@ -426,6 +437,107 @@ class ForkHelperTests(unittest.TestCase):
         self.assertEqual(len(fork_calls), 1)
         start_calls = [c for c in self.rpc_calls if c[0] == "thread/start"]
         self.assertEqual(len(start_calls), 0)
+
+    def test_native_fork_does_not_hold_bridge_lock_while_waiting(self):
+        u2_row = next(
+            r for r in self.chat.timeline.rows
+            if r.get("turnId") == self.turn_id_2 and r.get("role") == "user"
+        )
+        entered, release = threading.Event(), threading.Event()
+        original = self.backend.request
+
+        def blocked_request(method, params, timeout=None):
+            if method == "thread/fork":
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("fork barrier was not released")
+            return original(method, params, timeout)
+
+        self.backend.request = blocked_request
+        errors = []
+        body = {
+            "requestId": str(uuid.uuid4()),
+            "key": u2_row["key"],
+            "version": u2_row["version"],
+            "epoch": self.chat.timeline.epoch,
+        }
+        worker = threading.Thread(target=lambda: self._capture_error(
+            lambda: execute_fork_action(self.bridge, self.source_id, body), errors))
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(5), "fork did not reach the native RPC barrier")
+            acquired = self.bridge.lock.acquire(timeout=1)
+            self.assertTrue(acquired, "native fork held the bridge-wide lock")
+            self.bridge.lock.release()
+        finally:
+            release.set()
+            worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+
+    def test_owner_replacement_waits_for_inflight_fork(self):
+        u2_row = next(
+            r for r in self.chat.timeline.rows
+            if r.get("turnId") == self.turn_id_2 and r.get("role") == "user"
+        )
+        self.chat.shared = True
+        self.chat.require_current_shared_owner = lambda: (
+            None if self.bridge.live.get(self.source_id) is self.chat
+            else (_ for _ in ()).throw(PermissionError("stale owner"))
+        )
+        entered, release, replacement_started, replaced = (
+            threading.Event(), threading.Event(), threading.Event(), threading.Event()
+        )
+        original = self.backend.request
+
+        def blocked_request(method, params, timeout=None):
+            if method == "thread/fork":
+                entered.set()
+                if not release.wait(5):
+                    raise TimeoutError("fork barrier was not released")
+            return original(method, params, timeout)
+
+        self.backend.request = blocked_request
+        replacement = MockChat(self.source_id, self.state)
+        errors = []
+        body = {
+            "requestId": str(uuid.uuid4()),
+            "key": u2_row["key"],
+            "version": u2_row["version"],
+            "epoch": self.chat.timeline.epoch,
+        }
+        fork_worker = threading.Thread(target=lambda: self._capture_error(
+            lambda: execute_fork_action(self.bridge, self.source_id, body), errors))
+        fork_worker.start()
+        try:
+            self.assertTrue(entered.wait(5), "fork did not reach the native RPC barrier")
+
+            def replace_owner():
+                replacement_started.set()
+                with self.chat.actions:
+                    self.bridge.live[self.source_id] = replacement
+                    replaced.set()
+
+            replacement_worker = threading.Thread(target=replace_owner)
+            replacement_worker.start()
+            self.assertTrue(replacement_started.wait(5), "replacement did not attempt the action lock")
+            self.assertFalse(replaced.wait(0.05), "owner replacement crossed an in-flight fork")
+        finally:
+            release.set()
+            fork_worker.join(10)
+            if 'replacement_worker' in locals():
+                replacement_worker.join(10)
+        self.assertFalse(fork_worker.is_alive())
+        self.assertFalse(replacement_worker.is_alive())
+        self.assertEqual(errors, [])
+        self.assertTrue(replaced.is_set())
+
+    @staticmethod
+    def _capture_error(callback, errors):
+        try:
+            callback()
+        except Exception as error:
+            errors.append(error)
 
     def test_idempotent_duplicate_request_id_returns_same_receipt(self):
         """重复 requestId：同 payload 返回原 receipt，核实 child 身份，不发起第二次 RPC。"""

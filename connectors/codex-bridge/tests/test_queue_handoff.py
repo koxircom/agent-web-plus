@@ -83,6 +83,7 @@ class QueueHandoffTests(unittest.TestCase):
         self.dispatch('01901234-5678-7000-8000-000000000011')
         entry = copy.deepcopy(self.bridge.records['threads'][ID])
         self.chat = Chat(self.bridge, ID, {'thread': {'id': ID, 'cwd': self.root.name, 'turns': [], 'status': {'type': 'active'}}}, self.backend, entry)
+        self.bridge.live[ID] = self.chat
         self.assert_representation(self.page(), ['01901234-5678-7000-8000-000000000011'], ['01901234-5678-7000-8000-000000000012'])
         self.assertEqual(self.starts, ['01901234-5678-7000-8000-000000000011'])
 

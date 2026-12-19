@@ -1,6 +1,7 @@
 """Run the explicitly configured, server-owned WSL Codex gateway."""
 import argparse
 import json
+import ipaddress
 import logging
 import os
 import signal
@@ -12,16 +13,37 @@ from bridge.api.httpd import GatewayServer
 from bridge.clients.codex.standalone import StandaloneBridge
 
 
+def gateway_address(config):
+    """Use loopback by default; private network listeners require credentials."""
+    host = str(config.get('listenHost', '127.0.0.1'))
+    address = ipaddress.ip_address(host)
+    if address.version != 4:
+        raise ValueError('网关监听地址必须是 IPv4 地址')
+    if not address.is_loopback and not any(address in ipaddress.ip_network(network) for network in
+                                            ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')):
+        raise ValueError('网关只能监听本机或私有 IPv4 地址')
+    auth = config.get('auth', {})
+    if not address.is_loopback and (auth.get('mode') != 'password' or
+            not all(auth.get(key) for key in ('username', 'salt', 'hash', 'iterations'))):
+        raise ValueError('非本机网关监听必须启用密码认证')
+    return (host, config['port'])
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', required=True)
     args = parser.parse_args()
     config = json.loads(Path(args.config).read_text())
+    listen_address = gateway_address(config)
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(message)s')
     bridge = StandaloneBridge(config['codexHome'], config['dataDirectory'], config['workspace'], config['executable'],
                               history_home=config.get('historyHome'), workspaces=config.get('workspaces'),
-                              history_socket=config.get('historySocket'), runtime_updates=config.get('runtimeUpdates'))
-    server = GatewayServer(('127.0.0.1', config['port']), bridge, config,
+                              history_socket=config.get('historySocket'), runtime_updates=config.get('runtimeUpdates'),
+                              managed_worktree_root=config.get('managedWorktreeRoot'),
+                              shared_uploads_directory=config.get('sharedUploadsDirectory'),
+                              shared_uploads_max_bytes=config.get('sharedUploadsMaxBytes'),
+                              runtime_control_socket=config.get('runtimeControlSocket'))
+    server = GatewayServer(listen_address, bridge, config,
                            Path(__file__).parent / 'web', data_dir=config['dataDirectory'], api_only=True)
     stop = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):

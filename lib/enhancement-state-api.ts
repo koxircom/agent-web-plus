@@ -1,7 +1,10 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { NextResponse } from "next/server";
+import { retryOnLockBusy } from "./lock-busy-retry";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { getMemberStateDir } from "./member-ui-state";
+import { resolveRequestWebUser } from "./web-users";
 import {
   isApiRequestAllowed,
   isApiRequestOriginAllowed,
@@ -9,6 +12,7 @@ import {
 } from "./request-security";
 import {
   createStateStore,
+  getSharedStateStore,
   type EnhancementStateCommitResult,
   type EnhancementStateReadResult,
   type EnhancementStateStoreInstance,
@@ -31,10 +35,32 @@ const OP_ALLOWED_KEYS: Record<string, ReadonlySet<string>> = {
   session_color_set: new Set(["opId", "type", "timestamp", "sessionId", "color"]),
   session_color_clear: new Set(["opId", "type", "timestamp", "sessionId"]),
   preferences_snapshot: new Set(["opId", "type", "timestamp", "clientId", "values"]),
+  workgroup_master_assign: new Set(["opId", "type", "timestamp", "sessionId", "tagId", "color"]),
+  workgroup_worker_assign: new Set([
+    "opId",
+    "type",
+    "timestamp",
+    "groupId",
+    "masterSessionId",
+    "sessionId",
+    "workerSessionId",
+    "tagId",
+    "color",
+  ]),
+  workgroup_adopt: new Set([
+    "opId",
+    "type",
+    "timestamp",
+    "rootTagId",
+    "workers",
+    "groupId",
+    "masterSessionId",
+  ]),
 };
 
 const TAG_CREATE_ALLOWED_KEYS = new Set(["id", "name", "color", "createdAt", "updatedAt"]);
 const TAG_UPDATE_ALLOWED_KEYS = new Set(["name", "color"]);
+const WORKGROUP_ADOPT_WORKER_KEYS = new Set(["sessionId", "tagId"]);
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, no-cache, must-revalidate",
@@ -55,11 +81,29 @@ class BadRequestBodyError extends Error {
   }
 }
 
-function jsonResponseWithNoStore(payload: Record<string, unknown>, status: number): NextResponse {
+function jsonResponseWithNoStore(
+  payload: Record<string, unknown>,
+  status: number,
+  extraHeaders?: Record<string, string>,
+): NextResponse {
   return NextResponse.json(payload, {
     status,
-    headers: NO_STORE_HEADERS,
+    headers: {
+      ...NO_STORE_HEADERS,
+      ...extraHeaders,
+    },
   });
+}
+
+function sanitizeErrorMessage(message: string): string {
+  try {
+    const agentDir = getAgentDir();
+    if (agentDir) {
+      message = message.split(agentDir).join(".");
+    }
+  } catch {}
+  return message
+    .replace(/(?:[a-zA-Z]:\\|\/)(?:[^\s:,'"()]+\/|\\)*([^\s:,'"()]+)/g, "$1");
 }
 
 function isDangerousId(val: unknown): boolean {
@@ -134,6 +178,21 @@ export function validateEnhancementOperation(op: unknown): string | null {
     && typeof record.timestamp !== "string"
   ) {
     return "Invalid timestamp in operation";
+  }
+
+  if (type === "workgroup_master_assign" || type === "workgroup_worker_assign" || type === "workgroup_adopt") {
+    // 标签名称由 store 唯一生成「主控 A」「被控 A1」，客户端不能提交或覆盖名称。
+    for (const key of ["opId", "sessionId", "workerSessionId", "masterSessionId", "tagId", "rootTagId"]) {
+      const value = record[key];
+      const max = key.endsWith("TagId") || key === "tagId" || key === "opId" ? 128 : 256;
+      if (value !== undefined && (!isSafeIdString(value, max) || value !== value.trim() || value.length > max)) {
+        return `Invalid workgroup identity: ${key}`;
+      }
+    }
+    if (record.groupId !== undefined && (typeof record.groupId !== "string" || !/^[A-Z]{1,80}$/.test(record.groupId))) {
+      return "Invalid workgroup groupId";
+    }
+    if (typeof record.timestamp === "number" && !Number.isFinite(record.timestamp)) return "Invalid workgroup timestamp";
   }
 
   switch (type) {
@@ -287,6 +346,97 @@ export function validateEnhancementOperation(op: unknown): string | null {
       }
       break;
     }
+
+    case "workgroup_master_assign": {
+      if (!isSafeIdString(record.sessionId, 256)) {
+        return "Invalid or dangerous sessionId in workgroup_master_assign";
+      }
+      if (record.tagId !== undefined && !isSafeIdString(record.tagId, 128)) {
+        return "Invalid or dangerous tagId in workgroup_master_assign";
+      }
+      if (
+        record.color !== undefined &&
+        (typeof record.color !== "string" || !record.color.trim() || record.color.length > 50)
+      ) {
+        return "color must be a non-empty string <= 50 chars in workgroup_master_assign";
+      }
+      break;
+    }
+
+    case "workgroup_worker_assign": {
+      if (record.groupId === undefined && record.masterSessionId === undefined) {
+        return "workgroup_worker_assign requires groupId or masterSessionId";
+      }
+      if (record.groupId !== undefined && !isSafeIdString(record.groupId, 128)) {
+        return "Invalid or dangerous groupId in workgroup_worker_assign";
+      }
+      if (record.masterSessionId !== undefined && !isSafeIdString(record.masterSessionId, 256)) {
+        return "Invalid or dangerous masterSessionId in workgroup_worker_assign";
+      }
+      const workerId = record.sessionId !== undefined ? record.sessionId : record.workerSessionId;
+      if (workerId === undefined) {
+        return "workgroup_worker_assign requires sessionId or workerSessionId";
+      }
+      if (
+        record.sessionId !== undefined &&
+        record.workerSessionId !== undefined &&
+        record.sessionId !== record.workerSessionId
+      ) {
+        return "sessionId and workerSessionId must match in workgroup_worker_assign";
+      }
+      if (!isSafeIdString(workerId, 256)) {
+        return "Invalid or dangerous worker session ID in workgroup_worker_assign";
+      }
+      if (record.tagId !== undefined && !isSafeIdString(record.tagId, 128)) {
+        return "Invalid or dangerous tagId in workgroup_worker_assign";
+      }
+      if (
+        record.color !== undefined &&
+        (typeof record.color !== "string" || !record.color.trim() || record.color.length > 50)
+      ) {
+        return "color must be a non-empty string <= 50 chars in workgroup_worker_assign";
+      }
+      break;
+    }
+
+    case "workgroup_adopt": {
+      if (!isSafeIdString(record.rootTagId, 128)) {
+        return "Invalid or dangerous rootTagId in workgroup_adopt";
+      }
+      if (record.groupId !== undefined && !isSafeIdString(record.groupId, 128)) {
+        return "Invalid or dangerous groupId in workgroup_adopt";
+      }
+      if (record.masterSessionId !== undefined && !isSafeIdString(record.masterSessionId, 256)) {
+        return "Invalid or dangerous masterSessionId in workgroup_adopt";
+      }
+      if (!Array.isArray(record.workers)) {
+        return "workers must be an array in workgroup_adopt";
+      }
+      if (record.workers.length > 100) {
+        return "workers array exceeds maximum size of 100 in workgroup_adopt";
+      }
+      for (const w of record.workers) {
+        if (!w || typeof w !== "object" || Array.isArray(w)) {
+          return "Each worker in workgroup_adopt must be an object";
+        }
+        if (hasPrototypePollution(w)) {
+          return "Dangerous prototype pollution key detected in worker item";
+        }
+        const wRecord = w as Record<string, unknown>;
+        for (const k of Object.keys(wRecord)) {
+          if (!WORKGROUP_ADOPT_WORKER_KEYS.has(k)) {
+            return `Unknown field in worker item: ${k}`;
+          }
+        }
+        if (!isSafeIdString(wRecord.sessionId, 256) || wRecord.sessionId !== wRecord.sessionId.trim() || wRecord.sessionId.length > 256) {
+          return "Invalid or dangerous sessionId in worker item";
+        }
+        if (!isSafeIdString(wRecord.tagId, 128) || wRecord.tagId !== wRecord.tagId.trim() || wRecord.tagId.length > 128) {
+          return "Invalid or dangerous tagId in worker item";
+        }
+      }
+      break;
+    }
   }
 
   return null;
@@ -297,8 +447,18 @@ export function validateEnhancementOperation(op: unknown): string | null {
  * Any client-supplied instance/path selector is ignored so instances never cross-contaminate
  * and every GET reads the latest committed journal state from disk without writing.
  */
-export function createEnhancementStateStore(): EnhancementStateStoreInstance {
-  return createStateStore({ agentDir: getAgentDir() });
+export function resolveEnhancementStateAgentDir(request?: Request): string {
+  if (request) {
+    const user = resolveRequestWebUser(request);
+    if (user && user.role === "member") {
+      return getMemberStateDir(user.username);
+    }
+  }
+  return getAgentDir();
+}
+
+export function createEnhancementStateStore(agentDir = getAgentDir()): EnhancementStateStoreInstance {
+  return createStateStore({ agentDir });
 }
 
 export function getEnhancementStatePresence(agentDir = getAgentDir()): EnhancementStatePresence {
@@ -308,14 +468,20 @@ export function getEnhancementStatePresence(agentDir = getAgentDir()): Enhanceme
   return hasJournal || hasCurrent ? "present" : "absent";
 }
 
-export function readEnhancementState(): EnhancementStateReadResult {
-  return createEnhancementStateStore().read();
+export function readEnhancementState(agentDir = getAgentDir()): EnhancementStateReadResult {
+  return getSharedStateStore({ agentDir }).read();
 }
 
 export async function commitEnhancementOperations(
   operations: unknown[],
+  agentDir = getAgentDir(),
 ): Promise<EnhancementStateCommitResult> {
-  return createEnhancementStateStore().commit(operations);
+  if (!existsSync(agentDir)) mkdirSync(agentDir, { recursive: true });
+  const store = createEnhancementStateStore(agentDir);
+  return store.withLock(async () => {
+    store.ensureInitializedFromLegacyLocked();
+    return store.commitLocked(operations);
+  });
 }
 
 function isRequestTrusted(request: Request): boolean {
@@ -423,7 +589,8 @@ export async function handleEnhancementStateHead(request?: Request): Promise<Nex
     });
   }
 
-  const presence = getEnhancementStatePresence();
+  const agentDir = resolveEnhancementStateAgentDir(request);
+  const presence = getEnhancementStatePresence(agentDir);
   return new NextResponse(null, {
     status: 200,
     headers: {
@@ -441,8 +608,26 @@ export async function handleEnhancementStateGet(request?: Request): Promise<Next
     );
   }
 
+  const user = request ? resolveRequestWebUser(request) : null;
+  const agentDir = user && user.role === "member" ? getMemberStateDir(user.username) : getAgentDir();
+  if (user && user.role === "member" && getEnhancementStatePresence(agentDir) === "absent") {
+    return jsonResponseWithNoStore(
+      {
+        ok: true,
+        revision: 0,
+        state: {
+          sessionTagsDefinitions: [],
+          sessionTagMappings: {},
+          sessionColors: {},
+          enhancementSettingsByClient: {},
+        },
+        storageVersion: 1,
+      },
+      200,
+    );
+  }
   try {
-    const result = readEnhancementState();
+    const result = await retryOnLockBusy(() => readEnhancementState(agentDir));
     return jsonResponseWithNoStore(
       {
         ok: true,
@@ -453,7 +638,8 @@ export async function handleEnhancementStateGet(request?: Request): Promise<Next
       200,
     );
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = sanitizeErrorMessage(rawMessage);
     if (isNotInitializedError(error)) {
       return jsonResponseWithNoStore(
         {
@@ -462,6 +648,31 @@ export async function handleEnhancementStateGet(request?: Request): Promise<Next
           message,
         },
         409,
+      );
+    }
+    const errCode = extractErrorCode(error, "");
+    if (errCode === "LOCK_BUSY" || rawMessage.includes("LOCK_BUSY")) {
+      return jsonResponseWithNoStore(
+        {
+          ok: false,
+          error: "LOCK_BUSY",
+          message: "Service temporarily busy, please retry",
+        },
+        503,
+        { "Retry-After": "1" },
+      );
+    }
+    if (
+      errCode === "LOCK_STALE_REQUIRES_RECOVERY" ||
+      rawMessage.includes("LOCK_STALE_REQUIRES_RECOVERY")
+    ) {
+      return jsonResponseWithNoStore(
+        {
+          ok: false,
+          error: "LOCK_STALE_REQUIRES_RECOVERY",
+          message: "Agent state lock is stale and requires recovery",
+        },
+        503,
       );
     }
     return jsonResponseWithNoStore(
@@ -594,7 +805,9 @@ export async function handleEnhancementStateOperationsPost(request: Request): Pr
   }
 
   try {
-    const commitResult = await commitEnhancementOperations(bodyRecord.operations);
+    const operations = bodyRecord.operations;
+    const agentDir = resolveEnhancementStateAgentDir(request);
+    const commitResult = await retryOnLockBusy(() => commitEnhancementOperations(operations, agentDir));
     return jsonResponseWithNoStore(
       {
         ok: true,
@@ -607,7 +820,36 @@ export async function handleEnhancementStateOperationsPost(request: Request): Pr
       200,
     );
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const errCode = extractErrorCode(error, "");
+    const rawMessage = error instanceof Error ? error.message : String(error);
+    const message = sanitizeErrorMessage(rawMessage);
+
+    if (errCode === "LOCK_BUSY" || rawMessage.includes("LOCK_BUSY")) {
+      return jsonResponseWithNoStore(
+        {
+          ok: false,
+          error: "LOCK_BUSY",
+          message: "Service temporarily busy, please retry",
+        },
+        503,
+        { "Retry-After": "1" },
+      );
+    }
+
+    if (
+      errCode === "LOCK_STALE_REQUIRES_RECOVERY" ||
+      rawMessage.includes("LOCK_STALE_REQUIRES_RECOVERY")
+    ) {
+      return jsonResponseWithNoStore(
+        {
+          ok: false,
+          error: "LOCK_STALE_REQUIRES_RECOVERY",
+          message: "Agent state lock is stale and requires recovery",
+        },
+        503,
+      );
+    }
+
     if (isNotInitializedError(error)) {
       return jsonResponseWithNoStore(
         {
@@ -618,6 +860,21 @@ export async function handleEnhancementStateOperationsPost(request: Request): Pr
         409,
       );
     }
+
+    if (
+      errCode === "LEGACY_MODELS_INVALID" ||
+      rawMessage.includes("LEGACY_MODELS_INVALID")
+    ) {
+      return jsonResponseWithNoStore(
+        {
+          ok: false,
+          error: "LEGACY_MODELS_INVALID",
+          message,
+        },
+        422,
+      );
+    }
+
     if (isCorruptedStoreError(error)) {
       return jsonResponseWithNoStore(
         {
@@ -628,6 +885,7 @@ export async function handleEnhancementStateOperationsPost(request: Request): Pr
         503,
       );
     }
+
     return jsonResponseWithNoStore(
       {
         ok: false,

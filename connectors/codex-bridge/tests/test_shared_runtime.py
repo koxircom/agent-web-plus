@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 import sys
 
@@ -159,6 +160,18 @@ class _UnixFixture:
 
 
 class SharedRuntimeTests(unittest.TestCase):
+    def test_socket_access_does_not_require_resolving_proc_root(self):
+        with tempfile.TemporaryDirectory(prefix='shared-path-') as folder:
+            path = str(Path(folder) / 'runtime.sock')
+            with socket.socket(socket.AF_UNIX) as listener:
+                listener.bind(path)
+                proc_path = '/proc/1/root' + path
+                if not os.path.exists(proc_path):
+                    self.skipTest('PID 1 root does not expose the fixture')
+                runtime = SharedRuntime(proc_path, lambda _event: None)
+                with patch.object(Path, 'resolve', side_effect=OSError('foreign process root')):
+                    self.assertEqual(runtime._validate_socket_path(), proc_path)
+
     def test_handshake_and_outgoing_frames_are_valid_and_masked(self):
         observed = {}
 

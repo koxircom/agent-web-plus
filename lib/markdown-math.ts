@@ -19,8 +19,10 @@ const markdownSanitizeSchema = {
   strip: [...(defaultSchema.strip || []), "iframe", "object", "style", "form"],
 };
 
+const BARE_FILE_LINE_HREF = /^[^\s/:?#]+\.[a-zA-Z0-9]+:\d+(?:[:-]\d+)?(?:[?#]|$)/;
+
 export function markdownUrlTransform(value: string): string {
-  return /^file:/i.test(value) ? value : defaultUrlTransform(value);
+  return /^file:/i.test(value) || BARE_FILE_LINE_HREF.test(value) ? value : defaultUrlTransform(value);
 }
 
 const escapedInlineCodePattern = /(?<![\\`])`((?:[^`\n]|\\`)+?)(?<![\\`])`(?!`)/g;
@@ -375,9 +377,75 @@ export const markdownPreviewRemarkPlugins: ReactMarkdownOptions["remarkPlugins"]
 // Keep raw HTML sanitization before math rendering. The KaTeX plugin is added
 // after this list by the server compatibility entrypoint or the browser's lazy
 // math loader.
+type HastNodeLike = {
+  type?: string;
+  value?: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNodeLike[];
+};
+
+const BARE_FILE_LINE_PROTECTED = "file:bare-file-line:";
+
+function rewriteHrefs(rewrite: (href: string) => string): () => (tree: unknown) => void {
+  return () => (tree: unknown): void => {
+    const visit = (node: HastNodeLike): void => {
+      if (!node || typeof node !== "object") return;
+      const href = node.properties?.href;
+      if (node.type === "element" && typeof href === "string") node.properties!.href = rewrite(href);
+      for (const child of node.children ?? []) visit(child);
+    };
+    visit(tree as HastNodeLike);
+  };
+}
+
+const rehypeProtectBareFileLinks = rewriteHrefs((href) => (
+  BARE_FILE_LINE_HREF.test(href) ? BARE_FILE_LINE_PROTECTED + href : href
+));
+
+const rehypeRestoreBareFileLinks = rewriteHrefs((href) => {
+  const bare = href.startsWith(BARE_FILE_LINE_PROTECTED) ? href.slice(BARE_FILE_LINE_PROTECTED.length) : "";
+  return BARE_FILE_LINE_HREF.test(bare) ? bare : href;
+});
+
+function hastText(node: HastNodeLike): string {
+  return node.type === "text" ? (node.value ?? "") : node.type === "element" ? (node.children ?? []).map(hastText).join("") : "";
+}
+
+/**
+ * Display math (`$$…$$`, ```math fences) wraps its pre/code block in a
+ * `<div data-math-source>` holding the raw LaTeX before the math renderer replaces it.
+ */
+function rehypeDisplayMathSource(): (tree: unknown) => void {
+  return (tree: unknown): void => {
+    const visit = (parent: HastNodeLike): void => {
+      if (!Array.isArray(parent.children)) return;
+      parent.children = parent.children.map((child) => {
+        if (child.type !== "element") return child;
+        const code = child.tagName === "pre" && child.children?.length === 1 ? child.children[0] : null;
+        const classes = code?.type === "element" && code.tagName === "code" ? code.properties?.className : null;
+        if (Array.isArray(classes) && classes.includes("language-math")) {
+          return {
+            type: "element",
+            tagName: "div",
+            properties: { className: ["markdown-math-display"], dataMathSource: hastText(child).replace(/\n$/, "") },
+            children: [child],
+          };
+        }
+        visit(child);
+        return child;
+      });
+    };
+    visit(tree as HastNodeLike);
+  };
+}
+
 export const markdownRehypePluginsWithoutMath: ReactMarkdownOptions["rehypePlugins"] = [
   rehypeRaw,
+  rehypeProtectBareFileLinks,
   [rehypeSanitize, markdownSanitizeSchema],
+  rehypeRestoreBareFileLinks,
+  rehypeDisplayMathSource,
 ];
 
 export type MarkdownMathRehypePlugin = NonNullable<ReactMarkdownOptions["rehypePlugins"]>[number];

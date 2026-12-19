@@ -2,6 +2,12 @@ import type { McpExposure, ResourceDiagnostic } from "@earendil-works/pi-coding-
 import type { McpImportNote } from "./mcp-import-core";
 import type { SubagentProfile } from "./subagents";
 
+export interface HttpProxySettingsResponse {
+  enabled: boolean;
+  displayAddress: string | null;
+  sources: { http: string; https: string };
+}
+
 export interface SubagentProfilesResponse {
   profiles: SubagentProfile[];
 }
@@ -43,6 +49,8 @@ export interface CodemodeModeSetting {
 export interface ToolSettingsResponse {
   isWindows: boolean;
   powerShellEnabled: boolean;
+  /** The built-in tools the global defaultTools starts sessions with; "bash" is the active shell. */
+  builtinTools: string[];
   /** "always" when the global defaultTools starts sessions with codemode active (ADR 0006). */
   codemode: McpCodemodePreference;
   /** The global `codemode.mode`. */
@@ -798,20 +806,93 @@ export interface ProjectTrustUnreadableResponse extends ProjectMcpListing {
   reason: "trust-unreadable";
 }
 
-export interface AppUpdateResponse {
+export type AwpInstallMode = "packaged" | "git-source" | "local-source";
+
+export interface RuntimeUpgradeCapabilities {
+  installMode?: AwpInstallMode;
+  canUpgrade?: boolean;
+  canManage?: boolean;
+  upgradeBlockedReason?: string | null;
+  alreadyLatest?: boolean;
+  upgraded?: boolean;
+  restarting?: boolean;
+  restartRequired?: boolean;
+  updateError?: string | null;
+}
+
+export interface AppUpdateResponse extends RuntimeUpgradeCapabilities {
   currentVersion: string;
   latestVersion: string;
   updateAvailable: boolean;
   releaseUrl: string;
 }
 
+export interface PiAgentUpdateResponse extends RuntimeUpgradeCapabilities {
+  installedVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string | null;
+}
+
+export interface DurableVersionStatus extends RuntimeUpgradeCapabilities {
+  installedVersion: string | null;
+  sidecarVersion: string | null;
+  latestVersion: string | null;
+  updateAvailable: boolean;
+  releaseUrl: string | null;
+}
+
+export interface FeishuNotificationEventsConfig {
+  durableCompleted: boolean;
+  durableFailed: boolean;
+  swarmCompleted: boolean;
+  swarmFailed: boolean;
+  swarmDecisionNeeded: boolean;
+  codexAttention: boolean;
+  askUserPending?: boolean;
+}
+
+export interface FeishuDeliveryLogItem {
+  key: string;
+  eventType: string;
+  status: "sent" | "rejected" | "unknown";
+  reason?: string;
+  updatedAt: string;
+}
+
+export type FeishuMessageFormat = "text" | "interactive";
+export type FeishuDeliveryMode = "webhook" | "app";
+export type FeishuReceiveIdType = "chat_id" | "open_id" | "user_id" | "union_id" | "email";
+
+export interface FeishuNotificationSummary {
+  enabled: boolean;
+  configured: boolean;
+  deliveryMode: FeishuDeliveryMode;
+  webhookMasked: string | null;
+  hasSecret: boolean;
+  appIdMasked: string | null;
+  hasAppSecret: boolean;
+  receiveIdType: FeishuReceiveIdType;
+  receiveIdMasked: string | null;
+  hasCallbackToken: boolean;
+  hasCallbackEncryptKey: boolean;
+  callbackPath: string;
+  messageFormat: FeishuMessageFormat;
+  baseUrl: string;
+  minDurationSeconds?: number;
+  events: FeishuNotificationEventsConfig;
+  recentDeliveries: FeishuDeliveryLogItem[];
+}
+
 /** GET /api/codex-update: installed/running CLI versions and verified upstream release status. */
 export interface CodexCliReleaseStatus {
+  runtimeKind?: "cli" | "windows-desktop";
   /** Compatibility alias for the installed CLI version. */
   currentVersion: string | null;
   installedVersion: string | null;
   /** Null when an older connector cannot report the process version. */
   runningVersion: string | null;
+  runningVersionSource?: "server-initialize";
   runtimeStatus: "running" | "stopped" | "unknown";
   activationState: "current" | "waiting_for_idle" | "switching" | "error" | "manual";
   activationMessage: string;
@@ -820,6 +901,10 @@ export interface CodexCliReleaseStatus {
   releaseUrl: string;
   versionError?: string;
   updateError?: string;
+  canUpgrade?: boolean;
+  upgradeState?: "idle" | "checking" | "downloading" | "checking_idle" | "waiting_for_idle" | "restarting" | "completed" | "error";
+  upgradeMessage?: string;
+  upgradeTargetVersion?: string | null;
 }
 
 export interface PushConfigResponse {
@@ -887,12 +972,28 @@ export interface PluginPackageInfo {
   status: "loaded" | "installed" | "missing" | "disabled";
 }
 
+export type RecommendedPluginStatus = "installed" | "disabled" | "not_installed";
+
+export interface RecommendedPluginInfo {
+  id: string;
+  name: string;
+  descriptionKey: string;
+  packageName: string;
+  installSource: string;
+  localPackageAvailable: boolean;
+  status: RecommendedPluginStatus;
+  installedSource?: string;
+  installedScope?: PluginScope;
+  installedVersion?: string;
+}
+
 export interface PluginsResponse {
   packages: PluginPackageInfo[];
   standaloneExtensions: PluginStandaloneExtensionInfo[];
   totals: PluginResourceCounts;
   diagnostics: PluginDiagnostic[];
   projectResourcesLoaded: boolean;
+  recommended?: RecommendedPluginInfo[];
 }
 
 /** One package of a bulk enable/disable; `error` means it was left as it was. */

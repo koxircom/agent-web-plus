@@ -1,0 +1,48 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {resolve} from 'node:path';
+import {createJiti} from 'jiti';
+const dir=mkdtempSync(resolve('synthetic/receipt-route-'));process.env.PI_CODING_AGENT_DIR=dir;process.env.PI_WEB_LOCAL_CODEX_AUTOSTART='0';
+const jiti=createJiti(import.meta.url,{alias:{'@':process.cwd(),'server-only':'next/dist/compiled/server-only/empty.js'}});
+const {GET,POST}=await jiti.import('./[id]/route.ts');
+const inbox=await jiti.import('../../../lib/prompt-delivery.ts');
+const engine=await jiti.import('../../../lib/execution-engines/codex-engine.ts');
+const settings=await jiti.import('../../../lib/execution-engine-settings.ts');
+await settings.saveExecutionEngineSettings({codex:{enabled:true,url:'http://127.0.0.1:1'}});
+test.after(()=>rmSync(dir,{recursive:true,force:true}));
+const token=()=>crypto.randomUUID().replaceAll('-','');
+test('receipt GET after disconnect retains originals, never attaches or sends; exact late proof settles',async t=>{
+ const prior=globalThis.fetch;t.after(()=>globalThis.fetch=prior);
+ const sid='codex:'+crypto.randomUUID(),rid=crypto.randomUUID(),clientAttemptId=token();let response,offline=false;const calls=[];
+ await inbox.runPromptDelivery(sid,rid,{message:'synthetic disconnect',clientAttemptId,images:[{data:'eA==',mimeType:'image/png'}]},async()=>({}));
+ const native=inbox.getNativePromptAttempt(sid,rid);response={id:native,status:'accepted'};
+ globalThis.fetch=async(url,init)=>{let path=new URL(url).pathname;calls.push([path,init.method]);if(path==='/api/login')return Response.json({});if(path==='/api/auth')return Response.json({csrf:'fixture'});assert(path.endsWith('/submissions/'+native));assert.equal(init.method,'GET');if(offline)throw new Error('synthetic disconnected');return Response.json(response);};
+ const read=async()=>{const r=await GET(new Request('http://localhost/api/agent/'+sid+'?requestId='+rid),{params:Promise.resolve({id:sid})});assert.equal(r.status,200);return r.json();};
+ assert.deepEqual(await read(),{status:'accepted',clientAttemptId,inFlight:true});assert.equal(calls.filter(([p,m])=>p.endsWith('/submissions/'+native)&&m==='GET').length,1);
+ offline=true;assert.deepEqual(await read(),{status:'accepted',clientAttemptId,inFlight:false});assert.equal(inbox.createPromptDeliveryStore(dir).pending(sid).length,1);
+ offline=false;response={id:engine.submissionUuid(crypto.randomUUID()),status:'cancelled'};assert.deepEqual(await read(),{status:'unconfirmed',clientAttemptId,inFlight:false});
+ assert.equal(inbox.getUncommittedPromptSubmissions(sid)[0].images[0].data,'eA==');
+ response={id:native,status:'unknown',deliveryConfirmed:true};assert.deepEqual(await read(),{status:'committed',clientAttemptId,inFlight:false});
+ assert.equal(inbox.getUncommittedPromptSubmissions(sid).length,0);assert(!globalThis.__piSessions?.has(sid));assert.equal(calls.filter(([p,m])=>m==='POST'&&p!=='/api/login').length,0);
+});
+test('late exact persisted proof is readable for terminal receipt without mutating original',async t=>{
+ const prior=globalThis.fetch;t.after(()=>globalThis.fetch=prior);
+ const sid='codex:'+crypto.randomUUID(),rid=crypto.randomUUID(),clientAttemptId=token(),original={message:'synthetic terminal',clientAttemptId,images:[{data:'eA==',mimeType:'image/png'}]};
+ await inbox.runPromptDelivery(sid,rid,original,async()=>({}));const native=inbox.getNativePromptAttempt(sid,rid);inbox.recallPromptDelivery(sid,rid,native,clientAttemptId);
+ let foreign=false,legacy=false,contentMismatch=false;globalThis.fetch=async(url,init)=>{const path=new URL(url).pathname;if(path==='/api/login')return Response.json({});if(path==='/api/auth')return Response.json({csrf:'fixture'});if(path.endsWith('/verify-original')){const body=JSON.parse(init.body);assert.equal(body.message,original.message);assert.equal(body.proofVersion,2);assert.equal(body.images.length,1);assert.equal(body.images[0].mimeType,'image/png');assert.equal(body.images[0].sha256,'2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881');return Response.json(legacy?{id:native,persistedUserConfirmed:true}:{id:foreign?engine.submissionUuid(crypto.randomUUID()):native,proofVersion:2,verified:!contentMismatch})}return Response.json({id:foreign?engine.submissionUuid(crypto.randomUUID()):native,status:'failed',persistedUserConfirmed:true})};
+ const params={params:Promise.resolve({id:sid})},request=()=>new Request('http://localhost/api/agent/'+sid+'?requestId='+rid);
+ const result=await(await GET(request(),params)).json();assert.equal(result.status,'recalled');assert.equal(result.clientAttemptId,clientAttemptId);assert.equal(result.persistedUserConfirmed,true);assert.equal(inbox.getPromptReceipt(sid,rid).status,'recalled');assert.equal(inbox.getUncommittedPromptSubmissions(sid)[0].images[0].data,'eA==');
+ const verify=async candidate=>(await POST(new Request('http://localhost/api/agent/'+sid,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'verify_delivered_original',requestId:rid,original:candidate})}),params)).json();
+ assert.equal((await verify(original)).verified,true);assert.equal((await verify({...original,message:'different'})).verified,false);assert.equal((await verify({...original,clientAttemptId:token()})).verified,false);assert.equal((await verify({...original,images:[{data:'eQ==',mimeType:'image/png'}]})).verified,false);
+ legacy=true;assert.equal((await verify(original)).verified,false);legacy=false;contentMismatch=true;assert.equal((await verify(original)).verified,false);contentMismatch=false;
+ foreign=true;assert.equal((await(await GET(request(),params)).json()).persistedUserConfirmed,undefined);assert.equal((await verify(original)).verified,false);assert.equal(inbox.getPromptReceipt(sid,rid).status,'recalled');
+});
+test('exact late persisted proof commits a still-pending request without a resend',async t=>{
+ const prior=globalThis.fetch;t.after(()=>globalThis.fetch=prior);
+ const sid='codex:'+crypto.randomUUID(),rid=crypto.randomUUID(),clientAttemptId=token(),original={message:'synthetic pending',clientAttemptId};let sends=0;
+ await inbox.runPromptDelivery(sid,rid,original,async()=>({}));const native=inbox.getNativePromptAttempt(sid,rid);
+ globalThis.fetch=async(url,init)=>{const p=new URL(url).pathname;if(p==='/api/login')return Response.json({});if(p==='/api/auth')return Response.json({csrf:'fixture'});if(init.method!=='GET')sends++;return Response.json({id:native,status:'failed',persistedUserConfirmed:true})};
+ const result=await(await GET(new Request('http://localhost/api/agent/'+sid+'?requestId='+rid),{params:Promise.resolve({id:sid})})).json();
+ assert.equal(result.status,'committed');assert.equal(result.clientAttemptId,clientAttemptId);assert.equal(result.persistedUserConfirmed,true);assert.equal(inbox.getUncommittedPromptSubmissions(sid).length,0);assert.equal(inbox.matchesCommittedPromptOriginal(sid,rid,original),true);assert.equal(sends,0);
+});

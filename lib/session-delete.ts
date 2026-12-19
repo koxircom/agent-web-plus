@@ -1,16 +1,18 @@
-import { randomUUID } from "crypto";
-import { createReadStream, type Stats } from "fs";
-import { open, lstat, readFile, readdir, rename, unlink } from "fs/promises";
+import { createHash, randomUUID } from "crypto";
+import { createReadStream, existsSync, realpathSync, type Stats } from "fs";
+import { open, lstat, readFile, readdir, rename, rm, unlink } from "fs/promises";
 import { createInterface } from "readline";
 import { basename, dirname, join, resolve as resolvePath } from "path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { listAllSessions, mergeSessionLists, resolveSessionPath,
-  invalidateSessionPathCache, invalidateSessionManagerCache, invalidateSessionListCache } from "./session-reader";
+  getCachedParentSessionPath, invalidateSessionPathCache, invalidateSessionManagerCache, invalidateSessionListCache } from "./session-reader";
 import { sessionPathKey } from "./session-path";
 import { abortSubagent, getRpcSession, getRpcSessionInfos, forgetRpcProjectStatus } from "./rpc-manager";
 import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
 import type { SessionEntry, SessionHeader, SessionInfo } from "./types";
-import { deletedPaths as tombstones, ensureSessionWriteGuardInstalled, sealAndDeleteSync } from "./usage-delete-guard";
+import { deletedPaths as tombstones, ensureSessionWriteGuardInstalled, sealAndDelete, sealAndDeleteSync } from "./usage-delete-guard";
 import { createSessionDeletionAudit, type SessionDeletionOrigin } from "./session-deletion-audit";
+import { forgetDeletedPromptDeliveries } from "./prompt-delivery";
 
 type DeleteContext = { sessions: SessionInfo[]; knownPaths: Set<string>; directoryFiles: (dir: string) => Promise<string[]> };
 type ChildReparent = {
@@ -25,6 +27,25 @@ export type SessionDeleteResult = { id: string; ok: boolean; missing?: boolean; 
 
 const SESSION_HEADER_READ_MAX_BYTES = 64 * 1024;
 const MAX_SELECTED_PARENT_HOPS = 128;
+const HEADER_SCAN_CONCURRENCY = 16;
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex++;
+        await worker(items[index]!, index);
+      }
+    }),
+  );
+}
 
 async function readSessionHeaderAsync(filePath: string): Promise<SessionHeader | null> {
   const handle = await open(filePath, "r");
@@ -260,28 +281,34 @@ async function prepareSessionDelete(id: string, context: DeleteContext): Promise
   }
   const sessionPaths = new Map(sessions.map((session) => [session.id, session.path]));
   // Include local files even when the global catalogue is stale or incomplete.
-  for (const file of await directoryFiles(dir)) {
+  const dirFiles = await directoryFiles(dir);
+  const unindexedChildren = new Array<{ parentId: string; sessionId: string; path: string } | undefined>(dirFiles.length);
+  await runWithConcurrency(dirFiles, HEADER_SCAN_CONCURRENCY, async (file, index) => {
     const childPath = join(dir, file);
-    if (sessionPathKey(childPath) === targetPathKey) continue;
-    if (knownPaths.has(sessionPathKey(childPath))) continue; // Fresh catalogue already contains its relation metadata.
+    if (sessionPathKey(childPath) === targetPathKey) return;
+    if (knownPaths.has(sessionPathKey(childPath))) return; // Fresh catalogue already contains its relation metadata.
     let header: SessionHeader | null;
     try { header = await readSessionHeaderAsync(childPath); }
     catch (error) {
-      if (isMissingPath(error)) continue;
+      if (isMissingPath(error)) return;
       throw error;
     }
-    if (!header || typeof header.id !== "string") continue;
+    if (!header || typeof header.id !== "string") return;
     let parentId: string | null;
     try { parentId = await readSubagentParentId(childPath, header.id); }
     catch (error) {
-      if (isMissingPath(error)) continue;
+      if (isMissingPath(error)) return;
       throw error;
     }
-    if (!parentId) continue;
-    const children = childrenByParent.get(parentId) ?? [];
-    children.push(header.id);
-    childrenByParent.set(parentId, children);
-    sessionPaths.set(header.id, childPath);
+    if (!parentId) return;
+    unindexedChildren[index] = { parentId, sessionId: header.id, path: childPath };
+  });
+  for (const found of unindexedChildren) {
+    if (!found) continue;
+    const children = childrenByParent.get(found.parentId) ?? [];
+    children.push(found.sessionId);
+    childrenByParent.set(found.parentId, children);
+    sessionPaths.set(found.sessionId, found.path);
   }
   const deletedSessionIds = new Set<string>([id]);
   const pending = [id];
@@ -309,31 +336,38 @@ async function prepareSessionDelete(id: string, context: DeleteContext): Promise
   }
   const deletedPathKeys = new Set([...deletedPaths.values()].map((path) => sessionPathKey(path)));
 
-  const reparents: ChildReparent[] = [];
+  const reparentCandidates = new Array<ChildReparent | undefined>(dirFiles.length);
   // Re-attach surviving direct children to this session's parent. Only collect
   // plans here; all required rewrites must succeed before any target is deleted.
-  for (const file of await directoryFiles(dir)) {
+  await runWithConcurrency(dirFiles, HEADER_SCAN_CONCURRENCY, async (file, index) => {
     const childPath = join(dir, file);
-    if (deletedPathKeys.has(sessionPathKey(childPath))) continue;
+    const childKey = sessionPathKey(childPath);
+    if (deletedPathKeys.has(childKey)) return;
+    if (knownPaths.has(childKey)) {
+      const cachedParent = getCachedParentSessionPath(childPath);
+      if (cachedParent === null) return;
+      if (typeof cachedParent === "string" && sessionPathKey(cachedParent) !== targetPathKey) return;
+    }
     let header: SessionHeader | null;
     try { header = await readSessionHeaderAsync(childPath); }
     catch (error) {
-      if (isMissingPath(error)) continue;
+      if (isMissingPath(error)) return;
       throw error;
     }
     if (
       typeof header?.parentSession === "string" && header.parentSession &&
       sessionPathKey(header.parentSession) === targetPathKey
     ) {
-      reparents.push({
+      reparentCandidates[index] = {
         sessionId: header.id,
         path: childPath,
         oldParentPath: filePath,
         ...(parentSessionPath ? { parentSessionPath } : {}),
         ...(parentSessionId ? { parentSessionId } : {}),
-      });
+      };
     }
-  }
+  });
+  const reparents = reparentCandidates.filter((item): item is ChildReparent => item !== undefined);
 
   return { paths: deletedPaths, reparents };
 }
@@ -350,10 +384,52 @@ export function deleteSessions(ids: string[], options: { origin?: SessionDeletio
   return pending;
 }
 
+async function cleanupDeletedPromptDeliveries(deletedIds: Iterable<string>): Promise<void> {
+  const ids = [...deletedIds].filter((sid) => typeof sid === "string" && sid.length > 0);
+  if (ids.length === 0) return;
+  let agentDir: string;
+  try {
+    agentDir = getAgentDir();
+  } catch {
+    return;
+  }
+  const privateRoot = process.env.PI_WEB_PROMPT_STATE_DIR;
+  let privateBase: string | null = null;
+  if (privateRoot) {
+    try {
+      const agentKey = `pi-web-prompt-deliveries-v1-${createHash("sha256").update(realpathSync(agentDir)).digest("hex").slice(0, 24)}`;
+      privateBase = join(privateRoot, agentKey);
+    } catch {
+      privateBase = null;
+    }
+  }
+  await Promise.all(ids.map(async (sid) => {
+    const hashed = createHash("sha256").update(sid).digest("hex");
+    const candidates = [
+      join(agentDir, "state", "prompt-deliveries-v1", hashed),
+      ...(privateBase ? [join(privateBase, hashed)] : []),
+      ...(!/[\/\\\0]/.test(sid) && sid !== "." && sid !== ".." ? [join(agentDir, "prompt-delivery", sid)] : []),
+    ];
+    for (const dir of candidates) {
+      if (!existsSync(dir)) continue;
+      try {
+        await rm(dir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of stale delivery receipts after confirmed session deletion.
+      }
+    }
+    try {
+      forgetDeletedPromptDeliveries(sid);
+    } catch {
+      // Best-effort in-memory cache eviction after confirmed session deletion.
+    }
+  }));
+}
+
 async function executeDeleteSessions(ids: string[], origin: SessionDeletionOrigin) {
   ensureSessionWriteGuardInstalled();
   const files = new Map<string, Promise<string[]>>();
-  const sessions = mergeSessionLists(await listAllSessions({ force: true }), getRpcSessionInfos({ includeTransient: true }));
+  const sessions = mergeSessionLists(await listAllSessions(), getRpcSessionInfos({ includeTransient: true }));
   const context: DeleteContext = {
     sessions, knownPaths: new Set(sessions.map((session) => sessionPathKey(session.path))),
     directoryFiles(dir) {
@@ -409,7 +485,13 @@ async function executeDeleteSessions(ids: string[], origin: SessionDeletionOrigi
     // exposing a surviving child to a parent that this same batch will remove.
     for (const [key, reparent] of reparents) {
       const parent = await resolveSurvivingParent(reparent.parentSessionPath, targetPathKeys, reparent.sessionId);
-      reparents.set(key, { ...reparent, ...parent });
+      reparents.set(key, {
+        sessionId: reparent.sessionId,
+        path: reparent.path,
+        oldParentPath: reparent.oldParentPath,
+        ...(parent.parentSessionPath ? { parentSessionPath: parent.parentSessionPath } : {}),
+        ...(parent.parentSessionId ? { parentSessionId: parent.parentSessionId } : {}),
+      });
     }
     // Refuse the whole delete before touching any file if a surviving direct
     // child is actively running; its wrapper could otherwise append during rename.
@@ -436,10 +518,11 @@ async function executeDeleteSessions(ids: string[], origin: SessionDeletionOrigi
       }
     }
     // One ledger lock/worker for the entire batch; retain fingerprint verification and tombstones.
-    sealAndDeleteSync(persisted, confirm);
+    await sealAndDelete(persisted, confirm);
     for (const [id, path] of unpersisted) { tombstones.add(resolvePath(path)); confirm(id, path); }
   } catch (error) { deleteError = String(error); }
   if (targets.size > 0) invalidateSessionListCache();
+  await cleanupDeletedPromptDeliveries(deleted);
   for (const [id, paths] of planned) {
     const ok = [...paths.paths.keys()].every((deletedId) => deleted.has(deletedId));
     results.set(id, { id, ok, ...(ok ? {} : { error: deleteError ?? "会话未能完全删除" }) });

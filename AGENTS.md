@@ -29,6 +29,14 @@ Lint: `npm run lint`
 
 ---
 
+## 工程质量、三端 UI 对齐与版本递增红线
+
+- **同组按钮严格对齐**：新增或修改任何页面操作区时，同组并列按钮必须保持一致的高度、内边距、字号与圆角，采用统一的 Flex/Grid 基线对齐与间距；不得出现高低错位、换行挤压或相邻重叠。
+- **三端视口必检**：凡涉及前端组件、样式或响应式交互改动，均须通过真实浏览器在手机（`375x812`）、平板（`768x1024`）与桌面（`1440x900`）三种视口宽度下实测（可运行 `e2e/responsive-alignment.mjs`），确认零横向溢出（`scrollWidth <= innerWidth`）、零按钮错位与零文字重叠。
+- **版本递增同步门禁**：每次可交付迭代必须同步更新用户可见版本号（`package.json`、`enhancements/modules/manifest.json`、`CHANGELOG.md` 首个版本条目以及 `docs/releases/v<version>.md`），并通过 `npm run check:version`、`npm run typecheck` 及受影响模块的定向单测与 `npm run build` 门禁。
+
+---
+
 ## Pi / Codex 共享前端约定
 
 - Pi Agent 与 Codex 统一使用同一套原生前端组件和样式；布局、间距、菜单、队列、手势等公共交互必须同改同生效，不得按引擎复制界面或叠加单独的 CSS/DOM 补丁。
@@ -318,5 +326,11 @@ Location: `~/.pi/agent/sessions/<encoded-cwd>/<timestamp>_<uuid>.jsonl`
 --font-mono
 ```
 
+---
 
+## Synology SSD Build & Deploy Cache Policy
 
+- **Hard default in `next.config.ts`**: Production `next build --webpack` automatically disables filesystem webpack cache (`config.cache = false`) unless `AWP_WEBPACK_CACHE_DIR` resolves to a Linux `tmpfs`/`ramfs` mount (verified via `/proc/mounts`) or `AWP_ALLOW_DISK_WEBPACK_CACHE=1` is explicitly set.
+- **No ephemeral `docker run --rm` build containers**: Always run unit tests, `tsc --noEmit`, and production builds inside the existing staging container (`docker exec -e AWP_WEBPACK_CACHE_DIR=/tmp/awp-webpack-cache pi-agent-awp-test ...`), whose `/tmp` is a `4g` `tmpfs`.
+- **Single build per release round**: Complete all code changes, docs, SemVer bumps, `npm run check:version`, targeted unit tests, and `npx tsc --noEmit` first, then execute **only one** `npm run build` per round (verify `.next` stays ~70 MiB with no `.next/cache`).
+- **Incremental `rsync` production sync**: Always deploy via `scripts/deploy-synology-instance.sh` (uses `rsync -a --delete --checksum --human-readable --stats` by default) so unchanged `.next` chunks, `public/pdfjs`, docs, and source files incur 0 bytes written on target SSDs. Full guide: `docs/low-write-build-deploy.md`.

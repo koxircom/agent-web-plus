@@ -1,4 +1,7 @@
+import type { DebugLivenessProvider } from "./debug-types";
+
 const SESSION_LIVENESS_PROTOCOL_VERSION = 1;
+const LIVENESS_HOLDER_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 export const SESSION_LIVENESS_REGISTRY_KEY = "@agegr/pi-web/session-liveness/v1";
 export const SESSION_LIVENESS_LEASE_TTL_MS = 90_000;
 const SESSION_LIVENESS_LEASES_KEY = "@agegr/pi-web/session-liveness-leases/v1";
@@ -15,10 +18,18 @@ interface SessionIdentity {
   sessionFile?: string;
 }
 
+interface ListedLivenessProvider {
+  name: string;
+  sessionId: string;
+  sessionFile?: string;
+  isActive(): boolean;
+}
+
 interface SessionLivenessRegistry {
   version: typeof SESSION_LIVENESS_PROTOCOL_VERSION;
   register(provider: SessionLivenessProvider): () => void;
   hasActiveProvider(session: SessionIdentity): boolean;
+  list?(): ListedLivenessProvider[];
 }
 
 export interface SessionLivenessLease {
@@ -89,6 +100,14 @@ function createRegistry(): SessionLivenessRegistry {
         }
       }
       return false;
+    },
+    list() {
+      return Array.from(providers.values(), (provider) => ({
+        name: provider.name,
+        sessionId: provider.sessionId,
+        ...(provider.sessionFile !== undefined ? { sessionFile: provider.sessionFile } : {}),
+        isActive: () => provider.isActive(),
+      }));
     },
   };
 }
@@ -190,6 +209,50 @@ export function renewSessionLivenessLeases(sessionId: string): number {
  * Register session-scoped work that must survive pi-web's automatic idle eviction.
  * Explicit shutdown and runtime replacement still take precedence.
  */
+export function isValidLivenessHolder(value: unknown): value is string {
+  return typeof value === "string" && LIVENESS_HOLDER_PATTERN.test(value);
+}
+
+function listExtensionProviders(): ListedLivenessProvider[] | null {
+  return typeof registry.list === "function"
+    ? registry.list().filter((provider) => provider.name !== "pi-web-selected-session")
+    : null;
+}
+
+export function listRegisteredSessionLivenessProviders(): { name: string; sessionId: string; sessionFile: string | null }[] | null {
+  return listExtensionProviders()?.map((provider) => ({
+    name: provider.name,
+    sessionId: provider.sessionId,
+    sessionFile: provider.sessionFile ?? null,
+  })) ?? null;
+}
+
+export function listSessionLivenessProviders(
+  session: SessionIdentity,
+): (DebugLivenessProvider & { sessionId: string; sessionFile: string | null })[] | null {
+  const providers = listExtensionProviders();
+  if (!providers) return null;
+  const identities = new Set([session.sessionId, session.sessionFile].filter((value): value is string => Boolean(value)));
+  return providers
+    .filter((provider) => identities.has(provider.sessionId) || (provider.sessionFile !== undefined && identities.has(provider.sessionFile)))
+    .map((provider) => {
+      let active: boolean | "error";
+      try {
+        const answer = provider.isActive();
+        active = typeof answer === "boolean" ? answer : "error";
+      } catch {
+        active = "error";
+      }
+      return {
+        name: provider.name,
+        sessionId: provider.sessionId,
+        sessionFile: provider.sessionFile ?? null,
+        active,
+        byFile: !identities.has(provider.sessionId),
+      };
+    });
+}
+
 export function registerSessionLivenessProvider(provider: SessionLivenessProvider): () => void {
   return registry.register(provider);
 }

@@ -5,7 +5,17 @@ import {
   evaluateSwipeMove,
   getNativeSidebarSwipeStartLimit,
   isEligibleSwipeTarget,
+  isFinalSwipeValid,
 } from "./useMobileHorizontalSwipe.ts";
+
+test("native file panel accepts either horizontal closing direction, never vertical or abandoned gestures", () => {
+  for (const deltaX of [-80, 80]) {
+    const state = evaluateSwipeMove(deltaX, 3, "either", { horizontalLocked: false, abandoned: false });
+    assert.equal(isFinalSwipeValid(deltaX, 3, "either", state, { threshold: 30 }), true);
+  }
+  const vertical = evaluateSwipeMove(8, 70, "either", { horizontalLocked: false, abandoned: false });
+  assert.equal(isFinalSwipeValid(90, 72, "either", vertical), false);
+});
 
 test("sidebar swipe start region matches the original drawer and wide-layout limits", () => {
   assert.equal(getNativeSidebarSwipeStartLimit(320), 280);

@@ -64,12 +64,51 @@ export function getCollaborationSessionConsumers(stateFile: string): Map<string,
   return map;
 }
 
+function hasExpiredLeasesInState(
+  resources: Record<string, { status?: string; owner?: { expiresAt?: string }; handoff?: { expiresAt?: string } }>,
+  nowMs: number,
+): boolean {
+  for (const res of Object.values(resources)) {
+    const expiresAt = res.status === "held" ? res.owner?.expiresAt : res.status === "handoff" ? res.handoff?.expiresAt : undefined;
+    if (!expiresAt) continue;
+    const expMs = Date.parse(expiresAt);
+    if (Number.isFinite(expMs) && expMs <= nowMs) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function notifyCollaborationHandoffs(stateFile: string, handoffs?: LockHandoff[]): void {
+  const file = getStateFileKey(stateFile);
+  const dispatcher = getCollaborationDispatcher();
+  if (dispatcher?.isAlive()) {
+    void dispatcher.triggerScan();
+    return;
+  }
+  if (!handoffs || handoffs.length === 0) return;
+  const consumers = getCollaborationSessionConsumers(file);
+  const notified = new Set<string>();
+  for (const handoff of handoffs) {
+    if (!handoff?.targetSessionId || notified.has(handoff.targetSessionId)) continue;
+    notified.add(handoff.targetSessionId);
+    consumers.get(handoff.targetSessionId)?.drain?.();
+  }
+}
+
 export function readCollaborationWakeCandidates(options: { stateFile: string; pid?: number }): WakeCandidate[] {
   const stateFile = getStateFileKey(options.stateFile);
   const store = getCollaborationStore({ stateFile });
+  const nowMs = Date.now();
   let state;
   try {
     state = store.readState();
+    if (hasExpiredLeasesInState(state.resources, nowMs)) {
+      try {
+        store.reapExpiredSync(nowMs);
+        state = store.readState();
+      } catch {}
+    }
   } catch {
     return [];
   }
@@ -81,6 +120,12 @@ export function readCollaborationWakeCandidates(options: { stateFile: string; pi
   for (const res of Object.values(state.resources)) {
     if (res.status === "handoff" && res.handoff) {
       const h: LockHandoff = res.handoff;
+      if (h.expiresAt) {
+        const expMs = Date.parse(h.expiresAt);
+        if (Number.isFinite(expMs) && expMs <= nowMs) {
+          continue;
+        }
+      }
       // Auto resume only if:
       // 1. Has explicit resumeTask
       // 2. Not already consumed
@@ -192,6 +237,17 @@ export function registerCollaborationConsumer(
 
       if (!matchingHandoff || !matchingHandoff.resumeTask) {
         return;
+      }
+
+      if (matchingHandoff.expiresAt) {
+        const expMs = Date.parse(matchingHandoff.expiresAt);
+        if (Number.isFinite(expMs) && expMs <= Date.now()) {
+          try {
+            const reaped = store.reapExpiredSync();
+            notifyCollaborationHandoffs(stateFile, reaped.handoffs);
+          } catch {}
+          return;
+        }
       }
 
       // Cancellation fence: if this handoff generation was cancelled, skip it

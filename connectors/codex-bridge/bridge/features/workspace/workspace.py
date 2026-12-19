@@ -117,11 +117,14 @@ def _cached_transfer(key, create, range_header, if_range):
 
 
 class Workspace:
-    def __init__(self, root):
+    def __init__(self, root, root_fd=None):
         if not root or not Path(root).is_absolute():
             raise ValueError('此聊天尚未关联项目目录')
-        self.root = Path(root).resolve(strict=True)
-        if not self.root.is_dir():
+        self.root = Path(root) if root_fd is not None else Path(root).resolve(strict=True)
+        self.root_fd = root_fd
+        if root_fd is not None and not stat.S_ISDIR(os.fstat(root_fd).st_mode):
+            raise ValueError('项目目录不可用')
+        if root_fd is None and not self.root.is_dir():
             raise ValueError('项目目录不可用')
 
     @staticmethod
@@ -138,7 +141,8 @@ class Workspace:
         # On POSIX, walk using directory handles so a renamed/replaced symlink
         # cannot redirect an in-flight read or upload outside the project.
         if os.open in os.supports_dir_fd and hasattr(os, 'O_NOFOLLOW'):
-            fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            fd = (os.dup(self.root_fd) if self.root_fd is not None else
+                  os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
             try:
                 for part in parts:
                     nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
@@ -195,7 +199,10 @@ class Workspace:
         parts = self.parts(path)
         if not parts: raise ValueError('请选择文件')
         with self.directory(parts[:-1]) as (directory, fd):
-            info = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False) if fd is not None else (directory / parts[-1]).lstat()
+            try:
+                info = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False) if fd is not None else (directory / parts[-1]).lstat()
+            except FileNotFoundError:
+                return {'name': parts[-1], 'path': path, 'size': 0, 'kind': 'missing'}
             if stat.S_ISDIR(info.st_mode):
                 # Re-walk the full directory using the same no-link boundary.
                 with self.directory(parts):
@@ -204,7 +211,10 @@ class Workspace:
             with os.fdopen(handle, 'rb') as stream:
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode): raise ValueError('仅支持普通文件')
-                return {'name': parts[-1], 'path': path, 'size': info.st_size, 'kind': 'file'}
+                return {'name': parts[-1], 'path': path, 'size': info.st_size, 'kind': 'file',
+                        'sizeExact': str(info.st_size),
+                        'dev': str(info.st_dev), 'ino': str(info.st_ino),
+                        'mtimeNs': str(info.st_mtime_ns), 'ctimeNs': str(info.st_ctime_ns)}
 
     @contextmanager
     def archive(self, path, range_header='', if_range='', limit=None):
@@ -400,7 +410,10 @@ class GitWorkspace:
         source = tempfile.TemporaryFile(dir=self.gitdir) if message is not None else None
         if source: source.write(message.encode('utf-8')); source.seek(0)
         try:
-            process = subprocess.Popen((self.write_command if write else self.command) + args, cwd=self.workspace.root, env=self.environment,
+            root_fd = self.workspace.root_fd
+            cwd = f'/proc/self/fd/{root_fd}' if root_fd is not None else self.workspace.root
+            process = subprocess.Popen((self.write_command if write else self.command) + args, cwd=cwd, env=self.environment,
+                                       pass_fds=(root_fd,) if root_fd is not None else (),
                                        stdin=source if source else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         except FileNotFoundError:
             raise ValueError('此电脑或 SSH 服务器未安装 Git') from None
@@ -678,9 +691,9 @@ class GitWorkspace:
             return {'outcome': 'success', 'message': labels[action], 'state': result}
 
 
-def operate(root, action, params):
+def operate(root, action, params, root_fd=None):
     try:
-        workspace = Workspace(root)
+        workspace = Workspace(root, root_fd=root_fd)
         if action == 'git-status': return GitWorkspace(workspace).status()
         if action == 'git-diff': return GitWorkspace(workspace).diff(**params)
         if action == 'git-history': return GitWorkspace(workspace).history(**params)

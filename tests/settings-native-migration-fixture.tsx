@@ -3,8 +3,7 @@ import { I18nProvider } from "@/hooks/useI18n";
 import { SettingsPanel } from "@/components/SettingsPanel";
 import { SessionSidebar } from "@/components/SessionSidebar";
 import { settingsExtensionRegistry, LEGACY_SETTINGS_EXTENSIONS } from "@/lib/settings-extensions";
-import { registerEnhancementOpenSettings } from "@/lib/enhancement-sidebar-bridge";
-import type { SettingsSection } from "@/lib/settings-navigation";
+import { registerOpenSettingsHandler, type SettingsSection } from "@/lib/settings-navigation";
 
 interface TestControl {
   open: (section?: SettingsSection, cwd?: string | null) => void;
@@ -28,9 +27,10 @@ export function SettingsMigrationApp() {
   const [remountKey, setRemountKey] = useState(0);
   const [parentRevision, setParentRevision] = useState(0);
   const [quoteSelection, setQuoteSelection] = useState(true);
+  const [explorerVisible, setExplorerVisible] = useState(false);
 
   React.useEffect(() => {
-    const unregisterOpen = registerEnhancementOpenSettings((sec) => {
+    const unregisterOpen = registerOpenSettingsHandler((sec) => {
       setCurrentSection((sec || "general") as SettingsSection);
       setIsOpen(true);
     });
@@ -101,6 +101,8 @@ export function SettingsMigrationApp() {
           onSessionReloaded={() => {}}
           quoteSelectionEnabled={quoteSelection}
           onQuoteSelectionChange={setQuoteSelection}
+          explorerVisible={explorerVisible}
+          onExplorerVisibilityChange={setExplorerVisible}
         />
       )}
     </div>

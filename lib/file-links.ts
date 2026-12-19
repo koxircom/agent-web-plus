@@ -31,8 +31,54 @@ function normalizeFilePathSlashes(filePath: string): string {
   return filePath;
 }
 
-function stripLineSuffix(filePath: string): string {
-  return filePath.replace(/:\d+(?::\d+)?$/, "");
+// A file name with a line suffix and no folder (`app.ts:42`, `README.md:3:7`, `app.ts:10-20`).
+const BARE_FILE_LINE_HREF = /^[^\s/:?#]+\.[a-zA-Z0-9]+:\d+(?:[:-]\d+)?(?:[?#]|$)/;
+
+export function isBareFileLineHref(href: string): boolean {
+  return BARE_FILE_LINE_HREF.test(href);
+}
+
+/** Lines a file link points at, 1-based and inclusive. */
+export interface FileLineRange {
+  start: number;
+  end: number;
+}
+
+/** Where in a file a link points: a PDF page or a run of source lines. */
+export interface FileLinkTarget {
+  page?: number;
+  lines?: FileLineRange;
+}
+
+// `:42`, `:42:7` (line and column) or `:10-20` (a range), at the end of a path.
+const LINE_SUFFIX = /:(\d+)(?:([:-])(\d+))?$/;
+// `#L42`, `#L10-L20` or `#L10-20`.
+const LINE_FRAGMENT = /^L(\d+)(?:-L?(\d+))?$/i;
+
+function parseFileLineRange(startText: string, endText = startText): FileLineRange | undefined {
+  const start = Number(startText);
+  if (!Number.isSafeInteger(start) || start < 1) return undefined;
+  const end = Number(endText);
+  return { start, end: Number.isSafeInteger(end) && end > start ? end : start };
+}
+
+function splitLineSuffix(filePath: string): { path: string; lines?: FileLineRange } {
+  const match = filePath.match(LINE_SUFFIX);
+  if (!match) return { path: filePath };
+  return {
+    path: filePath.slice(0, match.index),
+    lines: parseFileLineRange(match[1], match[2] === "-" ? match[3] : undefined),
+  };
+}
+
+function hrefFragment(href: string): string {
+  const hashIndex = href.indexOf("#");
+  return hashIndex === -1 ? "" : href.slice(hashIndex + 1).trim();
+}
+
+function parseLineFragment(href: string): FileLineRange | undefined {
+  const match = LINE_FRAGMENT.exec(hrefFragment(href));
+  return match ? parseFileLineRange(match[1], match[2]) : undefined;
 }
 
 function normalizeLocalPath(filePath: string): string {
@@ -97,6 +143,18 @@ export function resolveLocalFileHref(
   baseDir?: string,
   relativeRoot = baseDir,
 ): string | null {
+  return resolveLocalFileLink(href, baseDir, relativeRoot)?.path ?? null;
+}
+
+/**
+ * A local file link's path and where in the file it points: the line suffix
+ * (`:42`, `:42:7`, `:10-20`) and a PDF's `#page=N`.
+ */
+export function resolveLocalFileLink(
+  href: string | undefined,
+  baseDir?: string,
+  relativeRoot = baseDir,
+): { path: string; target?: FileLinkTarget } | null {
   if (!href) return null;
 
   const cleanHref = href.split("#", 1)[0].split("?", 1)[0].trim();
@@ -111,7 +169,7 @@ export function resolveLocalFileHref(
 
   if (lowerHref.startsWith("/api/") || lowerHref.startsWith("/_next/")) return null;
   if (!isBackslashUncPath && normalizedHref.startsWith("//")) return null;
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(normalizedHref) && !lowerHref.startsWith("file:") && !/^[a-zA-Z]:\//.test(normalizedHref)) {
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(normalizedHref) && !lowerHref.startsWith("file:") && !/^[a-zA-Z]:\//.test(normalizedHref) && !isBareFileLineHref(normalizedHref)) {
     return null;
   }
 
@@ -125,16 +183,18 @@ export function resolveLocalFileHref(
   } else if (normalizedHref.startsWith("/")) {
     candidate = normalizedHref;
     candidateKind = "absolute";
-  } else if (baseDir && looksLikeRelativeFileHref(normalizedHref)) {
+  } else if (baseDir && (looksLikeRelativeFileHref(normalizedHref) || isBareFileLineHref(normalizedHref))) {
     candidate = `${normalizeFilePathSlashes(baseDir).replace(/\/+$/, "")}/${normalizedHref}`;
     candidateKind = "relative";
   }
 
   if (!candidate) return null;
 
-  const filePath = stripLineSuffix(normalizeLocalPath(candidate));
+  const { path: filePath, lines: suffixLines } = splitLineSuffix(normalizeLocalPath(candidate));
   if (candidateKind === "relative" && relativeRoot && !isPathInside(filePath, relativeRoot)) return null;
-  return filePath;
+  const lines = suffixLines ?? parseLineFragment(href);
+  const page = parsePdfPageFragment(href) ?? undefined;
+  return { path: filePath, target: page || lines ? { page, lines } : undefined };
 }
 
 const PDF_PAGE_FRAGMENT = /^page=(\d+)$/i;
@@ -148,9 +208,7 @@ const PDF_PAGE_FRAGMENT = /^page=(\d+)$/i;
  */
 export function parsePdfPageFragment(href: string | undefined): number | null {
   if (!href) return null;
-  const hashIndex = href.indexOf("#");
-  if (hashIndex === -1) return null;
-  const match = href.slice(hashIndex + 1).trim().match(PDF_PAGE_FRAGMENT);
+  const match = PDF_PAGE_FRAGMENT.exec(hrefFragment(href));
   if (!match) return null;
   const page = Number.parseInt(match[1], 10);
   return Number.isInteger(page) && page > 0 ? page : null;

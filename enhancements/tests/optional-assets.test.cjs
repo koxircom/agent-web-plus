@@ -5,12 +5,17 @@ function fixture(){
  const nodes=[],timers=new Map();let next=0;
  const context={Map,Promise,Error,setTimeout:cb=>{timers.set(++next,cb);return next;},clearTimeout:id=>timers.delete(id),document:{createElement:()=>({dataset:{},remove(){this.removed=true;}}),head:{appendChild:n=>nodes.push(n)}}};context.window=context;
  const assets={'xlsx-engine':{path:'/pi-web-assets/xlsx-engine-owned.js',integrity:'sha256-owned'},'usage-panel':{path:'/pi-web-assets/usage-panel-owned.js',integrity:'sha256-panel'},'image-editor':{path:'/pi-web-assets/image-editor-owned.js',integrity:'sha256-editor'}};
- vm.runInNewContext(fs.readFileSync(root+'/lazy-assets.js','utf8').replace('__PI_OPTIONAL_ASSET_MANIFEST__',JSON.stringify(assets)),context);
+ vm.runInNewContext(fs.readFileSync(root+'/lazy-assets.js','utf8').replace('__PI_OPTIONAL_ASSET_MANIFEST_PLACEHOLDER__',JSON.stringify(assets)),context);
  return{context,nodes,timers,load:context.__PI_ENH_LOAD_OPTIONAL__};
 }
 test('startup does not request optional assets; concurrent workbook loads share one integrity-checked request',async()=>{
  const f=fixture();assert.equal(f.nodes.length,0);const a=f.load('xlsx-engine'),b=f.load('xlsx-engine');assert.equal(a,b);assert.equal(f.nodes.length,1);assert.equal(f.nodes[0].integrity,'sha256-owned');
  f.context.XLSX={read:()=>{}};f.nodes[0].onload();assert.equal(await a,f.context.XLSX);assert.equal(await f.load('xlsx-engine'),f.context.XLSX);assert.equal(f.nodes.length,1);assert.equal(f.timers.size,0);
+});
+test('a late timeout cannot remove a successfully loaded optional asset',async()=>{
+ const f=fixture(),pending=f.load('usage-panel'),lateTimeout=[...f.timers.values()][0];
+ f.context.PiUsagePanel={render:()=>{}};f.nodes[0].onload();assert.equal(await pending,f.context.PiUsagePanel);
+ lateTimeout();assert.notEqual(f.nodes[0].removed,true);assert.equal(await f.load('usage-panel'),f.context.PiUsagePanel);
 });
 test('network failure removes the failed element and allows a successful retry',async()=>{
  const f=fixture(),first=f.load('usage-panel');const rejected=assert.rejects(first,/加载失败/);f.nodes[0].onerror();await rejected;assert(f.nodes[0].removed);assert.equal(f.timers.size,0);

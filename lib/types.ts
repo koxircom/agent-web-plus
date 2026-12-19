@@ -1,4 +1,8 @@
 import type { NoticeRecovery } from "./notice-recovery";
+import type { TranscriptNotice } from "./transcript-notices";
+import type { NativeTurnDuration } from "./native-turn-duration";
+import type { NativeTurnUsageValue } from "./native-turn-usage";
+import type { ModelSpeedMetric } from "./native-model-speed";
 
 // Types mirrored from pi-mono coding-agent session-manager
 
@@ -72,11 +76,17 @@ export interface AgentUsage {
   };
 }
 
+export type AssistantNoReplyReason = "unclosed-thinking" | "thinking-only" | "leaked-tool-call" | "aborted" | "empty";
+
 export interface AssistantMessage {
   /** Client-only indexes retained when one saved message is split into display runs. */
   displayBlockIndices?: number[];
   /** Client-only marker for a failed provider attempt superseded by auto-retry. */
   retryAttempt?: boolean;
+  /** Client-only marker when a finished turn ends without any visible public reply. */
+  noReplyReason?: AssistantNoReplyReason;
+  /** Derived server-side notices under pi `notices.*`. */
+  transcriptNotices?: TranscriptNotice[];
   role: "assistant";
   content: AssistantContentBlock[];
   model: string;
@@ -84,6 +94,22 @@ export interface AssistantMessage {
   stopReason?: string;
   errorMessage?: string;
   timestamp?: number;
+  /** Timestamp of first streamed output token (thinking/text/toolCall) for decode-only TPS. */
+  firstTokenAt?: number;
+  /** Client-only timestamp of the most recent streamed chunk; caps live decode duration during waits. */
+  lastTokenAt?: number;
+  /** Persisted assistant entry completion time, populated by session history. */
+  completedAt?: number | string;
+  /** Authoritative LLM end-to-end generation duration (ms, excluding tool execution). */
+  generationDurationMs?: number;
+  /** Authoritative pure decode duration (ms, excluding TTFT and sub-threshold single-chunk bursts). */
+  decodeDurationMs?: number;
+  /** Output tokens generated during `decodeDurationMs` when burst steps are excluded. */
+  decodeOutputTokens?: number;
+  /** Time to first token (ms) — single-step TTFT or multi-step average TTFT. */
+  ttftMs?: number;
+  /** Number of LLM generation steps aggregated into this terminal assistant entry. */
+  generationStepCount?: number;
   usage?: AgentUsage;
 }
 
@@ -119,6 +145,7 @@ export interface BashExecutionMessage {
   cancelled?: boolean;
   truncated?: boolean;
   fullOutputPath?: string;
+  fullOutputError?: string;
   excludeFromContext?: boolean;
   timestamp?: number;
 }
@@ -145,6 +172,7 @@ export type SessionMessage = AgentMessage | SystemMessage;
 export interface AskUserQuestion {
   toolCallId: string;
   question: string;
+  draftAnswer?: string;
   context?: string;
   options: Array<{ title: string; description?: string }>;
   allowMultiple: boolean;
@@ -235,6 +263,8 @@ export type ExtensionUiRequest =
       /** Complete matching tool metadata, attached before the first render. */
       askUser?: AskUserQuestion;
       closed?: boolean;
+      /** pi-web's own: a web card answers this request (ADR 0008); `lines` are its fallback. */
+      webCard?: { toolCallId: string };
     };
 
 export type BlockingExtensionUiRequest = Extract<
@@ -394,6 +424,8 @@ export interface SessionInfo {
   name?: string;
   created: string;
   modified: string;
+  /** Native metadata update clock; display only, never sidebar ordering. */
+  nativeUpdatedAt?: string;
   messageCount: number;
   firstMessage: string;
   /** True while the sidebar has only header/stat metadata for this session. */
@@ -418,6 +450,8 @@ export interface SessionInfo {
    *  Unlike projectRoot, Windows keys are case- and separator-insensitive.
    *  Internal only: use projectRoot/cwd for display and filesystem operations. */
   projectKey?: string;
+  /** Connection-scoped Codex workspace key; presentation only, not file authorization. */
+  codexWorkspaceKey?: string;
   /** Current git branch for any git repo (undefined for non-git or detached HEAD) */
   branch?: string;
   /** True when cwd is a linked git worktree (not the main checkout) */
@@ -429,6 +463,7 @@ export interface SessionInfo {
   submissionPending?: boolean;
   pinned?: boolean;
   archived?: boolean;
+  unread?: boolean;
   titleNaming?: { status: "failed"; message: string } | null;
   nativeMetadata?: {
     desktopShared: boolean;
@@ -443,4 +478,7 @@ export interface SessionContext {
   hasMore: boolean;
   thinkingLevel: string;
   model: { provider: string; modelId: string } | null;
+  turnUsages?: Record<string, NativeTurnUsageValue>;
+  turnDurations?: Record<string, NativeTurnDuration>;
+  turnSpeeds?: Record<string, ModelSpeedMetric>;
 }

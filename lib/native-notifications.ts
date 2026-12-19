@@ -93,28 +93,28 @@ export const NATIVE_NOTIFICATION_CHANNELS: readonly NativeNotificationChannel[] 
     {
       id: "native-info",
       name: "普通信息提示",
-      desc: "其他 info 级别的 Agent 扩展通知。",
+      desc: "其他普通信息级别的扩展通知。",
       group: "日常提示",
       defaultEnabled: false,
     },
     {
       id: "native-success",
       name: "成功提示",
-      desc: "操作成功或服务完成时的 success 通知。",
+      desc: "操作成功或服务完成时的成功通知。",
       group: "日常提示",
       defaultEnabled: true,
     },
     {
       id: "native-warning",
       name: "警告提示",
-      desc: "warning 级别的服务或配置告警。",
+      desc: "服务或配置告警类的警告通知。",
       group: "异常与安全",
       defaultEnabled: true,
     },
     {
       id: "native-error",
       name: "错误提示",
-      desc: "error 级别的故障提示，建议保持开启。",
+      desc: "故障与异常类的错误提示，建议保持开启。",
       group: "异常与安全",
       defaultEnabled: true,
     },
@@ -411,6 +411,7 @@ export function createNativeNotificationPolicy(
     const serialized = JSON.stringify(cachedHistory);
     cachedHistoryRaw = serialized;
     writeRaw(NATIVE_NOTIFICATION_HISTORY_STORAGE_KEY, serialized);
+    dispatchPolicyChange();
   };
 
   const record = (
