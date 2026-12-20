@@ -212,7 +212,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
     translate
   } = ctx;
 
-  const selectedSessionContextUsage = sessionStats?.sessionId === selectedSession?.id
+  const selectedSessionContextUsage = sessionStats && selectedSession?.id && sessionStats.sessionId === selectedSession.id
     ? sessionStats.contextUsage ?? null : null;
   const contextUsage = selectedSessionContextUsage ?? contextUsageState;
 
@@ -500,7 +500,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
     const summaryEl = <SessionUsageSummary mobile={mobile} covered={false} pushRight={false}
       active={activeTopPanel === "session"} locale={locale} onClick={(event) => toggleTopPanel("session", false, event?.currentTarget ?? null)}
       usage={{contextUsage,tokens:sessionStats?.tokenUsageAvailable===false?null:sessionStats?.tokens??null}}
-      contextUsageUnavailableReason={sessionStats?.sessionId === selectedSession?.id ? sessionStats?.contextUsageUnavailableReason : undefined}
+      contextUsageUnavailableReason={sessionStats && selectedSession?.id && sessionStats.sessionId === selectedSession.id ? sessionStats.contextUsageUnavailableReason : undefined}
       cost={sessionStats?.cost??0}/>;
     if (mobile) {
       return (

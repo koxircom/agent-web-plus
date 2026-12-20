@@ -593,8 +593,8 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                        ...(sessionStats.tokens.cacheWrite > 0 ? [[translate("session.cacheWrite"), formatCompactTokens(sessionStats.tokens.cacheWrite)]] : []),
                        [translate("session.total"), formatCompactTokens(sessionStats.tokens.total)],
                     ];
-                    const ctx = (sessionStats.sessionId === selectedSession?.id ? sessionStats.contextUsage : undefined) ?? contextUsage;
-                    const contextUsageUnavailableReason = sessionStats.sessionId === selectedSession?.id
+                    const ctx = (selectedSession?.id && sessionStats.sessionId === selectedSession.id ? sessionStats.contextUsage : undefined) ?? contextUsage;
+                    const contextUsageUnavailableReason = selectedSession?.id && sessionStats.sessionId === selectedSession.id
                       ? sessionStats.contextUsageUnavailableReason : undefined;
                     const contextSummary = ctx?.contextWindow
                       ? ctx.tokens !== null

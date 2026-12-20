@@ -32,3 +32,11 @@ test("session info context usage falls back to persisted usage without placehold
   assert.equal(usageSummary.includes("contextUsageUnavailableReason)?'2.5 2.5'"), false);
   assert.ok(topBar.includes("sessionStats.contextUsage"));
 });
+
+test("null sessionStats guard: toolbar and topbar never dereference sessionStats when no session is selected", () => {
+  const toolbar = fs.readFileSync(new URL("../components/app-shell/AppShellToolbar.tsx", import.meta.url), "utf8");
+  const topBar = fs.readFileSync(new URL("../components/app-shell/AppShellTopBar.tsx", import.meta.url), "utf8");
+  assert.equal(toolbar.includes("sessionStats?.sessionId === selectedSession?.id"), false);
+  assert.ok(toolbar.includes("sessionStats && selectedSession?.id && sessionStats.sessionId === selectedSession.id"));
+  assert.ok(topBar.includes("selectedSession?.id && sessionStats.sessionId === selectedSession.id"));
+});
