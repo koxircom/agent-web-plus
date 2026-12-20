@@ -177,8 +177,8 @@ const SESSION_ODOO_ADDONS_MIN_REFRESH_GAP_MS = 3000;
 
 const SESSION_PINNED_HEADER_HEIGHT = 28;
 const SESSION_RECENTS_HEADER_HEIGHT = 34;
-const SESSION_NORMAL_ITEM_HEIGHT = 54;
-const SESSION_TAG_ROW_EXTRA = 18;
+const SESSION_NORMAL_ITEM_HEIGHT = 36;
+const SESSION_TAG_ROW_EXTRA = 24;
 
 const activeModelsConfigAbortControllers = new Set<AbortController>();
 let activeSessionTagsSyncPromise: Promise<void> | null = null;
@@ -1322,7 +1322,7 @@ export function getSessionItemTop(
     }
   }
   const pinnedCount = getPinnedCountFn(groups);
-  const defaultTop = 54 * index;
+  const defaultTop = SESSION_NORMAL_ITEM_HEIGHT * index;
   if (pinnedCount <= 0) return defaultTop;
   if (index < pinnedCount) return SESSION_PINNED_HEADER_HEIGHT + defaultTop;
   return SESSION_PINNED_HEADER_HEIGHT + SESSION_RECENTS_HEADER_HEIGHT + defaultTop;

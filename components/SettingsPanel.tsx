@@ -624,6 +624,30 @@ function GeneralSettings({
               </label>
             </div>
             <div className="settings-row-control settings-chat-range-control">
+              <div
+                data-font-size-preview="true"
+                className="settings-font-size-preview"
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  padding: "10px 12px",
+                  marginBottom: 8,
+                  borderRadius: 10,
+                  background: "rgba(255, 255, 255, 0.035)",
+                  border: "1px solid rgba(255, 255, 255, 0.08)",
+                  fontFamily: "var(--font-sans)",
+                  fontSize: `${fontSize}px`,
+                  lineHeight: 1.65,
+                  letterSpacing: "-0.006em",
+                  color: "var(--text)",
+                  fontVariantNumeric: "tabular-nums",
+                  overflowWrap: "break-word",
+                }}
+              >
+                这是当前字号下的中文排版预览，搭配 English 与{" "}
+                <code className="markdown-inline-code">code_sample</code>{" "}
+                123.45。
+              </div>
               <div className="settings-chat-range-track">
                 <output htmlFor="settings-chat-content-font-size">{fontSize}px</output>
                 <ConfigButton

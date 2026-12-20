@@ -28,7 +28,7 @@ import {
 } from "../pi-completion-review-store";
 import { createProgressCommentaryExtension } from "../progress-commentary";
 import { stripInlineThinkingText } from "../inline-thinking";
-import { detectPostCompactionContext } from "../post-compaction-context";
+import { resolvePostCompactionContextUsage } from "../post-compaction-context";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { createAgentSessionFromServices, createAgentSessionServices, getAgentDir, initTheme, SessionManager, SettingsManager, Theme } from "@earendil-works/pi-coding-agent";
 import { KeybindingsManager as TuiKeybindingsManager, TUI_KEYBINDINGS } from "@earendil-works/pi-tui";
@@ -1112,14 +1112,20 @@ export async function executeRpcCommand(
         pendingMessageCount: queuedMessages.steering.length + queuedMessages.followUp.length,
         queuedMessages,
         contextUsage: contextUsage
-          ? {
-              percent: contextUsage.percent,
-              contextWindow: contextUsage.contextWindow,
-              tokens: contextUsage.tokens,
-              ...(contextUsage.tokens == null
-                ? detectPostCompactionContext(host.inner.sessionManager?.getBranch?.() ?? [])
-                : null),
-            }
+          ? contextUsage.tokens == null
+            ? resolvePostCompactionContextUsage(
+                {
+                  percent: contextUsage.percent,
+                  contextWindow: contextUsage.contextWindow,
+                  tokens: contextUsage.tokens,
+                },
+                host.inner.sessionManager?.getBranch?.() ?? [],
+              )
+            : {
+                percent: contextUsage.percent,
+                contextWindow: contextUsage.contextWindow,
+                tokens: contextUsage.tokens,
+              }
           : null,
         // An exact prompt is projected onto each run by the inline extension;
         // the SDK state only shows Pi's structured sections.
@@ -1427,7 +1433,38 @@ export async function executeRpcCommand(
 
     case "promote_queued_message": {
       ensureQueueRetryErrorGuard(host);
-      return promote(host.inner, command.token as string);
+      const token = command.token as string;
+      if (host.durableRunActive) {
+        let info: ReturnType<typeof getQueuedMessage> | null = null;
+        try {
+          info = getQueuedMessage(host.inner, token);
+        } catch {
+          info = null;
+        }
+        if (info && info.kind === "followUp") {
+          const outcome = await host.dispatchGuardedActiveSidecarTurn({
+            promptText: String(info.text ?? ""),
+            images: info.images?.length
+              ? info.images.map((img) => ({ type: "image" as const, data: img.data, mimeType: img.mimeType }))
+              : undefined,
+            whenBusy: "steer",
+          });
+          if (outcome.kind !== "not_sent") {
+            try {
+              deleteQueued(host.inner, token);
+            } catch { /* already drained */ }
+            const snap = snapshot(host.inner);
+            return {
+              version: 2,
+              queuedMessages: {
+                steering: snap.steering.map((item) => item.text),
+                followUp: snap.followUp.map((item) => item.text),
+              },
+            };
+          }
+        }
+      }
+      return promote(host.inner, token);
     }
 
     case "recall_queued_message": {

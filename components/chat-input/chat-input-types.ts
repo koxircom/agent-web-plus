@@ -64,7 +64,7 @@ export interface Props {
   /** Diagnostics from resolving `enabledModels`, e.g. a pattern that matched nothing. */
   onModelChange?: (provider: string, modelId: string) => void;
   modelSwitching?: boolean;
-  contextUsage?: { percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null } | null;
+  contextUsage?: { percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null; isEstimate?: boolean } | null;
   durableModeEnabled?: boolean;
   onDurableModeChange?: (enabled: boolean) => void;
   durableSessionId?: string | null;

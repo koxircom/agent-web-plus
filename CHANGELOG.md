@@ -3,6 +3,174 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.51.65] - 2026-12-20
+
+### Fixed
+- 移除 .awp-working-shelf 上的 margin-top: auto（改为 flex: 0 0 auto），让 Working 栏自然紧跟在 Recents 列表下方，不再被固定推至左下角 Pi Admin 上方
+- 修复运行中会话标题扫光动画 awp-running-title-shimmer：原 background-repeat: no-repeat 与 120% -> -100% 偏移导致渐变整体移出文本区域、左侧文字变为透明缺失（如仅显示“。和去...”）；现改为 background-size: 200% 100%、background-repeat: repeat、200% -> 0% 无缝循环，并显式锁定 display: block / text-align: left / direction: ltr
+- 新增回归单测 components/SidebarWorkingShelf.regression.test.mjs 防止底部固定与左侧扫光裁切回退
+
+## [1.51.64] - 2026-12-19
+
+### Fixed
+- 基于压缩摘要（summary）与 firstKeptEntryId 后保留消息实现 CJK/ASCII 感知的压缩后上下文 Token 估算（优先采用 Pi 原生 exact tokensAfter / estimatedTokensAfter，安全钳制至 [0, contextWindow]）。
+- 压缩完成后顶栏 17×17px 上下文进度环立即显示真实估算进度弧，不再退化为灰色虚线空圆圈；无摘要且无保留消息时安全回退为“已压缩”。
+- “会话信息”弹窗上下文行与顶栏悬浮提示明确标注 `~X / Y（Z%，刚压缩估算；压缩前 N，下次模型调用后更新精确值）`，待下一次模型调用返回精确 usage 后自动无缝切换为精确值。
+- 保持 idle-compaction 直接读取 Pi SDK 原始 getContextUsage()，不受前端展示估算值影响，避免触发重复压缩。
+
+## [1.51.63] - 2026-12-19
+
+### Changed
+- P0: Add fast line pre-filter before JSON.parse() in lib/session-search.ts (skip non-user/assistant lines, toolResult/thinking/custom entries, zero-alloc raw needle check with escape/unicode safety, and strip large embedded base64 image data URIs).
+- P1: Add bounded 4-file concurrent scanning with exact byte-budget reservation, deterministic newest-first ordering, and prompt AbortSignal cancellation in lib/session-search.ts; fix aborted outer AbortSignal fallback in lib/native-session-search-engine.ts so it never retries realFetch.
+- P2: Add zero-disk-write bounded in-memory LRU cache (64 MiB total cap, 4 MiB per-entry cap) keyed by (filePath, size, mtimeMs) in lib/session-search.ts.
+- Add regression tests covering P0 escape/unicode/base64 parity, P1 bounded concurrency ordering and AbortSignal hygiene, and P2 LRU cache hit, invalidation, and 4 MiB per-entry cap.
+
+## [1.51.62] - 2026-12-19
+
+### Fixed
+- Queue row and menu delete buttons now use the distinct R1 coral-red armed confirmation fill, border, and inner glow (`rgba(255, 69, 58, 0.26)` background, `rgba(255, 69, 58, 0.65)` border, `#ff6961` icon) so the first click is unmistakably different from hover/idle.
+- Queue `...` menu and hover preview now ignore capture-phase scroll events from unrelated containers (such as `.chat-messages` auto-scrolling during assistant streaming) and re-anchor cleanly on resize instead of closing unexpectedly.
+- Added regression tests in `components/ComposerQueue.queue-bugs.test.mjs` covering both armed delete state separation and streaming-safe scroll handling.
+
+## [1.51.61] - 2026-12-19
+
+### Fixed
+- 彻底消除队列消息重新编辑（recall）回到输入框时的闪烁与垂直跳动（v1.51.61）：移除 `hooks/useComposerQueueBridge.ts` 中在文本渲染后下一帧 `requestAnimationFrame` 强制重排并触发 `data-awp-recall-enter` 的逻辑
+- 将 `app/liquid-glass.css` 中 `awp-recall-text-settle` 及 `[data-awp-recall-enter="true"]` 改为零位移、零透明度闪烁（`animation: none; transform: none; opacity: 1`），保持 330ms 弹窗动画与 `#1f3b9c` 气泡不变
+- 将 `components/ComposerQueue.css` 中 `awp-queue-row-recall-exit` 改为纯透明度淡出（移除 `translate3d(0, 4px, 0)`）
+- 新增回归测试覆盖队列召回零闪烁/零垂直位移约束（`components/ComposerQueue.feedback.test.mjs`）
+
+## [1.51.60] - 2026-12-19
+
+### Fixed
+- 修复侧边栏带标签会话行（如 `Pi未完成`）与下一行发生 18px 垂直重叠的 P0 回归问题：将 `app/enhancements.css` 中遗留的 `72px !important` 覆盖规则与JS/虚拟列表高度统一对齐为 `60px`（`SESSION_LIST_ITEM_HEIGHT=36` + `SESSION_TAG_ROW_EXTRA=24`）
+- 将 `lib/native-sidebar-metadata-engine.ts`、`lib/sidebar/session-metadata.ts` 与 `lib/native-registry-helpers-engine.ts` 中遗留的 `54 * index` 回退坐标更新为使用 `SESSION_NORMAL_ITEM_HEIGHT * index` / `deps.sessionNormalItemHeight * index`
+- 为带标签行外层容器排除 `[data-pi-workgroup-children]` 并改用 `min-height: 60px !important`，避免压缩工作组父子项容器
+- 新增侧边栏无标签/单标签/多标签行高与非重叠回归测试（`components/SessionSidebar.bootstrap.test.mjs`）
+
+## [1.51.59] - 2026-12-19
+
+### Fixed
+- ModelSelector 使用确定性 groupAndSortModelOptions 分组与排序逻辑（按供应商名与模型名稳定排序），单供应商真实模型列表在预加载/部分加载阶段同样保留分组标题与图标，空列表加载中显示「加载模型…」避免无分组闪现
+- LazyToolbarModelSelector 移除脆弱的 20 帧 requestAnimationFrame 轮询与合成 btn.click()，改为捕获触发器坐标并通过 defaultOpen / initialAnchorRect 直接以展开态挂载 ModelSelector，确保首次点击可靠展开并保持打开
+- 新增 components/ModelSelector.test.mjs 回归测试覆盖首帧分组排序、单供应商标题、loading 空态与首次点击展开契约
+
+## [1.51.58] - 2026-12-19
+
+### Changed
+- 将顶栏上下文进度环（`.session-usage-ring` 与 `.session-usage-ring-svg`）由 `20×20px` 缩小至 `17×17px`（85%），保留 `viewBox="0 0 20 20"` 比例与垂直居中对齐。
+
+## [1.51.57] - 2026-12-19
+
+### Changed
+- 重构聊天引用交互为 Antigravity 风格行内蓝色引用标签（Inline Blue Quote Chip）：点击划词浮窗「引用」直接向输入框当前行插入不可编辑的行内蓝色引用标签（前置蓝色双引号 SVG + 截断浅蓝正文 + ...），光标紧随标签之后与用户输入同行流动
+- 移除聊天引用的旧顶部横幅卡片（1 条注释 ×）、悬浮序号图钉（①）及悬浮评论编辑弹窗，保留紧凑毛玻璃划词浮窗 .pi-enh-quote-bar（复制 | 引用，awp-lg-panel-enter 330ms，blur 39px saturate 1.35）
+- 支持单条/多条引用标签叠加、悬停/点击只读暗色毛玻璃全文预览浮窗、Backspace 原子删除标签；发送时保留完整未截断引用上下文并同步在用户蓝色消息气泡（#1f3b9c）中渲染行内蓝色引用标签
+- 保持原有单受控 textarea.chat-input-textarea 与 IME/Enter/Shift+Enter/粘贴/草稿持久化/队列撤回行为不变，30141 与 30142 未改动
+
+## [1.51.56] - 2026-12-19
+
+### Changed
+- Added reusable monochrome 4×4 geometric pixel Pi logo component (`components/PiLogo.tsx`) exporting `PiLogo` and `PI_LOGO_PATHS` (`viewBox="0 0 4 4"`, `fill="currentColor"`).
+- Replaced the legacy `π` brand/engine mark with `<PiLogo />` / pixel paths in `components/EngineMarkIcon.tsx` (`EngineMarkIcon` and `EngineBrandLockup`), `components/ExecutionEngineSwitcher.tsx` (17px sidebar header trigger), `components/ChatWindow.tsx` (13px compact engine pill above composer), `components/PiWebBrand.tsx` (login/welcome brand mark), `app/icon.svg`, and `lib/tab-favicon.ts`.
+- Updated `components/EngineMarkIcon.test.mjs` to assert the 4×4 pixel SVG `viewBox` and paths for `pi`.
+
+## [1.51.55] - 2026-12-19
+
+### Fixed
+- 右侧文件预览面板新增平滑触控右滑关闭手势（支持左边缘/空态/标题栏拖动与回弹/关闭阈值，保护横向滚动容器与输入控件）。
+- 修复 durableRunActive 运行期间 promote_queued_message 未转发至 sidecar steer 的问题，确保持久化运行可接收置顶引导消息。
+- 修复乐观引导隐藏第 1 条排队消息时引发快照长度不匹配导致后续队列项“引导/更多/排序”按钮被锁死的问题，并补充单测。
+- 修复引用注释蓝色编号图钉在滚动或软键盘弹出时溢出到输入框或顶栏的问题，严格按可见对话区域裁剪并监听 visualViewport。
+- 修复引用注释评论编辑器在软键盘弹起或空间不足时遮挡输入框/原文的问题，自动停靠在 .chat-composer-card 上方 8px 或在桌面端上翻避让。
+
+## [1.51.54] - 2026-12-19
+
+### Changed
+- 设置弹窗「常规 → 聊天字体大小」滑块上方新增实时排版预览框（中英文、行内代码与数字样本，随滑块实时更新字号）。
+- 会话右键菜单二段确认删除状态（`确认永久删除（不可撤销）`）采用 R1 珊瑚红样式：`rgba(255, 69, 58, 0.16)` 底色（悬停 `0.24`）、`0.5px` 细描边 `rgba(255, 69, 58, 0.34)`、文字与垃圾桶图标 `#ff6961`。
+
+## [1.51.53] - 2026-12-19
+
+### Changed
+- 精简输入框底部模型选择器触发按钮文案：循环剥离末尾括号后缀（如 `（国内版 x0.00）`、`(付费) (x0.00)`），保留完整名称在 `title`/`aria-label` 悬停提示与下拉列表选项中。
+
+## [1.51.52] - 2026-12-19
+
+### Fixed
+- 修复打开侧栏会话右键/长按菜单时全屏背景被液态玻璃虚化成蓝黑雾面的问题（1000085101.jpg）：liquid-glass.css 的 [role="menu"] 选择器误命中了全屏 fixed inset:0 的 .pi-native-session-cascade 外壳，现已排除并强制 backdrop-filter: none / background: transparent，同时完整保留内层菜单卡片 .pi-native-session-menu 的 blur(39px) saturate(135%) 与 awp-lg-panel-enter (330ms) 动效
+
+## [1.51.51] - 2026-12-19
+
+### Changed
+- 优化全局字体栈为 Antigravity 风格：英文/数字继续使用本地内置 InterVariable（零外网 CDN 依赖），中文回退顺序优化为 PingFang SC / Hiragino Sans GB / Noto Sans CJK SC / Noto Sans SC / HarmonyOS Sans SC / Microsoft YaHei UI；等宽字体优先 JetBrains Mono / Geist Mono / SF Mono / Cascadia Code / Fira Code
+- 精细化排版细节：正文字重 400 / 行高 1.65 / 字距 -0.006em，标题字重 560，侧栏会话标题字重 450（选中 500）/ 行高 1.45 / 字距 -0.011em，时间戳与统计徽章启用 tabular-nums
+- 深色/纯黑主题行内代码胶囊（.markdown-inline-code）升级为柔和透明底（rgba(255,255,255,0.06)）+ 细描边（rgba(255,255,255,0.09)）+ 柔和冷蓝文字（#9ec5ff），字号 0.86em、内边距 0.12em 0.42em
+
+## [1.51.50] - 2026-12-19
+
+### Changed
+- 侧栏会话列表行与 Working 搁架行移除模型名与思考深度显示（保留底部输入框模型/思考选择器），并精简冗余代码与 CSS
+- 重构会话行为单行 Codex 风格：标题左对齐省略号截断，紧凑时间戳（<1m/3m/1h/23h/1d/7d，tabular-nums）右对齐到标题行末尾，运行中 spinner 与扫光仅作用于标题文字，标签行仅在有标签时展示
+- 同步将单行默认高度调整为 36px（含标签行 +18px），保持虚拟列表几何与实际渲染一致
+
+## [1.51.49] - 2026-12-19
+
+### Fixed
+- In hooks/useLiquidGlassMenu.ts placePill, subtract listEl.clientLeft and listEl.clientTop so 1px borders on scrollable [data-awp-lg-list] containers do not shift .awp-lg-pill by 1px and create 2px left/right asymmetry on ThinkingSelector
+
+## [1.51.48] - 2026-12-19
+
+### Fixed
+- Pass columnEndInset from ChatWindow into NewSessionBrandHeader so hero-bottom-bar matches ChatInput paddingRight (16 + columnEndInset) and maxWidth; aligns web/pi/durable version stamp strictly flush with .chat-composer-card right edge and context chips flush with left edge (0px delta)
+- Fix .awp-lg-pill width/offset calculation in hooks/useLiquidGlassMenu.ts by unscaling getBoundingClientRect() deltas with listEl.offsetWidth/offsetHeight so the pill fills symmetrically between menu left/right margins even when measured during awp-lg-panel-enter scale(0.955) and keeps the checkmark cleanly inside the pill
+- Soften static 64x64 PNG noise grain opacity from 0.038/0.036 down to 0.015/0.014 (~39% of prior intensity) for silky dark liquid glass with zero coarse speckling
+
+## [1.51.47] - 2026-12-19
+
+### Fixed
+- Replace bouncy awp-send-bubble-jelly scale animation on [data-awp-recall-enter="true"] with crisp zero-scale downward text settle (awp-recall-text-settle: opacity 0->1, translate3d(0, -4px, 0)->translate3d(0, 0, 0), 200ms cubic-bezier(0.22, 1, 0.36, 1) both) with zero prefers-reduced-motion downgrade
+- Add coordinated 170ms fade-down exit animation (awp-queue-row-recall-exit) on departing queue rows via data-awp-queue-exit="true" in ComposerQueue.css and useComposerQueueBridge.ts (reverted cleanly if recall throws)
+- Includes all v1.51.46 Option B liquid-glass performance optimizations (static 64x64 PNG noise tile, contain: layout paint, and 26px modal backdrop blur while keeping small menus/popovers/.pi-enh-quote-bar at 39px)
+
+## [1.51.46] - 2026-12-19
+
+### Changed
+- Replace live SVG feTurbulence filter in --awp-lg-noise-svg with a pre-rendered 64x64 static 4-bit grayscale PNG noise tile data URI (2.1 KB) to eliminate per-frame SVG filter rasterization overhead
+- Add GPU compositing hints (will-change: transform, opacity; contain: layout paint;) on large modal/dialog surfaces (.settings-dialog-surface, .account-modal-card, .project-trust-dialog, .cp-dialog, .directory-picker-panel, etc.)
+- Option B blur micro-tune: lower large modal/dialog backdrop-filter blur from 39px to 26px (--awp-lg-modal-blur: 26px) while keeping small menus, dropdowns, popovers, .awp-working-shelf, and .pi-enh-quote-bar at blur(39px) saturate(135%)
+- Keep awp-lg-panel-enter (330ms cubic-bezier(0.22, 1.24, 0.36, 1)) unchanged with zero prefers-reduced-motion downgrade
+
+## [1.51.45] - 2026-12-19
+
+### Changed
+- Replace the speech-bubble SVG in the 条注释 badge with a crisp, symmetric solid-filled rounded teardrop opening double-quotes SVG (Q4, 11px × 11px) in muted soft grey rgba(255, 255, 255, 0.58)
+- Add inline style overrides on .pi-enh-annotation-badge-icon and its svg to override legacy 14px stroke rules from app/enhancements.css without modifying other pill or modal CSS
+
+## [1.51.44] - 2026-12-19
+
+### Changed
+- 点击「引导」时立即将排队消息移出队列栏并乐观插入会话列表，同时触发与普通发送一致的入场动效（data-awp-send-enter / awp-send-bubble-jelly 340ms）与平滑滚动；后台异步执行 promote_queued_message RPC，成功/流式回显后无闪烁去重核销，失败时自动回滚恢复队列项
+
+## [1.51.43] - 2026-12-19
+
+### Changed
+- 移除 app/globals.css 中 .pi-running-session-spinner/.head/.halo 的 prefers-reduced-motion 降级规则，始终保持 0.95s / 1.2s 全速旋转与呼吸
+- 侧栏运行中会话标题（.pi-native-session-row[data-pi-running="true"] .pi-native-session-title）新增克制的 2.2s 横向扫光流动效果（awp-running-title-shimmer），保留非运行态原色不变
+
+## [1.51.42] - 2026-12-19
+
+### Changed
+- 引导/排队列表（.chat-composer-stack-list）隐藏右侧滚动条（scrollbar-width: none 与 ::-webkit-scrollbar { display: none }），保留纵向滚动能力
+- 排队/引导消息召回重新编辑时新增平滑落位动画（awp-composer-recall-enter，300ms cubic-bezier(0.22, 1, 0.36, 1)，不受 prefers-reduced-motion 降级影响）
+
+## [1.51.41] - 2026-12-19
+
+### Changed
+- 移除长用户消息气泡右下角的收起箭头按钮，避免展开后底部多余占位
+- 长用户消息改为点击气泡直接展开，点击气泡外部（不含划词「复制 | 引用」浮窗）自动收拢；划词选中文本或点击内部链接/按钮不会误触发折叠
+
 ## [1.51.40] - 2026-12-19
 
 ### Changed

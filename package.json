@@ -1,6 +1,6 @@
 {
   "name": "@agegr/pi-web",
-  "version": "1.51.40",
+  "version": "1.51.66",
   "capabilities": {
     "nativeSettingsHost": true,
     "nativeSettingsLayout": true,

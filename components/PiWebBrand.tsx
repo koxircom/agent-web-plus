@@ -2,6 +2,7 @@
 
 import React from "react";
 import { BRAND_SVG_CONSTANTS, WELCOME_BRAND_SVG_CONSTANTS, BRAND_ICON_SVG_CONSTANTS, BRAND_NAME, CODEX_BRAND_SYMBOL_PATH } from "@/lib/branding";
+import { PI_LOGO_PATHS } from "./PiLogo";
 
 export interface PiWebBrandProps {
   variant?: "pi" | "codex";
@@ -75,7 +76,10 @@ export function PiWebBrand({
               strokeLinejoin="round"
             />
           ) : (
-            <path id="symbol-pi" fill="black" d={c.piPath} />
+            <g id="symbol-pi" fill="black" transform="translate(43.2 48) scale(24)">
+              <path d={PI_LOGO_PATHS[0]} />
+              <path d={PI_LOGO_PATHS[1]} />
+            </g>
           )}
           <circle cx="167" cy="38" r="38" fill="black" />
           <circle cx="167" cy="38" r="34" fill="white" />
@@ -170,7 +174,10 @@ export function PiWebBrandIcon({
               fill="black"
             />
           ) : (
-            <path id="icon-symbol-pi" fill="black" d={c.piPath} />
+            <g id="icon-symbol-pi" fill="black" transform="translate(43.2 48) scale(24)">
+              <path d={PI_LOGO_PATHS[0]} />
+              <path d={PI_LOGO_PATHS[1]} />
+            </g>
           )}
           <circle cx="167" cy="38" r="38" fill="black" />
           <circle cx="167" cy="38" r="34" fill="white" />

@@ -927,7 +927,7 @@ export function createRegistryHelpersController(deps: {
   function getSessionItemTop(index: number, groups: any[]): number {
     const engine = deps.getSidebarMetadataEngine();
     if (engine?.getSessionItemTop) return engine.getSessionItemTop(index, groups, getSidebarMetadataEngineDeps(), getPinnedSessionCount);
-    return 54 * index;
+    return deps.sessionNormalItemHeight * index;
   }
   function getSessionHeaders(r: any, groups: any[]) {
     return deps.getSidebarMetadataEngine()?.getSessionHeaders?.(r, groups, getSessionSectionLayout) || [];

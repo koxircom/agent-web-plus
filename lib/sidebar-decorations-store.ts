@@ -371,7 +371,7 @@ function ensureHelpersController() {
     archivedRevisionStorageKey: ARCHIVED_REVISION_STORAGE_KEY,
     sessionPinnedHeaderHeight: BOOTSTRAP_PINNED_HEADER_HEIGHT,
     sessionRecentsHeaderHeight: BOOTSTRAP_RECENTS_HEADER_HEIGHT,
-    sessionNormalItemHeight: 54,
+    sessionNormalItemHeight: 36,
     knownSessionsMap,
     knownSessionTitles,
     sessionMemoryCache,

@@ -145,8 +145,14 @@ export function useLiquidGlassMenu({
         pill.style.opacity = "0";
         return;
       }
-      const top = itemRect.top - listRect.top + listEl.scrollTop;
-      const left = itemRect.left - listRect.left + listEl.scrollLeft;
+      const scaleX = listEl.offsetWidth > 0 ? listRect.width / listEl.offsetWidth : 1;
+      const scaleY = listEl.offsetHeight > 0 ? listRect.height / listEl.offsetHeight : 1;
+      const safeScaleX = Number.isFinite(scaleX) && scaleX > 0.1 ? scaleX : 1;
+      const safeScaleY = Number.isFinite(scaleY) && scaleY > 0.1 ? scaleY : 1;
+      const top = (itemRect.top - listRect.top) / safeScaleY - listEl.clientTop + listEl.scrollTop;
+      const left = (itemRect.left - listRect.left) / safeScaleX - listEl.clientLeft + listEl.scrollLeft;
+      const width = itemRect.width / safeScaleX;
+      const height = itemRect.height / safeScaleY;
 
       if (immediate || reduced) {
         pill.style.transition = "none";
@@ -154,8 +160,8 @@ export function useLiquidGlassMenu({
         // Clear inline override so CSS rules govern either silky 70ms scrub or 330ms idle glide.
         pill.style.transition = "";
       }
-      pill.style.width = `${itemRect.width}px`;
-      pill.style.height = `${itemRect.height}px`;
+      pill.style.width = `${width}px`;
+      pill.style.height = `${height}px`;
       pill.style.transform = `translate3d(${left}px, ${top}px, 0)`;
       pill.style.opacity = "1";
 

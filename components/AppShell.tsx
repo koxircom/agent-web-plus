@@ -1274,6 +1274,150 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     setPendingQuotePrompt, showChat, showPlaceholder, sidebarOpen, soundEnabled, switchExecutionEngine, translate, unlockAudio,
   ]);
 
+  // Touch right-swipe-to-close for the right-side file viewer panel / drawer.
+  useEffect(() => {
+    const panelEl = rightPanelResizer.panelRef.current;
+    if (!panelEl || !rightPanelOpen || rightPanelFullWidth) return;
+
+    let startX = 0;
+    let startY = 0;
+    let startTime = 0;
+    let dragging = false;
+    let cancelled = false;
+    let lastDx = 0;
+    let snapBackTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearInlineStyles = () => {
+      panelEl.style.transform = "";
+      panelEl.style.transition = "";
+    };
+
+    const snapBack = () => {
+      panelEl.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
+      panelEl.style.transform = "translate3d(0, 0, 0)";
+      if (snapBackTimer) clearTimeout(snapBackTimer);
+      snapBackTimer = setTimeout(() => {
+        snapBackTimer = null;
+        clearInlineStyles();
+      }, 240);
+    };
+
+    const hasHorizontallyScrollableAncestor = (target: Element | null): boolean => {
+      let node: Element | null = target;
+      while (node && node !== panelEl) {
+        const tag = node.tagName.toLowerCase();
+        if (tag === "pre" || tag === "code" || node.classList.contains("overflow-x-auto")) {
+          if (node.scrollWidth > node.clientWidth + 1) return true;
+        }
+        if (node.scrollWidth > node.clientWidth + 1 && node.scrollLeft > 0) {
+          return true;
+        }
+        node = node.parentElement;
+      }
+      return false;
+    };
+
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length !== 1) return;
+      const touch = event.touches[0];
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("input, textarea, select, [data-no-drawer-swipe]")) return;
+      const sel = typeof window !== "undefined" ? window.getSelection?.() : null;
+      if (sel && sel.toString().length > 0) return;
+
+      const panelRect = panelEl.getBoundingClientRect();
+      const fromLeftEdge = touch.clientX - panelRect.left < 36;
+      const fromEmptyState = Boolean(target?.closest("[data-file-panel-empty]"));
+      const fromHeader = Boolean(target?.closest("[data-file-panel-header], .file-viewer-toolbar"));
+
+      if (!fromLeftEdge && !fromEmptyState && !fromHeader && hasHorizontallyScrollableAncestor(target)) {
+        return;
+      }
+
+      if (snapBackTimer) {
+        clearTimeout(snapBackTimer);
+        snapBackTimer = null;
+      }
+      startX = touch.clientX;
+      startY = touch.clientY;
+      startTime = Date.now();
+      dragging = false;
+      cancelled = false;
+      lastDx = 0;
+    };
+
+    const onTouchMove = (event: TouchEvent) => {
+      if (cancelled || !startTime || event.touches.length !== 1) return;
+      const touch = event.touches[0];
+      const dx = touch.clientX - startX;
+      const dy = touch.clientY - startY;
+
+      if (!dragging) {
+        if (dx > 10 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+          dragging = true;
+          panelEl.style.transition = "none";
+        } else if (Math.abs(dy) > 10 || dx < -10) {
+          cancelled = true;
+          return;
+        } else {
+          return;
+        }
+      }
+
+      const clampedDx = Math.max(0, dx);
+      lastDx = clampedDx;
+      panelEl.style.transform = `translate3d(${clampedDx}px, 0, 0)`;
+      if (event.cancelable) event.preventDefault();
+    };
+
+    const onTouchEnd = () => {
+      if (!startTime) return;
+      const elapsed = Math.max(1, Date.now() - startTime);
+      const wasDragging = dragging;
+      const dx = lastDx;
+      startTime = 0;
+      dragging = false;
+      cancelled = false;
+      lastDx = 0;
+
+      if (!wasDragging) return;
+      const panelWidth = panelEl.getBoundingClientRect().width || 320;
+      const velocity = dx / elapsed;
+      const shouldClose = dx > Math.min(96, panelWidth * 0.28) || (velocity > 0.45 && dx > 40);
+
+      if (shouldClose) {
+        clearInlineStyles();
+        setRightPanelOpen(false);
+      } else {
+        snapBack();
+      }
+    };
+
+    const onTouchCancel = () => {
+      if (!startTime) return;
+      const wasDragging = dragging;
+      startTime = 0;
+      dragging = false;
+      cancelled = false;
+      lastDx = 0;
+      if (wasDragging) snapBack();
+    };
+
+    panelEl.addEventListener("touchstart", onTouchStart, { passive: true });
+    panelEl.addEventListener("touchmove", onTouchMove, { passive: false });
+    panelEl.addEventListener("touchend", onTouchEnd, { passive: true });
+    panelEl.addEventListener("touchcancel", onTouchCancel, { passive: true });
+
+    return () => {
+      if (snapBackTimer) clearTimeout(snapBackTimer);
+      clearInlineStyles();
+      panelEl.removeEventListener("touchstart", onTouchStart);
+      panelEl.removeEventListener("touchmove", onTouchMove);
+      panelEl.removeEventListener("touchend", onTouchEnd);
+      panelEl.removeEventListener("touchcancel", onTouchCancel);
+    };
+  }, [rightPanelFullWidth, rightPanelOpen, rightPanelResizer.panelRef, setRightPanelOpen]);
+
   return (
     <WebUserCapabilitiesProvider initialWebUser={initialWebUser ?? bootstrap?.webUserBoot}>
     <OpenSessionContext.Provider value={openSessionInApp}>
@@ -1420,7 +1564,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
             );
           })}
           {!activeFileTab?.filePath && ((!piExecutionReady && activeExecutionEngine !== "acp") || !terminalTabs.some((tab) => tab.id === activeFileTabId)) ? (
-            <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-dim)", fontSize: 12 }}>
+            <div data-file-panel-empty="true" style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-dim)", fontSize: 12 }}>
                {translate("files.noneOpen")}
             </div>
           ) : null}

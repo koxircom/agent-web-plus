@@ -1,6 +1,6 @@
 import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import type { ContextUsage, SessionStatsInfo } from "@/lib/pi-types";
-import { formatPostCompactionContextReason } from "@/lib/post-compaction-context";
+import { formatPostCompactionContextReason, formatPostCompactionEstimateNote } from "@/lib/post-compaction-context";
 import { mergeSessionStats, type PricingRateResolver } from "@/lib/session-stats";
 import { bumpSessionEpoch, isSessionMemoryCacheEnabled, viewMatchesBaseline } from "@/lib/session-sync-client";
 import { clearSessionViewCache, getSessionViewSnapshot, getSessionWireBaseline, setSessionViewSnapshot } from "@/lib/session-view-cache";
@@ -54,7 +54,12 @@ export function computeSessionStats(params: {
         }
     : {};
   const resolveContextUnavailableReason = (hasLoadedTokens: boolean): string | undefined => {
-    if (contextUsage?.tokens != null) return undefined;
+    if (contextUsage?.tokens != null) {
+      if (contextUsage.postCompaction && contextUsage.isEstimate) {
+        return formatPostCompactionEstimateNote(contextUsage.compactedFromTokens);
+      }
+      return undefined;
+    }
     if (contextUsage?.postCompaction) return formatPostCompactionContextReason(contextUsage.compactedFromTokens);
     if (contextUsageUnavailableReason) return contextUsageUnavailableReason;
     if (!hasLoadedTokens || executionEngine === "codex") return undefined;

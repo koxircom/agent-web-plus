@@ -386,6 +386,83 @@ export function stripSerializedAnnotationBlocks(content: string): string {
   return content.replace(/<pi_annotations>[\s\S]*?<\/pi_annotations>\s*/g, "");
 }
 
+export interface ParsedSerializedQuote {
+  index: number;
+  text: string;
+  comment?: string;
+}
+
+/**
+ * Parse leading serialized quote blocks produced by serializeAnnotations():
+ *   > **引用 [1]**：first line
+ *   > continuation line
+ *   > **注释**：optional comment
+ *
+ * Returns the extracted full untruncated quotes and the remaining user body text.
+ */
+export function parseSerializedQuoteBlocks(content: string): {
+  quotes: ParsedSerializedQuote[];
+  body: string;
+} {
+  const source = String(content ?? "").replace(/\r\n?/g, "\n");
+  const lines = source.split("\n");
+  const quotes: ParsedSerializedQuote[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    // Skip leading blank lines between quote blocks
+    while (i < lines.length && lines[i].trim() === "") {
+      i += 1;
+    }
+    if (i >= lines.length) break;
+
+    const headerMatch = lines[i].match(/^>\s*\*\*引用\s*\[(\d+)\]\*\*[：:]\s?(.*)$/);
+    if (!headerMatch) {
+      break;
+    }
+
+    const index = Number(headerMatch[1]) || quotes.length + 1;
+    const quoteLines: string[] = [headerMatch[2]];
+    const commentLines: string[] = [];
+    let inComment = false;
+    i += 1;
+
+    while (i < lines.length && /^>/.test(lines[i])) {
+      const inner = lines[i].replace(/^>\s?/, "");
+      const commentMatch = !inComment ? inner.match(/^\*\*注释\*\*[：:]\s?(.*)$/) : null;
+      if (commentMatch) {
+        inComment = true;
+        commentLines.push(commentMatch[1]);
+      } else if (inComment) {
+        commentLines.push(inner);
+      } else {
+        quoteLines.push(inner);
+      }
+      i += 1;
+    }
+
+    const text = quoteLines.join("\n").trim();
+    const comment = commentLines.join("\n").trim();
+    if (text) {
+      quotes.push(comment ? { index, text, comment } : { index, text });
+    }
+  }
+
+  if (quotes.length === 0) {
+    return { quotes: [], body: content };
+  }
+
+  // Drop blank lines immediately after the last parsed quote block
+  while (i < lines.length && lines[i].trim() === "") {
+    i += 1;
+  }
+
+  return {
+    quotes,
+    body: lines.slice(i).join("\n"),
+  };
+}
+
 export function stripDimensionNotes(content: string): string {
   return stripUserMessageDimensionNotes(content);
 }

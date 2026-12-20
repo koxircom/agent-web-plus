@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import {
   getSessionItemTopNative as getEnhancementSessionItemTop,
@@ -18,7 +18,6 @@ import { sessionsForProject } from "@/lib/project-groups";
 import { useI18n } from "@/hooks/useI18n";
 import { listSessionFamilies } from "@/lib/session-family";
 import { noteRunStarts, sortAndGroupRecentFamilies, startOfLocalDay, type RecentSection, type SidebarListMode } from "@/lib/session-recent-sort";
-import { createWorkingReturnTracker, partitionWorkingShelf, type WorkingShelfWaitingInfo } from "@/lib/t3code-working-shelf";
 import { updateUnreadIds } from "@/lib/session-read-actions";
 import { selectSessionBatch } from "@/lib/session-row-menu-actions";
 import type { SessionInfo } from "@/lib/types";
@@ -28,6 +27,7 @@ import {
   EXPLORER_PANE_MIN_HEIGHT,
   getSessionListIndices,
   SESSION_LIST_ITEM_HEIGHT,
+  SESSION_TAG_ROW_EXTRA,
   SESSION_PANE_DEFAULT_HEIGHT,
   SESSION_PANE_MAX_HEIGHT,
   SESSION_PANE_MIN_HEIGHT,
@@ -35,8 +35,6 @@ import {
   type ProjectSelection,
   type SessionRowMenuAnchor,
 } from "./SessionSidebarPrimitives";
-
-const workingReturnTracker = createWorkingReturnTracker();
 
 export function useSessionSidebarListLayout(options: {
   allSessions: SessionInfo[];
@@ -48,7 +46,6 @@ export function useSessionSidebarListLayout(options: {
   selectedSessionId: string | null;
   listMode: SidebarListMode;
   runningSessionIds: Set<string>;
-  waitingSessions: Record<string, WorkingShelfWaitingInfo>;
   runStartsRef: MutableRefObject<Map<string, number>>;
   workgroups: Record<string, WorkgroupRecord>;
   collapsedWorkgroups: Set<string>;
@@ -89,7 +86,6 @@ export function useSessionSidebarListLayout(options: {
     selectedSessionId,
     listMode,
     runningSessionIds,
-    waitingSessions,
     runStartsRef,
     workgroups,
     collapsedWorkgroups,
@@ -253,28 +249,7 @@ export function useSessionSidebarListLayout(options: {
     return groupWorkgroupSidebarFamilies(sorted, workgroups, collapsedWorkgroups);
   }, [filteredSessions, workgroups, collapsedWorkgroups, initialPinArchive, decorationRevision]);
 
-  const workingShelfVersion = useSyncExternalStore(
-    workingReturnTracker.subscribe,
-    workingReturnTracker.getSnapshot,
-    () => 0,
-  );
-  const workingShelfEnabled = listMode === "projects";
-  const { mainFamilies: sessionFamilies, workingFamilies } = useMemo(() => {
-    const observation = workingReturnTracker.observe(
-      workingShelfEnabled ? rawSessionFamilies : null,
-      runningSessionIds,
-      waitingSessions,
-    );
-    return partitionWorkingShelf({
-      families: rawSessionFamilies,
-      runningSessionIds,
-      waitingSessions,
-      workingShelfEnabled,
-      isWorking: observation.isWorking,
-      returnedAt: observation.returnedAt,
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rawSessionFamilies, runningSessionIds, waitingSessions, workingShelfEnabled, workingShelfVersion]);
+  const sessionFamilies = rawSessionFamilies;
 
   const orderedBatchSessionIds = useMemo(() => {
     if (listMode === "recent") {
@@ -284,14 +259,11 @@ export function useSessionSidebarListLayout(options: {
           ...family.visibleWorkgroupChildren.map((child) => child.root.id),
         ]));
     }
-    return [
-      ...sessionFamilies.flatMap((family) => [
-        family.root.id,
-        ...family.visibleWorkgroupChildren.map((child) => child.root.id),
-      ]),
-      ...workingFamilies.map((family) => family.root.id),
-    ];
-  }, [listMode, recentDateGroups, sessionFamilies, workingFamilies]);
+    return sessionFamilies.flatMap((family) => [
+      family.root.id,
+      ...family.visibleWorkgroupChildren.map((child) => child.root.id),
+    ]);
+  }, [listMode, recentDateGroups, sessionFamilies]);
 
   const handleBatchSelect = useCallback((sessionId: string, selected: boolean, range: boolean) => {
     selectSessionBatch(sessionId, selected, range, orderedBatchSessionIds, selectedSessionId);
@@ -316,19 +288,19 @@ export function useSessionSidebarListLayout(options: {
     if (!openMenuSessionId) return;
     const visibleFamilies = listMode === "recent"
       ? recentDateGroups.flatMap((group) => group.families)
-      : [...sessionFamilies, ...workingFamilies];
+      : sessionFamilies;
     const rowIsVisible = visibleFamilies.some((family) => family.root.id === openMenuSessionId
       || family.visibleWorkgroupChildren.some((child) => child.root.id === openMenuSessionId));
     if (!rowIsVisible && retainedBatchMenuSessionId !== openMenuSessionId) {
       setOpenMenuSessionId(null);
       setOpenMenuAnchor(null);
     }
-  }, [listMode, openMenuSessionId, recentDateGroups, retainedBatchMenuSessionId, sessionFamilies, workingFamilies, setOpenMenuSessionId, setOpenMenuAnchor]);
+  }, [listMode, openMenuSessionId, recentDateGroups, retainedBatchMenuSessionId, sessionFamilies, setOpenMenuSessionId, setOpenMenuAnchor]);
 
   const enhancedLayout = hasEnhancementSessionLayout();
   const bootstrapLayout = useMemo(() => {
     if (enhancedLayout) return null;
-    const rowHeight = (id: string) => SESSION_LIST_ITEM_HEIGHT + (mergeWorkgroupRoleTag(getEnhancementSessionTags(id, initialDecorations), getWorkgroupRoleTag(id, initialDecorations)).length ? 18 : 0);
+    const rowHeight = (id: string) => SESSION_LIST_ITEM_HEIGHT + (mergeWorkgroupRoleTag(getEnhancementSessionTags(id, initialDecorations), getWorkgroupRoleTag(id, initialDecorations)).length ? SESSION_TAG_ROW_EXTRA : 0);
     return computeBootstrapSessionLayout(sessionFamilies, initialPinArchive, rowHeight);
   }, [enhancedLayout, sessionFamilies, initialPinArchive, initialDecorations, decorationRevision]);
 
@@ -427,7 +399,6 @@ export function useSessionSidebarListLayout(options: {
     filteredSessions,
     recentDateGroups,
     sessionFamilies,
-    workingFamilies,
     sectionLayout,
     itemTops,
     virtualIndices,

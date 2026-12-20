@@ -8,6 +8,7 @@ export interface SessionUsageSnapshot {
     tokens: number | null;
     postCompaction?: boolean;
     compactedFromTokens?: number | null;
+    isEstimate?: boolean;
   } | null;
   tokens: SessionFileStats['tokens']|null;
 }

@@ -2130,14 +2130,14 @@
        会话彩色标签 (Session Tags)
        ========================================== */
     /* 立即同步提升包含有标签行的外层绝对定位容器高度，绝不延迟溢出 */
-    [data-pi-native-session-scroll="true"] div:has(> .pi-enh-session-row-host[data-pi-enh-has-tags="true"]:not([data-pi-enh-has-odoo-addons="true"])) {
-      height: 72px !important;
+    [data-pi-native-session-scroll="true"] div:has(> .pi-enh-session-row-host[data-pi-enh-has-tags="true"]:not([data-pi-enh-has-odoo-addons="true"])):not(:has(> [data-pi-workgroup-children])) {
+      min-height: 60px !important;
     }
     .pi-enh-session-row-host[data-pi-enh-has-tags="true"]:not([data-pi-enh-has-odoo-addons="true"]) {
-      height: 72px !important;
-      min-height: 72px !important;
-      padding-top: 7px !important;
-      padding-bottom: 8px !important;
+      height: 60px !important;
+      min-height: 60px !important;
+      padding-top: 6px !important;
+      padding-bottom: 7px !important;
       box-sizing: border-box !important;
     }
     .pi-enh-session-row-host[data-pi-enh-has-odoo-addons="true"] .pi-enh-session-tags-row {

@@ -6,6 +6,7 @@ import { queueBackupPresentation } from "@/lib/queue-backup-presentation";
 import type { PendingPromptSubmission } from "@/lib/prompt-submissions";
 import type { QueuedMessages } from "@/hooks/useAgentSession";
 import { isQueueIdentityRecalled, type RecalledPromptRestoration } from "@/lib/queue-recall-client";
+import { isOptimisticSteerActive, subscribeOptimisticSteers } from "@/lib/optimistic-steer-store";
 import { useComposerQueueBridge } from "@/hooks/useComposerQueueBridge";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { calculateDragMetrics, optimisticReorder, type RowRectMetric } from "@/lib/composer-queue-drag";
@@ -117,11 +118,19 @@ export function ComposerQueue({
     ],
     [queuedMessages?.steering, queuedMessages?.followUp, queuedMessages?.requestIds],
   );
-  const visibleEntryPairs = rawEntries
+  const [, setOptimisticSteerRev] = useState(0);
+  useEffect(() => {
+    return subscribeOptimisticSteers(() => {
+      setOptimisticSteerRev((rev) => rev + 1);
+    });
+  }, []);
+  // Keep optimistically steered items in reconciliation entries so the client
+  // matches the server snapshot (staying verified: true) while hiding them only visually.
+  const reconciledEntryPairs = rawEntries
     .map((entry, index) => ({ entry, requestId: rawNativeIds[index] ?? null }))
     .filter((pair) => !isQueueIdentityRecalled(sessionId, pair.entry.token, pair.requestId));
-  const entries: Entry[] = visibleEntryPairs.map((pair) => pair.entry);
-  const nativeIds: (string | null)[] = visibleEntryPairs.map((pair) => pair.requestId);
+  const entries: Entry[] = reconciledEntryPairs.map((pair) => pair.entry);
+  const nativeIds: (string | null)[] = reconciledEntryPairs.map((pair) => pair.requestId);
   const represented = new Set([...rawNativeIds, ...deliveredRequestIds]);
   const backups = retainedSubmissions.filter(
     (row) =>
@@ -396,15 +405,20 @@ export function ComposerQueue({
   useLayoutEffect(() => {
     if (!hover) return;
     const close = () => setHover(null);
+    const handleScroll = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && !listRef.current?.contains(target) && !host.current?.contains(target)) return;
+      close();
+    };
     const escape = (e: KeyboardEvent) => {
       if (e.key === "Escape") close();
     };
     window.addEventListener("blur", close);
-    window.addEventListener("scroll", close, { capture: true, passive: true });
+    window.addEventListener("scroll", handleScroll, { capture: true, passive: true });
     window.addEventListener("keydown", escape);
     return () => {
       window.removeEventListener("blur", close);
-      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("scroll", handleScroll, true);
       window.removeEventListener("keydown", escape);
     };
   }, [hover]);
@@ -421,16 +435,6 @@ export function ComposerQueue({
       ?.querySelector<HTMLButtonElement>(".pi-enh-queue-more");
     const popup = menuRef.current;
     if (!trigger || !popup) return;
-    const rect = trigger.getBoundingClientRect();
-    const bounds = popup.getBoundingClientRect();
-    setMenuPosition({
-      left: Math.max(8, Math.min(rect.right - bounds.width, window.innerWidth - bounds.width - 8)),
-      top:
-        rect.bottom + bounds.height + 8 <= window.innerHeight
-          ? rect.bottom + 4
-          : Math.max(8, rect.top - bounds.height - 4),
-    });
-    popup.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
     const clearMenuConfirm = () => {
       if (menuConfirmTimer.current) {
         clearTimeout(menuConfirmTimer.current);
@@ -442,6 +446,22 @@ export function ComposerQueue({
       clearMenuConfirm();
       setMenu(null);
     };
+    const positionMenu = () => {
+      if (!trigger.isConnected) {
+        close();
+        return;
+      }
+      const rect = trigger.getBoundingClientRect();
+      const bounds = popup.getBoundingClientRect();
+      const left = Math.max(8, Math.min(rect.right - bounds.width, window.innerWidth - bounds.width - 8));
+      const top =
+        rect.bottom + bounds.height + 8 <= window.innerHeight
+          ? rect.bottom + 4
+          : Math.max(8, rect.top - bounds.height - 4);
+      setMenuPosition((prev) => (prev.left === left && prev.top === top ? prev : { left, top }));
+    };
+    positionMenu();
+    popup.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
     const outside = (event: PointerEvent) => {
       if (event.target instanceof Node && !popup.contains(event.target) && !trigger.contains(event.target)) close();
     };
@@ -457,18 +477,37 @@ export function ComposerQueue({
       close();
       trigger.focus({ preventScroll: true });
     };
+    const handleScroll = (event: Event) => {
+      const target = event.target;
+      // Only react when the queue list itself or an ancestor of the trigger scrolls;
+      // unrelated chat streaming auto-scrolls must never close the open menu.
+      if (target instanceof Node && !listRef.current?.contains(target) && !target.contains(trigger)) {
+        return;
+      }
+      if (!trigger.isConnected) {
+        close();
+        return;
+      }
+      const listRect = listRef.current?.getBoundingClientRect();
+      const triggerRect = trigger.getBoundingClientRect();
+      if (listRect && (triggerRect.bottom <= listRect.top || triggerRect.top >= listRect.bottom)) {
+        close();
+        return;
+      }
+      positionMenu();
+    };
     window.addEventListener("pointerdown", outside);
     window.addEventListener("keydown", escape, true);
-    window.addEventListener("resize", close);
+    window.addEventListener("resize", positionMenu);
     window.addEventListener("blur", close);
-    window.addEventListener("scroll", close, { capture: true, passive: true });
+    window.addEventListener("scroll", handleScroll, { capture: true, passive: true });
     return () => {
       clearMenuConfirm();
       window.removeEventListener("pointerdown", outside);
       window.removeEventListener("keydown", escape, true);
-      window.removeEventListener("resize", close);
+      window.removeEventListener("resize", positionMenu);
       window.removeEventListener("blur", close);
-      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("scroll", handleScroll, true);
     };
   }, [menu]);
 
@@ -631,6 +670,10 @@ export function ComposerQueue({
     return rows;
   }, [rows, pendingReorder, signature]);
 
+  const visibleRows = effectiveRows.filter((entry) => (
+    entry.pending || !isOptimisticSteerActive(sessionId, "token" in entry ? entry.token : null, entry.requestId)
+  ));
+
   const remove = (originalIdx: number) => {
     if (!actionsEnabled || !bridge.enabled || bridge.busy) return;
     if (confirmTimer.current) clearTimeout(confirmTimer.current);
@@ -660,10 +703,10 @@ export function ComposerQueue({
       data-pi-native-queue="true"
       aria-label={goalVisible ? "排队消息和进行中的目标" : "排队消息"}
       aria-busy={syncStatus === "loading" || undefined}
-      hidden={!rows.length && !goalVisible && syncStatus === "ready" && !errorMessage}
+      hidden={!visibleRows.length && !goalVisible && syncStatus === "ready" && !errorMessage}
       style={{ "--queue-max-height": `${queueResizer.width}px` } as React.CSSProperties}
     >
-      {rows.length > 0 && (
+      {visibleRows.length > 0 && (
         <div
           className={`pi-enh-queue-resizer${queueResizer.isResizing ? " pi-enh-queue-resizing" : ""}`}
           title="双击恢复默认高度；拖动调整队列高度"
@@ -675,17 +718,17 @@ export function ComposerQueue({
       {syncStatus !== "ready" && (
         <div role="status" className="px-3 py-1 text-[11px] text-text-muted">
           {syncStatus === "error"
-            ? rows.length
+            ? visibleRows.length
               ? "队列暂未同步，已保留上次显示"
               : "队列暂未同步"
-            : rows.length
+            : visibleRows.length
               ? "正在核对排队消息…"
               : "正在同步排队消息…"}
         </div>
       )}
-      {(rows.length > 0 || goalVisible) && <div className="chat-composer-stack-frame" data-has-queue={rows.length > 0 ? "true" : undefined}>
+      {(visibleRows.length > 0 || goalVisible) && <div className="chat-composer-stack-frame" data-has-queue={visibleRows.length > 0 ? "true" : undefined}>
       <div ref={listRef} className="pi-enh-queue-list chat-composer-stack-list">
-        {effectiveRows.map((entry, renderIndex) => {
+        {visibleRows.map((entry, renderIndex) => {
           const originalIndex = rows.indexOf(entry);
           const images: Image[] =
             entry.backup?.images ??
@@ -711,7 +754,7 @@ export function ComposerQueue({
             !disabled &&
             !isMenuOpen &&
             bridge.reorder &&
-            entries.filter((row) => row.kind === entry.kind).length > 1;
+            visibleRows.filter((row) => !row.pending && row.kind === entry.kind).length > 1;
 
           const isDragging = dragView?.index === renderIndex;
           const isMoved = dragView?.moved ?? false;
@@ -779,7 +822,7 @@ export function ComposerQueue({
                       e.preventDefault();
                       if (!sortable) return;
                       const targetRenderIndex = renderIndex + (e.key === "ArrowUp" ? -1 : 1);
-                      const targetEntry = effectiveRows[targetRenderIndex];
+                      const targetEntry = visibleRows[targetRenderIndex];
                       if (targetEntry && targetEntry.kind === entry.kind) {
                         const targetOriginalIndex = rows.indexOf(targetEntry);
                         if (targetOriginalIndex !== -1 && originalIndex !== -1) {
@@ -1060,7 +1103,6 @@ export function ComposerQueue({
               type="button"
               role="menuitem"
               className={menuConfirmDelete ? "pi-enh-queue-delete-confirming" : undefined}
-              style={menuConfirmDelete ? { color: "#ef4444", background: "color-mix(in srgb, #ef4444 12%, transparent)" } : undefined}
               onClick={() => {
                 if (!actionsEnabled || !bridge.enabled || bridge.busy) return;
                 if (menuConfirmDelete) {

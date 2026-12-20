@@ -1,13 +1,8 @@
 import dynamic from "next/dynamic";
-import { useState, type Dispatch, type ReactNode, type RefObject, type SetStateAction, type UIEvent } from "react";
+import type { Dispatch, ReactNode, RefObject, SetStateAction, UIEvent } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { RecentSection, SidebarListMode } from "@/lib/session-recent-sort";
 import { saveRecentCollapsed } from "@/lib/session-recent-sort";
-import {
-  deriveWorkingShelfRows,
-  loadWorkingShelfExpanded,
-  saveWorkingShelfExpanded,
-} from "@/lib/t3code-working-shelf";
 import type { SessionInfo } from "@/lib/types";
 import type { groupWorkgroupSidebarFamilies } from "@/lib/workgroup-sidebar";
 import { EXPLORER_PANE_MIN_HEIGHT, SESSION_PANE_MIN_HEIGHT, type ProjectSelection } from "./SessionSidebarPrimitives";
@@ -64,7 +59,6 @@ export interface SessionSidebarSessionListProps {
   listMode: SidebarListMode;
   recentDateGroups: Array<{ section: RecentSection; families: Family[] }>;
   sessionFamilies: Family[];
-  workingFamilies: Family[];
   recentCollapsed: Set<RecentSection>;
   setRecentCollapsed: Dispatch<SetStateAction<Set<RecentSection>>>;
   collapsedWorkgroups: Set<string>;
@@ -110,7 +104,6 @@ export function SessionSidebarSessionList(props: SessionSidebarSessionListProps)
     listMode,
     recentDateGroups,
     sessionFamilies,
-    workingFamilies,
     recentCollapsed,
     setRecentCollapsed,
     collapsedWorkgroups,
@@ -133,24 +126,6 @@ export function SessionSidebarSessionList(props: SessionSidebarSessionListProps)
     sessionPaneSeparatorProps,
   } = props;
 
-  const [workingShelfExpanded, setWorkingShelfExpanded] = useState<boolean>(() =>
-    loadWorkingShelfExpanded(),
-  );
-  const toggleWorkingShelf = () => {
-    setWorkingShelfExpanded((prev) => {
-      const next = !prev;
-      saveWorkingShelfExpanded(next);
-      return next;
-    });
-  };
-  const visibleWorkingFamilies = listMode === "projects"
-    ? deriveWorkingShelfRows({
-        workingFamilies,
-        workingShelfExpanded,
-        selectedSessionId,
-      })
-    : [];
-
   const sessionListContent = (
     <div
       ref={listScrollRef}
@@ -171,7 +146,7 @@ export function SessionSidebarSessionList(props: SessionSidebarSessionListProps)
           {t("sidebar.loading")}
         </div>
       )}
-      {!loading && !error && (listMode === "recent" ? recentDateGroups.length === 0 : sessionFamilies.length === 0 && workingFamilies.length === 0) && (
+      {!loading && !error && (listMode === "recent" ? recentDateGroups.length === 0 : sessionFamilies.length === 0) && (
         <div style={{ padding: "16px 14px", color: "var(--text-muted)", fontSize: 12 }}>
           {t("sidebar.noSessions")}
         </div>
@@ -335,73 +310,6 @@ export function SessionSidebarSessionList(props: SessionSidebarSessionListProps)
             );
           })}
         </div>
-      )}
-      {listMode === "projects" && workingFamilies.length > 0 && (
-        <section
-          data-testid="sidebar-working-header"
-          data-awp-working-shelf="true"
-          data-expanded={workingShelfExpanded ? "true" : "false"}
-          aria-label="Working"
-          className="awp-working-shelf"
-          style={{ marginTop: "auto", flex: "0 0 auto" }}
-        >
-          <button
-            type="button"
-            data-testid="sidebar-working-shelf-toggle"
-            aria-expanded={workingShelfExpanded}
-            onClick={toggleWorkingShelf}
-            className="awp-working-shelf-toggle"
-          >
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-              className="awp-working-shelf-chevron"
-              style={{
-                transform: workingShelfExpanded ? "rotate(90deg)" : "rotate(0deg)",
-              }}
-            >
-              <path d="M6 3.5L10.5 8L6 12.5" />
-            </svg>
-            <span className="awp-working-shelf-dot" aria-hidden="true" />
-            <span className="awp-working-shelf-label">Working</span>
-            <span className="awp-working-shelf-count">{workingFamilies.length}</span>
-          </button>
-          {visibleWorkingFamilies.length > 0 && (
-            <div className="awp-working-shelf-rows" data-testid="sidebar-working-shelf-rows">
-              {visibleWorkingFamilies.map((family) => {
-                const familySessions = [family.root, ...family.subagents];
-                const displaySession = family.latestModified === family.root.modified
-                  ? family.root
-                  : { ...family.root, modified: family.latestModified };
-                return (
-                  <div
-                    key={family.root.id}
-                    onFocus={() => setFocusedSessionId(family.root.id)}
-                    onBlur={() => setFocusedSessionId(null)}
-                  >
-                    {renderSessionItem({
-                      key: family.root.id,
-                      session: displaySession,
-                      isSelected: familySessions.some((session) => session.id === selectedSessionId),
-                      isRunning: familySessions.some((session) => runningSessionIds.has(session.id)),
-                      waitingInfo: waitingSessions[displaySession.id] || familySessions.map((s) => waitingSessions[s.id]).find(Boolean),
-                      isUnread: familySessions.some((session) => unreadSessionIds.has(session.id)),
-                      onClick: () => handleSelectSessionFromList(family.root),
-                      onPrefetch: (immediate) => handlePrefetchSession(family.root, immediate),
-                    })}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </section>
       )}
     </div>
   );

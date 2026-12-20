@@ -20,11 +20,13 @@ import type { ImageContent, TextContent, UserMessage } from "@/lib/types";
 import {
   SafeMarkdownBody,
   formatTime,
+  parseSerializedQuoteBlocks,
   replaceUserMessageText,
   stripDimensionNotes,
   stripSerializedAnnotationBlocks,
   useMessageCopy,
 } from "./message-view-helpers";
+import { InlineQuoteChip } from "../InlineQuoteChip";
 
 const USER_MESSAGE_COLLAPSED_HEIGHT = 128;
 const USER_MESSAGE_COLLAPSE_THRESHOLD = 148;
@@ -52,6 +54,7 @@ export const UserMessageView = memo(function UserMessageView({ message, cwd, ses
   const [isExpanded, setIsExpanded] = useState(false);
   const [isCollapsible, setIsCollapsible] = useState(false);
   const textContentRef = useRef<HTMLDivElement | null>(null);
+  const bubbleRef = useRef<HTMLDivElement | null>(null);
   const [animateSendEnter, setAnimateSendEnter] = useState(() => {
     const ts = typeof message.timestamp === "number" ? message.timestamp : 0;
     return ts > 0 && Math.abs(Date.now() - ts) < 1500;
@@ -76,15 +79,17 @@ export const UserMessageView = memo(function UserMessageView({ message, cwd, ses
   }, [rawContent]);
   const content = composerFilePasteEnabled ? parsedMessageContent.cleanText : rawContent;
   const fileAttachments = composerFilePasteEnabled ? parsedMessageContent.attachments : [];
+  const parsedQuotes = useMemo(() => parseSerializedQuoteBlocks(content), [content]);
+  const displayContent = parsedQuotes.quotes.length > 0 ? parsedQuotes.body : content;
 
   const imageBlocks: ImageContent[] =
     typeof message.content === "string"
       ? []
       : message.content.filter((b): b is ImageContent => b.type === "image");
 
-  const skill = useMemo(() => parseSkillExpansion(content), [content]);
-  const commandText = skill ? skillExpansionToCommand(content) : null;
-  const userText = skill ? skill.args : content;
+  const skill = useMemo(() => parseSkillExpansion(displayContent), [displayContent]);
+  const commandText = skill ? skillExpansionToCommand(displayContent) : null;
+  const userText = skill ? skill.args : displayContent;
   const segments = useMemo(() => splitSessionReferences(userText), [userText]);
 
   useLayoutEffect(() => {
@@ -105,6 +110,19 @@ export const UserMessageView = memo(function UserMessageView({ message, cwd, ses
   }, [userText, skill, segments.length]);
 
   const isCollapsed = isCollapsible && !isExpanded;
+
+  useEffect(() => {
+    if (!isExpanded || !isCollapsible) return;
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target) return;
+      if (bubbleRef.current?.contains(target)) return;
+      if (target.closest(".pi-enh-quote-bar, [data-pi-native-selection-toolbar=\"true\"]")) return;
+      setIsExpanded(false);
+    };
+    document.addEventListener("pointerdown", handleOutsidePointerDown, true);
+    return () => document.removeEventListener("pointerdown", handleOutsidePointerDown, true);
+  }, [isExpanded, isCollapsible]);
 
   const time = formatTime(message.timestamp);
   const canFork = !!entryId && !!onFork && (message.forkable ?? true);
@@ -344,7 +362,19 @@ export const UserMessageView = memo(function UserMessageView({ message, cwd, ses
       {(!imageBlocks.length || Boolean(content) || fileAttachments.length > 0 || Boolean(commandText)) && (
       <div style={{ display: "flex", alignItems: "flex-end", gap: 6, maxWidth: "85%" }}>
         <div
+          ref={bubbleRef}
           data-user-message-bubble="true"
+          data-user-message-collapsed={isCollapsed ? "true" : undefined}
+          data-user-message-expanded={isCollapsible && isExpanded ? "true" : undefined}
+          title={isCollapsed ? "点击展开" : undefined}
+          onClick={(event) => {
+            if (!isCollapsed) return;
+            const target = event.target as HTMLElement | null;
+            if (target?.closest("a, button, summary, input, textarea, select, [role=\"button\"]")) return;
+            const selectedText = window.getSelection()?.toString() ?? "";
+            if (selectedText.trim().length > 0) return;
+            setIsExpanded(true);
+          }}
           style={{
             flex: 1,
             minWidth: 0,
@@ -356,6 +386,7 @@ export const UserMessageView = memo(function UserMessageView({ message, cwd, ses
             lineHeight: 1.6,
             color: "var(--user-fg, var(--text))",
             wordBreak: "break-word",
+            cursor: isCollapsed ? "pointer" : undefined,
           }}
         >
           <div style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>
@@ -368,14 +399,34 @@ export const UserMessageView = memo(function UserMessageView({ message, cwd, ses
                 <MarkdownBody localPathActions sessionId={sessionId ?? null} className="markdown-user-message" cwd={cwd} onOpenFile={onOpenFile}>{skill.content}</MarkdownBody>
               </ExpandableBlock>
             )}
-            {segments.length > 0 && (
-              <>
-                <div
-                  ref={textContentRef}
-                  data-user-message-text-wrap="true"
-                  className={`awp-user-bubble-collapsible${isCollapsed ? " is-collapsed" : ""}`}
-                  style={isCollapsed ? { maxHeight: USER_MESSAGE_COLLAPSED_HEIGHT } : undefined}
-                >
+            {(segments.length > 0 || parsedQuotes.quotes.length > 0) && (
+              <div
+                ref={textContentRef}
+                data-user-message-text-wrap="true"
+                className={`awp-user-bubble-collapsible${isCollapsed ? " is-collapsed" : ""}`}
+                style={isCollapsed ? { maxHeight: USER_MESSAGE_COLLAPSED_HEIGHT } : undefined}
+              >
+                {parsedQuotes.quotes.length > 0 ? (
+                  <div className="awp-user-bubble-inline-quote-flow">
+                    <span className="awp-inline-quote-chips-inline" data-testid="user-bubble-inline-quotes">
+                      {parsedQuotes.quotes.map((q, qIdx) => (
+                        <InlineQuoteChip
+                          key={`bubble-quote-${q.index}-${qIdx}`}
+                          quote={q.text}
+                          comment={q.comment}
+                          variant="bubble"
+                          index={qIdx}
+                          maxChars={26}
+                        />
+                      ))}
+                    </span>
+                    {segments.map((segment, index) => (
+                      segment.kind === "reference"
+                        ? <SessionReferenceBlock key={`reference-${index}`} reference={segment} />
+                        : <SafeMarkdownBody key={`text-${index}`} localPathActions sessionId={sessionId ?? null} className="markdown-user-message awp-user-bubble-scroll" cwd={cwd} onOpenFile={onOpenFile}>{segment.text}</SafeMarkdownBody>
+                    ))}
+                  </div>
+                ) : (
                   <div style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}>
                     {segments.map((segment, index) => (
                       segment.kind === "reference"
@@ -383,42 +434,8 @@ export const UserMessageView = memo(function UserMessageView({ message, cwd, ses
                         : <SafeMarkdownBody key={`text-${index}`} localPathActions sessionId={sessionId ?? null} className="markdown-user-message awp-user-bubble-scroll" cwd={cwd} onOpenFile={onOpenFile}>{segment.text}</SafeMarkdownBody>
                     ))}
                   </div>
-                </div>
-                {isCollapsible && (
-                  <div className="awp-user-bubble-toggle-row">
-                    <button
-                      type="button"
-                      data-user-message-toggle="true"
-                      className="awp-user-bubble-toggle"
-                      aria-expanded={isExpanded}
-                      aria-label={isExpanded ? "收起消息" : "展开消息"}
-                      title={isExpanded ? "收起消息" : "展开消息"}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setIsExpanded((prev) => !prev);
-                      }}
-                    >
-                      <svg
-                        width="14"
-                        height="14"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2.2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                        style={{
-                          transform: isExpanded ? "rotate(180deg)" : "rotate(0deg)",
-                          transition: "transform 160ms ease",
-                        }}
-                      >
-                        <polyline points="6 9 12 15 18 9" />
-                      </svg>
-                    </button>
-                  </div>
                 )}
-              </>
+              </div>
             )}
           </div>
         </div>
