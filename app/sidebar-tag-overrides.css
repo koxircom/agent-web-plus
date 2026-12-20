@@ -401,15 +401,16 @@ html:not(.dark) .pi-enh-odoo-addon-popover-detail {
   }
 }
 
-/* --- Sidebar Scrollbar Hit Area & Narrow Resize Handle (v1.51.62) ---
- * Keep the visible thumb sleek (~6px) while widening the grabbable track to 14px
- * via transparent border + content-box clip. Shift the sidebar resize handle
- * strictly outside (to the right of) the sidebar scrollbar (margin-left: 0) and
- * narrow its hit zone to 6px so it never intercepts scrollbar grabs.
+/* --- Sidebar Scrollbar Width & Narrow Resize Handle (v1.52.14) ---
+ * Match the compact touch rail from the mobile sidebar (6px rail with a 4px
+ * content-box pill) on fine pointers as well, replacing the previous 14px
+ * track. Keep the sidebar resize handle strictly outside (to the right of)
+ * the sidebar scrollbar (margin-left: 0) and narrow its hit zone to 6px so it
+ * never intercepts scrollbar grabs.
  */
 @media (pointer: fine) {
   [data-pi-native-session-scroll]::-webkit-scrollbar {
-    width: 14px;
+    width: 6px;
   }
   [data-pi-native-session-scroll]::-webkit-scrollbar-track {
     background: transparent;
@@ -417,7 +418,7 @@ html:not(.dark) .pi-enh-odoo-addon-popover-detail {
   [data-pi-native-session-scroll]::-webkit-scrollbar-thumb {
     background-color: transparent;
     background-clip: content-box;
-    border: 4px solid transparent;
+    border: 1px solid transparent;
     border-radius: 999px;
     min-height: 28px;
   }

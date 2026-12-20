@@ -2944,6 +2944,24 @@ span.token.table {
 }
 
 /* Actions share the first row; connection status owns the full second row. */
+/* v1.52.14: align the sidebar header controls with the topbar sidebar toggle
+   (desktop header top padding 4px puts both row centers at y=20px), and let
+   the workspace picker span the same width as the session rows (6px margins). */
+.pi-native-sidebar-header {
+  padding: 12px 10px 8px;
+  border-bottom: none;
+  flex-shrink: 0;
+}
+@media (min-width: 641px) {
+  .pi-native-sidebar-header {
+    padding-top: 4px;
+  }
+}
+.pi-native-workspace-picker {
+  position: relative;
+  margin-left: -4px;
+  margin-right: -4px;
+}
 .pi-native-sidebar-header-toolbar {
   container-type: inline-size;
   container-name: pi-sidebar-header;

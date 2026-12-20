@@ -3,6 +3,14 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.14] - 2026-12-20
+
+### Changed
+- **侧栏细节对齐**：桌面端侧栏顶部控制行（Pi 品牌/引擎切换、新建、搜索、排序）上移 8px，与主区域顶栏的侧边栏折叠按钮中心对齐；工作区/项目下拉框左右各扩展 4px，与下方会话列表项（左右 6px 边距）等宽；侧栏会话列表滚动条在桌面指针设备上改为与手机端一致的 6px 轨道与 4px content-box 滑块（原 14px 轨道 + 6px 滑块），收窄侧栏右侧滚动条区域。
+
+### Tests
+- 更新 `components/SidebarScrollbar.regression.test.mjs`，新增 `tests/v15214-sidebar-detail-alignment.test.mjs`。
+
 ## [1.52.13] - 2026-12-20
 
 ### Fixed

@@ -1648,8 +1648,8 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       )}
       {/* Header */}
       <div
+        className="pi-native-sidebar-header"
         style={{
-          padding: "12px 10px 8px",
           borderBottom: "none",
           flexShrink: 0,
         }}
@@ -1672,7 +1672,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         {batchModeError && <div role="alert" style={{ padding: "5px 10px", color: "#f87171", fontSize: 11, overflowWrap: "anywhere" }}>{batchModeError}</div>}
 
         {/* CWD picker */}
-        <div ref={dropdownRef} data-pi-native-workspace-picker="true" data-pi-workspace-hover={workspaceHoverEnabled ? "true" : undefined} style={{ position: "relative" }}>
+        <div ref={dropdownRef} className="pi-native-workspace-picker" data-pi-native-workspace-picker="true" data-pi-workspace-hover={workspaceHoverEnabled ? "true" : undefined}>
           <button data-pi-native-project-status="true" data-pi-enh-current-project={selectedProject?.key || ""}
             onClick={() => setDropdownOpen((v) => !v)}
             title={selectedProject?.root ?? selectedCwd ?? ""}
