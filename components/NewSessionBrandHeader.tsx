@@ -575,6 +575,8 @@ export function NewSessionBrandHeader({
   }, [executionEngine, codexStatus, connectionId]);
 
   const getReleaseLabel = releaseNotesLabel ?? ((version: string) => t("appUpdate.releaseNotes", { version }));
+  // 输入框卡片圆角 18px：上方信息栏左右各内缩同等距离，对齐输入框顶部直线段两端。
+  const composerTopStraightInset = 18;
   const isPending = codexStatus === undefined && activeCodexStatus === null;
   const installedCodexVersion = activeCodexStatus?.installedVersion ?? activeCodexStatus?.currentVersion ?? null;
   const isSelfReportedRunningOnly =
@@ -595,8 +597,8 @@ export function NewSessionBrandHeader({
       data-pi-native-version-header="true"
       className="w-full"
       style={{
-        flex: "1 0 auto",
-        minHeight: "100%",
+        flex: "1 1 auto",
+        minHeight: 0,
         display: "flex",
         flexDirection: "column",
         justifyContent: "flex-end",
@@ -610,11 +612,11 @@ export function NewSessionBrandHeader({
       <div
         data-pi-element="hero-ambient-watermark"
         aria-hidden="true"
+        className="pi-new-session-watermark"
         style={{
           flex: "1 1 auto",
           width: "100%",
           minHeight: isMobile ? 96 : 156,
-          display: "flex",
           alignItems: "center",
           justifyContent: "center",
           padding: isMobile ? "12px 20px 24px" : "24px 32px 44px",
@@ -656,7 +658,9 @@ export function NewSessionBrandHeader({
           width: "100%",
           maxWidth: `calc(var(--chat-content-max-width, 820px) + ${isMobile ? 16 : 32 + Math.max(0, columnEndInset)}px)`,
           margin: "0 auto",
-          padding: isMobile ? "8px 8px 8px" : `10px ${16 + Math.max(0, columnEndInset)}px 8px 16px`,
+          padding: isMobile
+            ? `8px ${8 + composerTopStraightInset}px`
+            : `10px ${16 + composerTopStraightInset + Math.max(0, columnEndInset)}px 8px ${16 + composerTopStraightInset}px`,
           boxSizing: "border-box",
           display: "flex",
           alignItems: "flex-end",

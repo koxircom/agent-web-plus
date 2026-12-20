@@ -1513,8 +1513,6 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
               minHeight: 0,
               flexDirection: "column",
               alignItems: "center",
-              justifyContent: "center",
-              padding: isMobile ? "16px 0 0" : "24px 0 0",
               overflowY: "auto",
             }}
           >

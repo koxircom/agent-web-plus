@@ -1763,3 +1763,25 @@ button[data-pi-native-stop-owner="true"][aria-busy="true"] {
     padding-left: 34px !important;
   }
 }
+
+/* 新会话页 hero：无键盘时内容垂直居中；键盘打开时收起大标题水印并贴底，
+   避免输入框上方信息栏（引擎/项目/版本号）被压缩裁切或遮挡。 */
+.pi-new-session-watermark {
+  display: flex;
+}
+[data-pi-new-session-hero="true"] {
+  justify-content: center;
+  padding: 24px 0 0;
+}
+@media (max-width: 640px) {
+  [data-pi-new-session-hero="true"] {
+    padding: 16px 0 0;
+  }
+}
+html[data-keyboard-open] [data-pi-new-session-hero="true"] {
+  justify-content: flex-end;
+  padding-top: 0;
+}
+html[data-keyboard-open] .pi-new-session-watermark {
+  display: none;
+}

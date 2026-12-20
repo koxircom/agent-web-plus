@@ -3,6 +3,12 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.19] - 2026-12-20
+
+### Fixed
+- **新会话页键盘弹出遮挡修复**：键盘打开时收起大标题水印并让上方信息栏（引擎/项目/版本号）贴底完整显示；移除 `NewSessionBrandHeader` 的 `minHeight:100%` 百分比溢出，避免输入框上方的信息栏被压缩裁切或与输入框重叠。
+- **新会话页信息栏宽度对齐**：`hero-bottom-bar` 左右内边距各增加输入框圆角半径 18px（桌面 34px / 移动 26px），使引擎、项目、复制按钮与版本号列的两侧边缘对齐输入框顶部直线段两端，而不是输入框最外侧宽度。
+
 ## [1.52.18] - 2026-12-20
 
 ### Changed

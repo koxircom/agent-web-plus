@@ -98,6 +98,20 @@ test('the native welcome version subtree rejects old enhancement ownership', () 
   assert.doesNotMatch(source, /syncStandaloneVersionDom|syncPiAgentUpdateBadge/);
 });
 
+test('hero bottom bar aligns with composer top straight edge and yields to keyboard', () => {
+  const desktopHtml = render({ isMobile: false, columnEndInset: 0 });
+  assert.match(desktopHtml, /data-pi-element="hero-bottom-bar"[^>]*max-width:calc\(var\(--chat-content-max-width, 820px\) \+ 32px\)/);
+  assert.match(desktopHtml, /data-pi-element="hero-bottom-bar"[^>]*padding:10px 34px 8px 34px/);
+  assert.match(desktopHtml, /data-pi-element="new-session-brand-header"[^>]*flex:1 1 auto;min-height:0/);
+  const mobileHtml = render({ isMobile: true });
+  assert.match(mobileHtml, /data-pi-element="hero-bottom-bar"[^>]*max-width:calc\(var\(--chat-content-max-width, 820px\) \+ 16px\)/);
+  assert.match(mobileHtml, /data-pi-element="hero-bottom-bar"[^>]*padding:8px 26px/);
+  const composerCss = fs.readFileSync(new URL('../app/composer.css', import.meta.url), 'utf8');
+  assert.match(composerCss, /html\[data-keyboard-open\] \[data-pi-new-session-hero="true"\]\s*\{\s*justify-content:\s*flex-end;\s*padding-top:\s*0;/);
+  assert.match(composerCss, /\.pi-new-session-watermark\s*\{\s*display:\s*flex;/);
+  assert.match(composerCss, /html\[data-keyboard-open\] \.pi-new-session-watermark\s*\{\s*display:\s*none;/);
+});
+
 test('both engines share the unified ambient watermark hero header bottom-aligned with versions', () => {
   for (const executionEngine of ['pi', 'codex', 'acp']) {
     const html = render({ executionEngine });
