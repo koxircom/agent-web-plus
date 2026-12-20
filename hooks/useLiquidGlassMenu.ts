@@ -138,7 +138,7 @@ export function useLiquidGlassMenu({
 
     const placePill = (target: HTMLElement | null, immediate: boolean) => {
       if (!pill) return;
-      if (!target || !listEl.contains(target)) {
+      if (!target || !listEl.contains(target) || target.classList.contains("is-confirming")) {
         pill.style.opacity = "0";
         return;
       }
@@ -152,24 +152,26 @@ export function useLiquidGlassMenu({
       const scaleY = listEl.offsetHeight > 0 ? listRect.height / listEl.offsetHeight : 1;
       const safeScaleX = Number.isFinite(scaleX) && scaleX > 0.1 ? scaleX : 1;
       const safeScaleY = Number.isFinite(scaleY) && scaleY > 0.1 ? scaleY : 1;
-      const top = (itemRect.top - listRect.top) / safeScaleY - listEl.clientTop + listEl.scrollTop;
-      const left = (itemRect.left - listRect.left) / safeScaleX - listEl.clientLeft + listEl.scrollLeft;
-      const width = itemRect.width / safeScaleX;
-      const height = itemRect.height / safeScaleY;
+      const top = Math.round((itemRect.top - listRect.top) / safeScaleY - listEl.clientTop + listEl.scrollTop);
+      const left = Math.round((itemRect.left - listRect.left) / safeScaleX - listEl.clientLeft + listEl.scrollLeft);
+      const width = Math.round(itemRect.width / safeScaleX);
+      const height = Math.round(itemRect.height / safeScaleY);
 
-      if (immediate || reduced) {
+      if (immediate) {
         pill.style.transition = "none";
       } else {
-        // Clear inline override so CSS rules govern either silky 70ms scrub or 330ms idle glide.
+        // Keep the subtle sliding hover highlight flowing smoothly even when OS
+        // reduced-motion disables panel parallax float (common on Windows).
         pill.style.transition = "";
       }
+      pill.dataset.awpPlaced = "1";
       pill.style.width = `${width}px`;
       pill.style.height = `${height}px`;
       pill.style.transform = `translate3d(${left}px, ${top}px, 0)`;
       pill.style.opacity = "1";
 
-      if (immediate && !reduced) {
-        // Commit immediate snap without fly-in, then re-enable CSS transition next frame.
+      if (immediate) {
+        // Commit immediate snap without fly-in from (0,0), then re-enable CSS glide next frame.
         void pill.offsetHeight;
         cancelAnimationFrame(rafEnableTransition);
         rafEnableTransition = requestAnimationFrame(() => {
@@ -222,8 +224,9 @@ export function useLiquidGlassMenu({
 
     const updateHovered = (item: HTMLElement | null, immediate = false) => {
       if (item && item !== hoveredItem) {
+        const firstShow = hoveredItem === null && pill?.dataset.awpPlaced !== "1";
         hoveredItem = item;
-        placePill(item, immediate);
+        placePill(item, immediate || firstShow);
       }
     };
 

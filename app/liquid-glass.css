@@ -66,8 +66,15 @@
     0 4px 16px rgba(0, 0, 0, 0.36) !important;
   translate: 0 var(--awp-lg-dy, 0px);
   transition: translate var(--awp-lg-duration) var(--awp-lg-ease);
-  animation: awp-lg-panel-enter var(--awp-lg-duration) var(--awp-lg-jelly-ease) both;
-  will-change: transform, opacity;
+  animation: awp-lg-panel-enter var(--awp-lg-duration) var(--awp-lg-jelly-ease) backwards;
+}
+
+/* Keep Windows 1x/1.25x DPR menus crisp by raising backing opacity slightly. */
+@media (max-resolution: 1.25dppx) {
+  :root[data-theme="dark"] :is(.sidebar-menu, .pi-native-session-menu, [data-pi-native-model-menu="true"]),
+  :root[data-theme="black"] :is(.sidebar-menu, .pi-native-session-menu, [data-pi-native-model-menu="true"]) {
+    --awp-lg-opacity: 0.86;
+  }
 }
 
 /* Subtle frosted grain texture (zero feDisplacementMap refraction) */
@@ -198,10 +205,10 @@
   border: 1px solid rgba(0, 0, 0, 0.05);
   box-sizing: border-box;
   transition:
-    transform 330ms cubic-bezier(0.22, 1, 0.36, 1),
-    width 330ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 330ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 180ms ease;
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms ease;
   will-change: transform, width, height, opacity;
 }
 
@@ -712,10 +719,8 @@ html.dark .pi-enh-quote-bar,
 }
 
 /* ----------------------------------------------------------------------------
- * 12. Armed Confirm-Delete R1 Coral-Red Styling (v1.51.54)
- *     Overrides both globals.css solid #dc2626 and liquid-glass transparent
- *     menuitem rules so the armed confirm-delete row displays a subtle coral
- *     tint, razor-sharp 0.5px hairline border, and crisp #ff6961 text/icon.
+ * 12. Armed Confirm-Delete Crisp Crimson Styling (v1.52.6)
+ *     Solid crimson gradient fill with pure white label & icon.
  * ---------------------------------------------------------------------------- */
 
 :root[data-theme="dark"] [data-awp-lg-list="true"] .pi-native-session-menu-item.is-danger.is-confirming,
@@ -723,11 +728,12 @@ html.dark .pi-enh-quote-bar,
 :root[data-theme="dark"] .pi-native-session-menu-item.is-danger.is-confirming,
 :root[data-theme="black"] .pi-native-session-menu-item.is-danger.is-confirming,
 .pi-native-session-menu-item.is-danger.is-confirming {
-  background: rgba(255, 69, 58, 0.16) !important;
+  background: linear-gradient(180deg, #e53935 0%, #c81e1e 100%) !important;
   border: none !important;
-  border-radius: 10px !important;
-  box-shadow: inset 0 0 0 0.5px rgba(255, 69, 58, 0.34) !important;
-  color: #ff6961 !important;
+  border-radius: 9px !important;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.24), 0 2px 8px rgba(220, 38, 38, 0.34) !important;
+  color: #ffffff !important;
+  font-weight: 500 !important;
 }
 
 :root[data-theme="dark"] [data-awp-lg-list="true"] .pi-native-session-menu-item.is-danger.is-confirming:is(:hover, :active, :focus-visible),
@@ -735,11 +741,11 @@ html.dark .pi-enh-quote-bar,
 :root[data-theme="dark"] .pi-native-session-menu-item.is-danger.is-confirming:is(:hover, :active, :focus-visible),
 :root[data-theme="black"] .pi-native-session-menu-item.is-danger.is-confirming:is(:hover, :active, :focus-visible),
 .pi-native-session-menu-item.is-danger.is-confirming:is(:hover, :active, :focus-visible) {
-  background: rgba(255, 69, 58, 0.24) !important;
+  background: linear-gradient(180deg, #ef4444 0%, #dc2626 100%) !important;
   border: none !important;
-  border-radius: 10px !important;
-  box-shadow: inset 0 0 0 0.5px rgba(255, 69, 58, 0.42) !important;
-  color: #ff6961 !important;
+  border-radius: 9px !important;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.3), 0 3px 10px rgba(239, 68, 68, 0.42) !important;
+  color: #ffffff !important;
 }
 
 :root[data-theme="dark"] [data-awp-lg-list="true"] .pi-native-session-menu-item.is-danger.is-confirming :is(span, svg, .pi-native-session-menu-icon),
@@ -747,6 +753,6 @@ html.dark .pi-enh-quote-bar,
 :root[data-theme="dark"] .pi-native-session-menu-item.is-danger.is-confirming :is(span, svg, .pi-native-session-menu-icon),
 :root[data-theme="black"] .pi-native-session-menu-item.is-danger.is-confirming :is(span, svg, .pi-native-session-menu-icon),
 .pi-native-session-menu-item.is-danger.is-confirming :is(span, svg, .pi-native-session-menu-icon) {
-  color: #ff6961 !important;
+  color: #ffffff !important;
   stroke: currentColor !important;
 }

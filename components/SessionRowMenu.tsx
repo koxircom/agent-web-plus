@@ -714,7 +714,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     return <button type="button" role="menuitem" data-action={action} key={action}
       title={options.confirming && (action === "delete" || action === "batch-delete") ? `永久删除所选会话${deleteIncludesChildren ? "及子会话" : ""}，无法撤销。再次确认才执行。` : options.title}
       aria-label={options.confirming && (action === "delete" || action === "batch-delete") ? `确认永久删除${action === "batch-delete" ? batch.ids.length + "个" : ""}会话${deleteIncludesChildren ? "及子会话" : ""}，无法撤销` : undefined}
-      style={action === "delete" || action === "batch-delete" ? { height: 34, minHeight: 34, whiteSpace: "nowrap" } : undefined}
+      style={action === "delete" || action === "batch-delete" ? { height: 32, minHeight: 32, whiteSpace: "nowrap" } : undefined}
       aria-haspopup={action === "tags" ? "menu" : undefined}
       aria-expanded={action === "tags" ? view === action : undefined}
       onPointerEnter={event => { if (event.pointerType === "mouse" && !busy && !batch.busy && !options.disabled && (action === "tags") && view !== action) { hoverOpen.current = true; setConfirmation(null); handler(); } }}

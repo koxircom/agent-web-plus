@@ -3,6 +3,17 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.6] - 2026-12-20
+
+### Fixed
+- **Windows 菜单流动高亮与字体锐度修复**：`hooks/useLiquidGlassMenu.ts` 在 `prefers-reduced-motion: reduce` 下仅关闭面板视差漂移（`--awp-lg-dy`）并保留 `.awp-lg-pill` 悬停滑动（`220ms`），坐标与尺寸统一 `Math.round` 取整消除亚像素抖动；`app/liquid-glass.css` 将菜单动画 `fill-mode` 改为 `backwards` 并移除常驻 `will-change: transform, opacity`，在 `<=1.25dppx` Windows 屏适当提高毛玻璃背景不透明度；`components/SessionRowMenu.tsx` 将删除项高度统一为 `32px`。
+
+### Changed
+- **美化菜单删除确认态**：将 `.pi-native-session-menu-item.is-danger.is-confirming` 升级为饱满猩红渐变底纹（`#e53935 → #c81e1e`）+ 纯白文字与纯白图标（`#ffffff`），并在 `.is-confirming` 上隐藏 `.awp-lg-pill`。
+
+### Tests
+- 新增 `tests/v1526-win-menu-glide-and-confirm.test.mjs`。
+
 ## [1.52.5] - 2026-12-20
 
 ### Fixed
