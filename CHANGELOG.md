@@ -3,6 +3,18 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.5] - 2026-12-20
+
+### Fixed
+- **P0 修复会话右键菜单贴底溢出与悬停「会话标签」主菜单上跳**：`components/SessionRowMenu.tsx` 改用 `offsetWidth` / `offsetHeight` / `scrollHeight` 测量布局尺寸，主菜单锚点仅在首次打开、视口变化或主菜单自身尺寸变化时重算，切换子菜单不再移动主菜单；`useLiquidGlassMenu` 主菜单 `syncKey` 移除 `view` 依赖，`clampSessionMenu` 与菜单/子菜单统一保留 12px 视口安全边距，并对 `--awp-lg-dy` 浮动位移按剩余视口空间钳制；子菜单独立定位并支持自身 `overflow-y: auto`。
+- **P0 重构「会话标签」子菜单色标并恢复悬停编辑按钮**：彻底移除 Unicode `○`，改为左侧 8px 实心圆润色点 + 右侧 `✓` / `−` 选中标记；修复 `app/globals.css` 误命中 `span:last-child` 导致状态图标被截断的选择器；非批量模式每行恢复 `data-edit-tag="true"` 悬停铅笔编辑按钮并打开现有标签编辑面板，关闭/取消时重置编辑草稿。
+- **P0 全局字体切换为小米 MiSans VF（本地自托管）**：从 `misans@5.0.0` 本地化 56 个 `MiSansVF` 切片 `woff2` 至 `public/fonts/misans/`，重写 CSS 全部 `url()` 为 `/fonts/misans/...` 并通过 `app/layout.tsx` 静态引入，零 CDN 外链并保留 `LICENSE.txt`；`--font-sans` 以 `MiSans VF` 优先，`.markdown-body` 与 `html, body` 改为 `font-weight: 400; letter-spacing: 0;`，`.markdown-body strong` / 标题调整为 `font-weight: 600`，废除 350 字重与挤碎汉字的负字距。
+- **P1 同步修复 `SidebarMenu` 同源越界风险**：`components/SidebarMenu.tsx` 改用 `offsetWidth` / `offsetHeight` 测量，安全边距提升至 12px；`app/sidebar-menu.css` 宽度与最大高度同步扣除 24px。
+
+### Tests
+- 更新 `tests/v1523-image-editor-and-font.test.mjs` 字体断言，新增 `tests/v1525-menu-tags-misans.test.mjs` 覆盖菜单零跳动、色标与编辑按钮、安全边距/浮动钳制及 MiSans 本地零外链与许可证校验。
+- 核查并安全回收 `30141` 遗留 3 条普通 `accepted`（无 `entryId`、无活跃 flight）回执，保留原文/图片文件不删除。
+
 ## [1.52.4] - 2026-12-20
 
 ### Fixed

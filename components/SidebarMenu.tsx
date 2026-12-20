@@ -142,7 +142,7 @@ type ActionItem = Extract<SidebarMenuItem, { type: "item" }>;
 type MenuAction = Pick<ActionItem, "disabled" | "onSelect">;
 
 /** Distance the menu keeps from the edges of the visible viewport. */
-const MENU_MARGIN = 8;
+const MENU_MARGIN = 12;
 /** Gap between a button and the menu it opened. */
 const ANCHOR_GAP = 4;
 const DEFAULT_MENU_WIDTH = 208;
@@ -644,8 +644,10 @@ export function SidebarMenu({
     const position = () => {
       const current = anchorRef.current;
       if (!current) return;
-      const rect = surface.getBoundingClientRect();
-      const { left, top } = placeSidebarMenu(current, { width: rect.width, height: rect.height }, {
+      // Layout sizes ignore the panel's liquid-glass scale/translate animation.
+      const width = surface.offsetWidth || DEFAULT_MENU_WIDTH;
+      const height = surface.offsetHeight;
+      const { left, top } = placeSidebarMenu(current, { width, height }, {
         left: viewport?.offsetLeft ?? 0,
         top: viewport?.offsetTop ?? 0,
         width: viewport?.width ?? window.innerWidth,

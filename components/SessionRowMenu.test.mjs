@@ -45,8 +45,14 @@ test('touch release guard covers all menu actions without delaying keyboard acti
 });
 test('viewport changes refit the menu, and copy-link closes immediately without extra menu banner', () => {
   assert.match(menu, /window\.visualViewport/);
-  assert.match(menu, /viewport\?\.addEventListener\("resize", fit\)/);
-  assert.match(menu, /main\.scrollHeight \+ rect\.height - main\.clientHeight/);
+  assert.match(menu, /viewport\?\.addEventListener\("resize", fitMain\)/);
+  assert.match(menu, /viewport\?\.addEventListener\("resize", fitChildren\)/);
+  assert.match(menu, /main\.scrollHeight \+ main\.offsetHeight - main\.clientHeight/);
+  assert.match(menu, /child\.scrollHeight \+ child\.offsetHeight - child\.clientHeight/);
+  assert.doesNotMatch(menu, /getBoundingClientRect\(\)/);
+  assert.match(menu, /syncKey: `\$\{batch\.active \? 1 : 0\}`/);
+  assert.doesNotMatch(menu, /syncKey: `\$\{view\}:\$\{batch\.active/);
+  assert.doesNotMatch(menu, /position\.x, position\.y/);
   assert.doesNotMatch(menu, /const resize = \(\) => onClose\(\)/);
   assert.match(menu, /item\("copy-link", "复制会话链接", "link", \(\) => void perform\(async \(\) => \{ await copyText\(`\$\{location\.origin\}\/\?session=\$\{encodeURIComponent\(id\)\}`\); return true; \}, true\)\)/);
   assert.doesNotMatch(menu, /链接已复制|setFeedback\(|setTimeout\(onClose, 900\)/);

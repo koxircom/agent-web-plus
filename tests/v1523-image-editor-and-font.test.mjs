@@ -45,16 +45,22 @@ test("NativeComposerImageDialog delegates close button to editor top row without
   assert.match(dialogTsx, /galleryLabel=\{items\.length > 1 \?/);
 });
 
-test("Global typography matches Antigravity Inter + Noto Sans SC crisp hierarchy", () => {
+test("Global typography uses self-hosted MiSans VF with crisp 400 body weight", () => {
   const fontSansMatch = globalsCss.match(/--font-sans:\s*([^;]+);/);
   assert.ok(fontSansMatch, "Expected --font-sans token");
   const val = fontSansMatch[1];
+  const idxMiSans = val.indexOf("'MiSans VF'");
   const idxInter = val.indexOf("var(--font-inter)");
-  const idxNoto = val.indexOf("'Noto Sans SC'");
-  const idxHarmony = val.indexOf("'HarmonyOS Sans SC'");
   const idxYahei = val.indexOf("'Microsoft YaHei UI'");
-  assert.ok(idxInter >= 0 && idxNoto > idxInter, "Noto Sans SC must follow Inter");
-  assert.ok(idxHarmony > idxNoto && idxYahei > idxNoto, "Noto Sans SC must precede HarmonyOS/YaHei");
-  assert.match(globalsCss, /\.markdown-body\s*\{[\s\S]*?font-weight:\s*350;/);
-  assert.match(globalsCss, /\.markdown-body strong\s*\{[\s\S]*?font-weight:\s*650;/);
+  assert.ok(idxMiSans >= 0 && idxInter > idxMiSans, "MiSans VF must precede Inter");
+  assert.ok(idxYahei > idxMiSans, "MiSans VF must precede Windows fallback");
+  assert.doesNotMatch(val, /'Noto Sans SC'/);
+  const bodyBlock = globalsCss.match(/\.markdown-body\s*\{([^}]+)\}/)?.[1] || "";
+  assert.match(bodyBlock, /font-weight:\s*400;/);
+  assert.match(bodyBlock, /letter-spacing:\s*0;/);
+  assert.doesNotMatch(bodyBlock, /font-weight:\s*350;/);
+  assert.match(globalsCss, /\.markdown-body strong\s*\{[^}]*font-weight:\s*600;/);
+  const htmlBodyBlock = globalsCss.match(/html,\s*body\s*\{([^}]+)\}/)?.[1] || "";
+  assert.match(htmlBodyBlock, /font-weight:\s*400;/);
+  assert.match(htmlBodyBlock, /letter-spacing:\s*0;/);
 });

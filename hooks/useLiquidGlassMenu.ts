@@ -25,6 +25,8 @@ const DEFAULT_ITEM_SELECTOR =
 const DEFAULT_SELECTED_SELECTOR =
   '[aria-selected="true"], [aria-checked="true"], [aria-current="page"], .is-checked, .is-active';
 
+const PANEL_EDGE_SAFE_MARGIN = 12;
+
 function prefersReducedMotion(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -86,6 +88,7 @@ export function useLiquidGlassMenu({
     let activeScrubItem: HTMLElement | null = null;
     let downItem: HTMLElement | null = null;
     let downPoint: { clientX: number; clientY: number } | null = null;
+    let appliedDy = 0;
     let isScrubbing = false;
     let pendingPointer: { clientX: number; clientY: number } | null = null;
     let suppressNextClickTarget: HTMLElement | null = null;
@@ -231,7 +234,19 @@ export function useLiquidGlassMenu({
       const rawNorm = ((clientY - rect.top) / rect.height) * 2 - 1;
       const clamped = Math.max(-1, Math.min(1, rawNorm));
       const amp = scrubbing ? Math.min(floatAmplitude, 5) : floatAmplitude;
-      const dy = Math.round(clamped * amp * 10) / 10;
+      let dy = Math.round(clamped * amp * 10) / 10;
+      // Never let the damped float push a viewport-clamped panel past its safe edge.
+      const viewport = window.visualViewport;
+      const viewportTop = viewport?.offsetTop ?? 0;
+      const viewportBottom = viewportTop + (viewport?.height ?? window.innerHeight);
+      const baseTop = rect.top - appliedDy;
+      const baseBottom = rect.bottom - appliedDy;
+      const minDy = viewportTop + PANEL_EDGE_SAFE_MARGIN - baseTop;
+      const maxDy = viewportBottom - PANEL_EDGE_SAFE_MARGIN - baseBottom;
+      const lower = Math.max(-amp, minDy);
+      const upper = Math.min(amp, maxDy);
+      dy = lower <= upper ? Math.max(lower, Math.min(upper, dy)) : 0;
+      appliedDy = dy;
       panelEl.style.setProperty("--awp-lg-dy", `${dy}px`);
     };
 
@@ -375,6 +390,7 @@ export function useLiquidGlassMenu({
       activeScrubItem = null;
 
       if (floatAmplitude > 0 && !reduced) {
+        appliedDy = 0;
         panelEl.style.setProperty("--awp-lg-dy", "0px");
       }
 
@@ -434,12 +450,14 @@ export function useLiquidGlassMenu({
     let onPanelPointerReset: (() => void) | null = null;
 
     if (floatAmplitude > 0 && !reduced) {
+      appliedDy = 0;
       panelEl.style.setProperty("--awp-lg-dy", "0px");
       onPanelPointerMove = (event: PointerEvent) => {
         updatePanelNudge(event.clientY, isScrubbing);
       };
       onPanelPointerReset = () => {
         if (!isScrubbing) {
+          appliedDy = 0;
           panelEl.style.setProperty("--awp-lg-dy", "0px");
         }
       };

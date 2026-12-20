@@ -92,6 +92,7 @@ export default function RootLayout({
     <html lang="zh-CN" translate="no" className={`${inter.variable} ${notoSansMono.variable} notranslate`} suppressHydrationWarning>
       <head>
         <meta name="google" content="notranslate" />
+        <link rel="stylesheet" href="/fonts/misans/MiSansVF.css" />
         <script
           dangerouslySetInnerHTML={{
             __html: THEME_INIT_SCRIPT,

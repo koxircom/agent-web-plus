@@ -1,0 +1,12 @@
+{
+  "family": "MiSans VF",
+  "source": "npm misans@5.0.0 (lib/Normal/MiSansVF.min.css)",
+  "upstream": "https://hyperos.mi.com/font/zh/ (Xiaomi MiSans)",
+  "license": "Apache-2.0",
+  "licenseFile": "LICENSE.txt",
+  "weightRange": "150 700",
+  "subsets": 56,
+  "totalWoff2Bytes": 4551884,
+  "selfHosted": true,
+  "notes": "All @font-face url() paths rewritten to /fonts/misans/; zero runtime CDN requests."
+}
