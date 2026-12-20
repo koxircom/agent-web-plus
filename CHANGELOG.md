@@ -3,6 +3,15 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.3] - 2026-12-20
+
+### Changed
+- **重构图片标注/裁剪编辑器为单行极简工具条（任务 1B）**：按确认示意图更新 `components/NativeImageAnnotationEditor.tsx`、`components/NativeImageAnnotationEditor.module.css` 与 `components/NativeComposerImageDialog.tsx`，顶部单行 `48px`（`画笔 | 矩形 | 裁剪` + `● 4px ▾` 样式浮层 + 内联 `×`）、底部单行 `52px`（`撤销 / 清除` + `取消 / ✓ 裁剪 / 保存`），移除常驻提示行与底部状态行并改为 1.2s 悬浮 HUD 胶囊；左右留白 `58px → 10px`，`<=360px` 自动切换纯图标兜底。默认线宽档位对齐示意图为 `细 2px / 中 4px / 粗 8px`（默认 `4px`）。
+- **对齐全局字体至 Antigravity 截图风格**：调整 `app/globals.css` `--font-sans` 将 `'Noto Sans SC'` 置于 CJK 首位（搭配自托管 `Inter` 拉丁），并将 `.markdown-body` 字重调至 `350`、`strong` 调至 `650`；图片编辑器统一继承 `var(--font-sans)`。
+
+### Tests
+- 新增 `tests/v1523-image-editor-and-font.test.mjs`。
+
 ## [1.52.2] - 2026-12-20
 
 ### Fixed

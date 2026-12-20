@@ -1425,7 +1425,7 @@ button.extension-widget-trigger:focus-visible {
 }
 
 :root {
-  --font-sans: var(--font-inter), 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Noto Sans SC', 'HarmonyOS Sans SC', 'Microsoft YaHei UI', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-sans: var(--font-inter), 'Inter', 'Noto Sans SC', 'Noto Sans CJK SC', 'HarmonyOS Sans SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Segoe UI', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', 'Geist Mono', 'SF Mono', 'Cascadia Code', 'Fira Code', var(--font-noto-mono), ui-monospace, Menlo, Consolas, monospace;
   --ow-scrollbar-size: 8px;
   --ow-radius-menu: 13px;
@@ -1459,7 +1459,7 @@ pre, code {
   overflow-x: hidden;
   font-size: calc(14px + var(--chat-font-size-offset, 0px));
   line-height: 1.65;
-  font-weight: 400;
+  font-weight: 350;
   letter-spacing: -0.006em;
   color: var(--text);
   word-break: break-word;
@@ -1517,7 +1517,7 @@ pre, code {
 }
 .markdown-body strong {
   color: var(--pi-session-selected-text, var(--text));
-  font-weight: 620;
+  font-weight: 650;
 }
 .markdown-body em { color: var(--text-muted); }
 .markdown-body a {

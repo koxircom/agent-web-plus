@@ -9,6 +9,7 @@ import {
   type Rect,
 } from "../lib/image-editor-geometry";
 import { drawEditorMark, type EditorMark } from "../lib/image-editor-render";
+import styles from "./NativeImageAnnotationEditor.module.css";
 
 type Replacement = { data: string; mimeType: string; previewUrl: string };
 type Tool = "pen" | "rect" | "crop";
@@ -25,9 +26,9 @@ type HistoryEntry =
   | { kind: "crop"; previousBase: HTMLCanvasElement; previousMarks: EditorMark[] };
 
 const MAX_UNDO_STEPS = 50;
+const HUD_HIDE_MS = 1200;
 const TOOL_STORAGE_KEY = "pi-enh-image-editor-tool";
 const LINE_WIDTH_STORAGE_KEY = "pi-enh-image-editor-line-width";
-const TIPS_STORAGE_KEY = "pi-enh-image-editor-tips-dismissed";
 const COLORS = [
   { value: "#ef4444", label: "红色" },
   { value: "#facc15", label: "黄色" },
@@ -35,10 +36,11 @@ const COLORS = [
   { value: "#ffffff", label: "白色" },
 ];
 const WIDTHS = [
-  { value: 4, label: "细" },
-  { value: 8, label: "中" },
-  { value: 14, label: "粗" },
+  { value: 2, label: "细" },
+  { value: 4, label: "中" },
+  { value: 8, label: "粗" },
 ];
+const DEFAULT_LINE_WIDTH = 4;
 
 function readSavedTool(): Tool {
   try {
@@ -52,19 +54,11 @@ function readSavedTool(): Tool {
 function readSavedLineWidth(): number {
   try {
     const saved = window.localStorage.getItem(LINE_WIDTH_STORAGE_KEY)?.trim() ?? "";
-    if (!/^\d+$/.test(saved)) return 8;
+    if (!/^\d+$/.test(saved)) return DEFAULT_LINE_WIDTH;
     const parsed = Number(saved);
-    return Number.isInteger(parsed) && parsed >= 1 && parsed <= 48 ? parsed : 8;
+    return Number.isInteger(parsed) && parsed >= 1 && parsed <= 48 ? parsed : DEFAULT_LINE_WIDTH;
   } catch {
-    return 8;
-  }
-}
-
-function readTipsDismissed(): boolean {
-  try {
-    return window.localStorage.getItem(TIPS_STORAGE_KEY) === "true";
-  } catch {
-    return false;
+    return DEFAULT_LINE_WIDTH;
   }
 }
 
@@ -82,18 +76,29 @@ function cloneCanvas(source: HTMLCanvasElement): HTMLCanvasElement {
   return copy;
 }
 
-function buttonStyle(active = false): React.CSSProperties {
-  return {
-    minHeight: 38,
-    padding: "7px 11px",
-    border: "1px solid " + (active ? "var(--accent, #f4f4f5)" : "rgba(255,255,255,.2)"),
-    borderRadius: 7,
-    background: active ? "rgba(255,255,255,.16)" : "rgba(30,30,30,.9)",
-    color: "white",
-    font: "inherit",
-    cursor: "pointer",
-    whiteSpace: "nowrap",
-  };
+function PenIcon() {
+  return (
+    <svg className={styles.toolIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M11.6 2.4a1.4 1.4 0 0 1 2 2L5.5 12.5l-3 .7.7-3L11.6 2.4Z" />
+    </svg>
+  );
+}
+
+function RectIcon() {
+  return (
+    <svg className={styles.toolIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2.5" y="3.5" width="11" height="9" rx="1.5" />
+    </svg>
+  );
+}
+
+function CropIcon() {
+  return (
+    <svg className={styles.toolIcon} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M4.5 2v9.5H14" />
+      <path d="M2 4.5h9.5V14" />
+    </svg>
+  );
 }
 
 export function NativeImageAnnotationEditor({
@@ -103,6 +108,9 @@ export function NativeImageAnnotationEditor({
   exitRequest,
   onDirtyChange,
   onContinue,
+  closeButtonRef,
+  onRequestClose,
+  galleryLabel,
 }: {
   src: string;
   onSave: (replacement: Replacement) => Promise<boolean>;
@@ -110,8 +118,12 @@ export function NativeImageAnnotationEditor({
   exitRequest?: number;
   onDirtyChange?: (dirty: boolean) => void;
   onContinue?: () => void;
+  closeButtonRef?: React.RefObject<HTMLButtonElement | null>;
+  onRequestClose?: () => void;
+  galleryLabel?: string;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const styleAreaRef = useRef<HTMLDivElement>(null);
   const originalRef = useRef<HTMLCanvasElement | null>(null);
   const baseRef = useRef<HTMLCanvasElement | null>(null);
   const marksRef = useRef<EditorMark[]>([]);
@@ -122,6 +134,7 @@ export function NativeImageAnnotationEditor({
   const dirtyRef = useRef(false);
   const savingRef = useRef(false);
   const composingRef = useRef(false);
+  const hudTimerRef = useRef<number | null>(null);
   const twoFingerRef = useRef<{ startY: number; startWidth: number } | null>(null);
   const lastTwoFingerTimeRef = useRef(0);
   const drawRef = useRef<(preview?: boolean) => void>(() => undefined);
@@ -134,19 +147,40 @@ export function NativeImageAnnotationEditor({
   const [loadError, setLoadError] = useState("");
   const [tool, setTool] = useState<Tool>("rect");
   const [color, setColor] = useState(COLORS[0].value);
-  const [lineWidth, setLineWidth] = useState(8);
+  const [lineWidth, setLineWidth] = useState(DEFAULT_LINE_WIDTH);
+  const [styleOpen, setStyleOpen] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [cropBox, setCropBox] = useState<Rect | null>(null);
   const [cropReady, setCropReady] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [tipsDismissed, setTipsDismissed] = useState(false);
   const [status, setStatus] = useState("正在载入图片…");
+  const [hud, setHud] = useState<{ text: string; isError: boolean } | null>(null);
 
   onCancelRef.current = onCancel;
   onDirtyChangeRef.current = onDirtyChange;
   onContinueRef.current = onContinue;
   savingRef.current = saving;
+
+  const clearHudTimer = () => {
+    if (hudTimerRef.current !== null) {
+      window.clearTimeout(hudTimerRef.current);
+      hudTimerRef.current = null;
+    }
+  };
+
+  const announce = (text: string, options?: { hud?: boolean; isError?: boolean; persist?: boolean }) => {
+    setStatus(text);
+    if (!options?.hud) return;
+    clearHudTimer();
+    setHud({ text, isError: Boolean(options.isError) });
+    if (!options.persist) {
+      hudTimerRef.current = window.setTimeout(() => {
+        hudTimerRef.current = null;
+        setHud(null);
+      }, HUD_HIDE_MS);
+    }
+  };
 
   const reportDirty = (next: boolean) => {
     if (dirtyRef.current === next) return;
@@ -242,19 +276,20 @@ export function NativeImageAnnotationEditor({
   };
 
   const undo = () => {
+    setStyleOpen(false);
     if (pointerIdRef.current !== null) stopDraft();
     const entry = historyRef.current.pop();
     if (!entry) return;
     if (entry.kind === "mark") {
       const index = marksRef.current.lastIndexOf(entry.mark);
       if (index >= 0) marksRef.current.splice(index, 1);
-      setStatus("已撤销上一步标注");
+      announce("已撤销上一步标注", { hud: true });
     } else {
       baseRef.current = entry.previousBase;
       // Keep the original mark object identities so earlier mark history
       // entries can still find and remove them after undoing this crop.
       marksRef.current = entry.previousMarks.slice();
-      setStatus("已撤销裁剪，恢复原尺寸");
+      announce("已撤销裁剪，恢复原尺寸", { hud: true });
     }
     const previous = marksRef.current[marksRef.current.length - 1];
     if (previous) {
@@ -264,7 +299,9 @@ export function NativeImageAnnotationEditor({
     reportDirty(historyRef.current.length > 0);
     drawRef.current();
   };
+
   const requestExit = () => {
+    setStyleOpen(false);
     if (savingRef.current) return;
     stopDraft();
     if (dirtyRef.current) {
@@ -276,6 +313,19 @@ export function NativeImageAnnotationEditor({
   exitRequestRef.current = requestExit;
 
   useEffect(() => {
+    if (!styleOpen) return;
+    const onPointerOutside = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && styleAreaRef.current?.contains(target)) return;
+      setStyleOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerOutside, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerOutside, true);
+    };
+  }, [styleOpen]);
+
+  useEffect(() => {
     onDirtyChangeRef.current?.(false);
     const onWindowBlur = () => {
       if (pointerIdRef.current !== null) stopDraft();
@@ -283,6 +333,7 @@ export function NativeImageAnnotationEditor({
     window.addEventListener("blur", onWindowBlur);
     return () => {
       window.removeEventListener("blur", onWindowBlur);
+      clearHudTimer();
       if (dirtyRef.current) {
         dirtyRef.current = false;
         onDirtyChangeRef.current?.(false);
@@ -307,13 +358,15 @@ export function NativeImageAnnotationEditor({
   }, []);
 
   useEffect(() => {
+    clearHudTimer();
+    setHud(null);
     setLoading(true);
     setLoadError("");
     setStatus("正在载入图片…");
     setTool(readSavedTool());
     setColor(COLORS[0].value);
     setLineWidth(readSavedLineWidth());
-    setTipsDismissed(readTipsDismissed());
+    setStyleOpen(false);
     setConfirmOpen(false);
     updateCropBox(null);
     reportDirty(false);
@@ -374,6 +427,7 @@ export function NativeImageAnnotationEditor({
   }, [exitRequest]);
 
   const onPointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    setStyleOpen(false);
     const canvas = canvasRef.current;
     if (!canvas || loading || loadError || savingRef.current || pointerIdRef.current !== null) return;
     if (twoFingerRef.current || Date.now() - lastTwoFingerTimeRef.current < 320) return;
@@ -426,7 +480,7 @@ export function NativeImageAnnotationEditor({
       const selection = normalizeRect(draft.start, point, { width: canvas.width, height: canvas.height });
       if (selection.w >= 16 && selection.h >= 16) {
         updateCropBox(selection);
-        setStatus("裁剪区域已选择，点击“确认裁剪”应用");
+        announce("已框选区域，点击“✓ 裁剪”应用", { hud: true });
       }
     } else if (draft.type === "pen") {
       const mark: EditorMark = {
@@ -465,11 +519,12 @@ export function NativeImageAnnotationEditor({
     pointerIdRef.current = null;
     draftRef.current = null;
     updateCropBox(null);
-    setStatus("当前手势已取消");
+    announce("当前手势已取消", { hud: true });
     drawRef.current();
   };
 
   const selectTool = (nextTool: Tool, persist = true) => {
+    setStyleOpen(false);
     if (loading || loadError || savingRef.current) return;
     if (pointerIdRef.current !== null) stopDraft();
     setTool(nextTool);
@@ -484,14 +539,16 @@ export function NativeImageAnnotationEditor({
   const selectColor = (nextColor: string) => {
     setColor(nextColor);
     updateActiveMark(nextColor, lineWidth);
+    setStyleOpen(false);
   };
 
-  const selectWidth = (nextWidth: number) => {
+  const selectWidth = (nextWidth: number, options?: { closePopover?: boolean; hud?: boolean }) => {
     const normalized = Math.max(1, Math.min(48, Math.round(nextWidth)));
     setLineWidth(normalized);
     updateActiveMark(color, normalized);
     try { window.localStorage.setItem(LINE_WIDTH_STORAGE_KEY, String(normalized)); } catch { /* storage may be disabled */ }
-    setStatus("当前标注实际可见粗细：" + normalized + "px");
+    announce(`线宽 ${normalized}px`, { hud: options?.hud ?? false });
+    if (options?.closePopover) setStyleOpen(false);
   };
 
   const handleWheel = (event: React.WheelEvent<HTMLDivElement>) => {
@@ -499,19 +556,20 @@ export function NativeImageAnnotationEditor({
     event.preventDefault();
     event.stopPropagation();
     const step = event.shiftKey ? 1 : 2;
-    selectWidth(lineWidth + ((event.deltaY || 0) < 0 ? step : -step));
+    selectWidth(lineWidth + ((event.deltaY || 0) < 0 ? step : -step), { hud: true });
   };
 
   const handleTouchStart = (event: React.TouchEvent<HTMLDivElement>) => {
     if (event.touches.length !== 2 || loading || loadError || savingRef.current) return;
     event.preventDefault();
     event.stopPropagation();
+    setStyleOpen(false);
     if (pointerIdRef.current !== null) stopDraft();
     twoFingerRef.current = {
       startY: (event.touches[0].clientY + event.touches[1].clientY) / 2,
       startWidth: lineWidth,
     };
-    setStatus("双指上下滑动调节线宽：" + lineWidth + "px");
+    announce(`线宽 ${lineWidth}px`, { hud: true });
   };
 
   const handleTouchMove = (event: React.TouchEvent<HTMLDivElement>) => {
@@ -521,7 +579,7 @@ export function NativeImageAnnotationEditor({
     event.stopPropagation();
     const currentY = (event.touches[0].clientY + event.touches[1].clientY) / 2;
     const change = Math.round((gesture.startY - currentY) / 6);
-    selectWidth(gesture.startWidth + change);
+    selectWidth(gesture.startWidth + change, { hud: true });
   };
 
   const handleTouchEnd = (event: React.TouchEvent<HTMLDivElement>) => {
@@ -530,18 +588,8 @@ export function NativeImageAnnotationEditor({
     lastTwoFingerTimeRef.current = Date.now();
   };
 
-  const toggleTips = () => {
-    const nextDismissed = !tipsDismissed;
-    setTipsDismissed(nextDismissed);
-    try {
-      if (nextDismissed) window.localStorage.setItem(TIPS_STORAGE_KEY, "true");
-      else window.localStorage.removeItem(TIPS_STORAGE_KEY);
-    } catch {
-      // The guide remains usable when browser storage is disabled.
-    }
-  };
-
   const clear = () => {
+    setStyleOpen(false);
     const original = originalRef.current;
     if (!original || loading || savingRef.current) return;
     historyRef.current = [];
@@ -549,11 +597,12 @@ export function NativeImageAnnotationEditor({
     // The legacy editor clears annotations but keeps an already-applied crop.
     updateCropBox(null);
     reportDirty(false);
-    setStatus("已清除全部标注");
+    announce("已清除全部标注", { hud: true });
     drawRef.current(false);
   };
 
   const applyCrop = () => {
+    setStyleOpen(false);
     const canvas = canvasRef.current;
     const selection = cropBoxRef.current;
     const base = baseRef.current;
@@ -570,7 +619,7 @@ export function NativeImageAnnotationEditor({
     const cropped = makeCanvas(width, height);
     const context = cropped.getContext("2d");
     if (!context) {
-      setStatus("无法创建裁剪画布");
+      announce("无法创建裁剪画布", { hud: true, isError: true, persist: true });
       return;
     }
     context.drawImage(canvas, x, y, width, height, 0, 0, width, height);
@@ -589,33 +638,38 @@ export function NativeImageAnnotationEditor({
     setTool("rect");
     updateCropBox(null);
     reportDirty(true);
-    setStatus("裁剪已应用，可继续标注或保存");
+    announce("裁剪已应用，可继续标注或保存", { hud: true });
     drawRef.current(false);
   };
 
   const save = async () => {
+    setStyleOpen(false);
     const canvas = canvasRef.current;
     if (!canvas || !dirtyRef.current || savingRef.current || loading || loadError) return;
     if (pointerIdRef.current !== null) stopDraft();
     setSaving(true);
     savingRef.current = true;
-    setStatus("正在保存 PNG…");
+    announce("正在保存 PNG…", { hud: true, persist: true });
     try {
       drawRef.current(false);
       const previewUrl = canvas.toDataURL("image/png");
       const data = previewUrl.split(",")[1] ?? "";
-      const byteLength = Math.floor(data.length * 3 / 4);
+      const byteLength = Math.floor((data.length * 3) / 4);
       if (!data || byteLength > 10 * 1024 * 1024) {
         throw new Error("标注后的图片超过 10 MB，请减少标注或缩小原图");
       }
       const accepted = await onSave({ data, mimeType: "image/png", previewUrl });
       if (!accepted) {
-        setStatus("保存失败，编辑仍保留，可重试或继续修改");
+        announce("保存失败，编辑仍保留，可重试或继续修改", { hud: true, isError: true, persist: true });
         return;
       }
-      setStatus("图片已保存");
+      announce("图片已保存", { hud: true });
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "图片保存失败，编辑仍保留");
+      announce(error instanceof Error ? error.message : "图片保存失败，编辑仍保留", {
+        hud: true,
+        isError: true,
+        persist: true,
+      });
     } finally {
       savingRef.current = false;
       setSaving(false);
@@ -633,11 +687,21 @@ export function NativeImageAnnotationEditor({
     onContinueRef.current?.();
   };
 
+  const handleCloseClick = () => {
+    setStyleOpen(false);
+    if (onRequestClose) onRequestClose();
+    else requestExit();
+  };
+
   const handleKeyDownCapture = (event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key === "Escape") {
       event.stopPropagation();
       if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || composingRef.current) return;
       event.preventDefault();
+      if (styleOpen) {
+        setStyleOpen(false);
+        return;
+      }
       if (confirmOpen) continueEditing();
       else requestExit();
       return;
@@ -655,101 +719,139 @@ export function NativeImageAnnotationEditor({
   };
 
   const disabled = loading || Boolean(loadError) || saving;
-  const actionButton = (label: string, onClick: () => void, options?: { active?: boolean; disabled?: boolean; ariaLabel?: string }) => (
-    <button
-      type="button"
-      aria-label={options?.ariaLabel ?? label}
-      aria-pressed={options?.active}
-      disabled={Boolean(options?.disabled)}
-      onClick={onClick}
-      style={{
-        ...buttonStyle(options?.active),
-        opacity: options?.disabled ? 0.45 : 1,
-        cursor: options?.disabled ? "default" : "pointer",
-      }}
-    >{label}</button>
-  );
 
   return (
     <section
       aria-label="图片标注编辑器"
+      className={styles.root}
       onKeyDownCapture={handleKeyDownCapture}
       onCompositionStart={() => { composingRef.current = true; }}
       onCompositionEnd={() => { composingRef.current = false; }}
-      style={{
-        position: "absolute",
-        inset: 0,
-        display: "flex",
-        flexDirection: "column",
-        minWidth: 0,
-        minHeight: 0,
-        width: "100%",
-        height: "100%",
-        boxSizing: "border-box",
-        color: "white",
-        background: "rgba(0,0,0,.94)",
-        fontFamily: "system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, sans-serif",
-      }}
     >
-      <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 7, padding: "54px 58px 8px", flex: "0 0 auto" }}>
-        {actionButton("✍️ 画笔", () => selectTool("pen"), { active: tool === "pen", disabled })}
-        {actionButton("▭ 矩形", () => selectTool("rect"), { active: tool === "rect", disabled })}
-        {actionButton("✂ 裁剪", () => selectTool("crop"), { active: tool === "crop", disabled })}
-        <span aria-hidden="true" style={{ width: 1, minHeight: 30, background: "rgba(255,255,255,.24)", margin: "4px 2px" }} />
-        {COLORS.map(item => (
+      <header className={styles.topBar} data-editor-bar="top">
+        <div className={styles.segmented} role="group" aria-label="标注工具">
           <button
-            key={item.value}
             type="button"
-            aria-label={item.label}
-            aria-pressed={color === item.value}
-            title={item.label}
+            aria-label="画笔"
+            title="画笔"
+            aria-pressed={tool === "pen"}
             disabled={disabled}
-            onClick={() => selectColor(item.value)}
-            style={{
-              width: 36,
-              height: 36,
-              padding: 0,
-              borderRadius: "50%",
-              border: color === item.value ? "3px solid #f4f4f5" : "2px solid rgba(255,255,255,.55)",
-              background: item.value,
-              cursor: disabled ? "default" : "pointer",
-              opacity: disabled ? 0.5 : 1,
-            }}
-          />
-        ))}
-        <span aria-hidden="true" style={{ width: 1, minHeight: 30, background: "rgba(255,255,255,.24)", margin: "4px 2px" }} />
-        {WIDTHS.map(item => actionButton(item.label, () => selectWidth(item.value), {
-          active: lineWidth === item.value,
-          disabled,
-          ariaLabel: item.label + "线条",
-        }))}
-        <span aria-label="当前线宽" style={{ alignSelf: "center", minWidth: 38, textAlign: "center", color: "rgba(255,255,255,.82)", fontSize: 13 }}>
-          {lineWidth}px
-        </span>
-        {actionButton("指引", toggleTips, { active: !tipsDismissed, disabled, ariaLabel: "显示或隐藏快捷功能提示" })}
-      </div>
-      {!tipsDismissed && (
-        <div role="note" style={{ flex: "0 0 auto", padding: "0 16px 8px", textAlign: "center", color: "rgba(255,255,255,.72)", fontSize: 12 }}>
-          {tool === "crop"
-            ? "拖拽框选裁剪区域后确认；滚轮或双指上下滑可调线宽"
-            : "画笔或矩形可拖拽绘制；滚轮或双指上下滑可调线宽，Ctrl/Cmd+Z 撤销"}
+            onClick={() => selectTool("pen")}
+            className={`${styles.toolBtn} ${tool === "pen" ? styles.toolBtnActive : ""}`}
+          >
+            <PenIcon />
+            <span className={styles.toolLabel}>画笔</span>
+          </button>
+          <button
+            type="button"
+            aria-label="矩形"
+            title="矩形"
+            aria-pressed={tool === "rect"}
+            disabled={disabled}
+            onClick={() => selectTool("rect")}
+            className={`${styles.toolBtn} ${tool === "rect" ? styles.toolBtnActive : ""}`}
+          >
+            <RectIcon />
+            <span className={styles.toolLabel}>矩形</span>
+          </button>
+          <button
+            type="button"
+            aria-label="裁剪"
+            title="裁剪"
+            aria-pressed={tool === "crop"}
+            disabled={disabled}
+            onClick={() => selectTool("crop")}
+            className={`${styles.toolBtn} ${tool === "crop" ? styles.toolBtnActive : ""}`}
+          >
+            <CropIcon />
+            <span className={styles.toolLabel}>裁剪</span>
+          </button>
         </div>
-      )}
 
-      <div style={{
-        display: "flex",
-        flex: "1 1 auto",
-        alignItems: "center",
-        justifyContent: "center",
-        minWidth: 0,
-        minHeight: 0,
-        overflow: "auto",
-        padding: "4px 58px",
-        boxSizing: "border-box",
-        touchAction: "none",
-      }} onWheel={handleWheel} onTouchStart={handleTouchStart} onTouchMove={handleTouchMove} onTouchEnd={handleTouchEnd} onTouchCancel={handleTouchEnd}>
-        {loading && <div role="status" style={{ color: "rgba(255,255,255,.78)" }}>正在载入图片…</div>}
-        {loadError && <div role="alert" style={{ maxWidth: 420, padding: 18, textAlign: "center", color: "#fecaca" }}>{loadError}</div>}
+        {galleryLabel && (
+          <div className={styles.galleryCounter} role="status">{galleryLabel}</div>
+        )}
+
+        <div className={styles.topRight} ref={styleAreaRef}>
+          <button
+            type="button"
+            aria-label={`线条样式，当前 ${lineWidth}px`}
+            aria-expanded={styleOpen}
+            aria-haspopup="dialog"
+            data-editor-style-trigger="true"
+            disabled={disabled}
+            onClick={() => setStyleOpen(open => !open)}
+            className={`${styles.styleTrigger} ${styleOpen ? styles.styleTriggerOpen : ""}`}
+          >
+            <span className={styles.colorDot} style={{ background: color }} aria-hidden="true" />
+            <span aria-label="当前线宽">{lineWidth}px</span>
+            <span className={styles.chevron} aria-hidden="true">▾</span>
+          </button>
+
+          {styleOpen && (
+            <div className={styles.popover} role="dialog" aria-label="颜色与粗细" data-editor-style-popover="true">
+              <div className={styles.popoverHeader}>
+                <span>样式</span>
+                <span className={styles.popoverSub}>点击切换</span>
+              </div>
+              <div className={styles.colorRow}>
+                {COLORS.map(item => (
+                  <button
+                    key={item.value}
+                    type="button"
+                    aria-label={item.label}
+                    aria-pressed={color === item.value}
+                    title={item.label}
+                    disabled={disabled}
+                    onClick={() => selectColor(item.value)}
+                    className={`${styles.swatchBtn} ${color === item.value ? styles.swatchBtnActive : ""}`}
+                    style={{ background: item.value }}
+                  />
+                ))}
+              </div>
+              <div className={styles.widthRow}>
+                {WIDTHS.map(item => (
+                  <button
+                    key={item.value}
+                    type="button"
+                    aria-label={`${item.label} ${item.value}px`}
+                    aria-pressed={lineWidth === item.value}
+                    disabled={disabled}
+                    onClick={() => selectWidth(item.value, { closePopover: true })}
+                    className={`${styles.widthBtn} ${lineWidth === item.value ? styles.widthBtnActive : ""}`}
+                  >
+                    {item.label} {item.value}px
+                  </button>
+                ))}
+              </div>
+              <div className={styles.popoverHint}>滚轮或双指上下滑可调线宽；Ctrl/Cmd+Z 撤销</div>
+            </div>
+          )}
+
+          <button
+            ref={closeButtonRef}
+            type="button"
+            aria-label="关闭"
+            title="关闭"
+            disabled={saving}
+            onClick={handleCloseClick}
+            className={styles.closeBtn}
+          >
+            ×
+          </button>
+        </div>
+      </header>
+
+      <div
+        className={`${styles.stage} ${galleryLabel ? styles.stageWithNav : ""}`}
+        onWheel={handleWheel}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
+      >
+        {loading && <div role="status" className={styles.loadText}>正在载入图片…</div>}
+        {loadError && <div role="alert" className={styles.errorBox}>{loadError}</div>}
         <canvas
           ref={canvasRef}
           aria-label="图片标注画布"
@@ -759,73 +861,97 @@ export function NativeImageAnnotationEditor({
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerCancel}
           onLostPointerCapture={onPointerCancel}
-          style={{
-            display: loading || loadError ? "none" : "block",
-            width: "auto",
-            height: "auto",
-            maxWidth: "100%",
-            maxHeight: "100%",
-            background: "white",
-            boxShadow: "0 8px 32px rgba(0,0,0,.55)",
-            touchAction: "none",
-            cursor: tool === "crop" ? "crosshair" : "crosshair",
-            userSelect: "none",
-          }}
+          className={styles.canvas}
+          style={{ display: loading || loadError ? "none" : "block" }}
         />
+        {hud && !loading && !loadError && (
+          <div
+            role={hud.isError ? "alert" : "status"}
+            aria-live="polite"
+            data-editor-hud="true"
+            className={`${styles.hudPill} ${hud.isError ? styles.hudPillError : ""}`}
+          >
+            {hud.text}
+          </div>
+        )}
       </div>
 
-      <div style={{ flex: "0 0 auto", padding: "8px 12px 18px", background: "rgba(15,15,15,.92)", borderTop: "1px solid rgba(255,255,255,.12)" }}>
-        <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: 8 }}>
-          {actionButton("↶ 撤销", undo, { disabled: disabled || !dirty })}
-          {actionButton("清除", clear, { disabled: disabled || !dirty })}
-          {actionButton("取消", requestExit, { disabled: saving })}
-          {actionButton("✓ 确认裁剪", applyCrop, { disabled: disabled || !cropReady })}
-          {actionButton(saving ? "正在保存…" : "保存 PNG", () => { void save(); }, { disabled: disabled || !dirty })}
+      <footer className={styles.bottomBar} data-editor-bar="bottom">
+        <div className={styles.bottomGroup}>
+          <button
+            type="button"
+            aria-label="撤销"
+            disabled={disabled || !dirty}
+            onClick={undo}
+            className={styles.actionBtn}
+          >
+            ↶ 撤销
+          </button>
+          <button
+            type="button"
+            aria-label="清除"
+            disabled={disabled || !dirty}
+            onClick={clear}
+            className={styles.actionBtn}
+          >
+            清除
+          </button>
         </div>
-        <div role="status" aria-live="polite" style={{ minHeight: 20, marginTop: 7, textAlign: "center", fontSize: 13, color: loadError ? "#fecaca" : "rgba(255,255,255,.78)" }}>
-          {status}
+        <div className={styles.bottomGroup}>
+          <button
+            type="button"
+            aria-label="取消"
+            data-image-editor-action="cancel"
+            disabled={saving}
+            onClick={requestExit}
+            className={styles.actionBtn}
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            aria-label="确认裁剪"
+            disabled={disabled || !cropReady}
+            onClick={applyCrop}
+            className={`${styles.actionBtn} ${cropReady ? styles.cropBtnReady : ""}`}
+          >
+            ✓ 裁剪
+          </button>
+          <button
+            type="button"
+            aria-label="保存 PNG"
+            data-image-editor-action="save"
+            disabled={disabled || !dirty}
+            onClick={() => { void save(); }}
+            className={`${styles.actionBtn} ${styles.saveBtn}`}
+          >
+            {saving ? "保存中…" : "保存"}
+          </button>
         </div>
-      </div>
+      </footer>
 
       {confirmOpen && (
         <div
           role="presentation"
+          className={styles.confirmOverlay}
           onClick={event => {
             if (event.target === event.currentTarget) continueEditing();
           }}
-          style={{
-            position: "absolute",
-            inset: 0,
-            zIndex: 8,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: 20,
-            background: "rgba(0,0,0,.72)",
-          }}
         >
-          <div role="alertdialog" aria-modal="true" aria-labelledby="native-image-editor-confirm-title" style={{
-            width: "min(100%, 430px)",
-            padding: 20,
-            border: "1px solid rgba(255,255,255,.18)",
-            borderRadius: 16,
-            background: "#202124",
-            boxShadow: "0 16px 48px rgba(0,0,0,.65)",
-            color: "white",
-          }}>
+          <div role="alertdialog" aria-modal="true" aria-labelledby="native-image-editor-confirm-title" className={styles.confirmCard}>
             <div id="native-image-editor-confirm-title" style={{ fontSize: 17, fontWeight: 600 }}>是否保存对图片的修改？</div>
             <div style={{ marginTop: 8, color: "rgba(255,255,255,.72)", fontSize: 14 }}>未保存的标注和裁剪将被丢弃。</div>
-            <div style={{ display: "flex", flexWrap: "wrap", justifyContent: "flex-end", gap: 8, marginTop: 18 }}>
-              {actionButton("保存并退出", () => { setConfirmOpen(false); void save(); }, { disabled: saving })}
-              {actionButton("丢弃修改", discard, { disabled: saving })}
-              {actionButton("继续编辑", continueEditing)}
+            <div className={styles.confirmActions}>
+              <button type="button" className={`${styles.actionBtn} ${styles.saveBtn}`} disabled={saving} onClick={() => { setConfirmOpen(false); void save(); }}>保存并退出</button>
+              <button type="button" className={styles.actionBtn} disabled={saving} onClick={discard}>丢弃修改</button>
+              <button type="button" className={styles.actionBtn} onClick={continueEditing}>继续编辑</button>
             </div>
           </div>
         </div>
       )}
-      <span aria-hidden="true" style={{ position: "absolute", width: 1, height: 1, overflow: "hidden", clip: "rect(0,0,0,0)" }}>
-        {dirty ? "有未保存修改" : "没有未保存修改"}
-      </span>
+
+      <span className={styles.srOnly} role="status" aria-live="polite">{status}</span>
+      <span aria-hidden="true" className={styles.srOnly}>{dirty ? "有未保存修改" : "没有未保存修改"}</span>
       {cropBox && <span aria-hidden="true" style={{ display: "none" }}>{Math.round(cropBox.w)}×{Math.round(cropBox.h)}</span>}
     </section>
   );
