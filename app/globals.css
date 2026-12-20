@@ -3107,85 +3107,90 @@ input,
 }
 
 /* Running session indicator: 12px compact spinner with elongated trail and breathing head */
-.pi-running-session-indicator {
-  width: 12px;
-  height: 12px;
+/* Unified trailing status slot for session rows (replaces relative time) */
+.pi-session-trailing-slot {
+  width: 16px;
+  height: 16px;
+  margin-left: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  line-height: 1;
+}
+
+.pi-running-session-indicator {
   color: var(--accent);
 }
 
-.pi-running-session-spinner {
-  width: 12px;
-  height: 12px;
+.pi-running-session-dots {
+  width: 14px;
+  height: 14px;
   display: block;
-  transform-origin: center;
-  animation: pi-running-session-spin 0.95s linear infinite;
+  overflow: visible;
 }
 
-.pi-running-session-head {
+.pi-running-dot {
   transform-box: fill-box;
   transform-origin: center;
-  animation: pi-running-session-breathe 1.2s ease-in-out infinite;
+  animation: pi-running-dot-marquee 2.4s ease-in-out infinite;
 }
 
-.pi-running-session-halo {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: pi-running-session-halo 1.2s ease-in-out infinite;
+.pi-running-dot-1 {
+  animation-delay: -0.48s;
 }
 
-@keyframes pi-running-session-spin {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
+.pi-running-dot-2 {
+  animation-delay: -2.28s;
 }
 
-@keyframes pi-running-session-breathe {
-  0%, 100% {
-    opacity: 0.7;
-    transform: scale(0.85);
+.pi-running-dot-3 {
+  animation-delay: -1.68s;
+}
+
+.pi-running-dot-4 {
+  animation-delay: -1.08s;
+}
+
+@keyframes pi-running-dot-marquee {
+  0% {
+    opacity: 0.28;
+    transform: scale(0.92);
   }
-  50% {
+  20% {
     opacity: 1;
-    transform: scale(1.15);
+    transform: scale(1.16);
+  }
+  42% {
+    opacity: 0.56;
+    transform: scale(1);
+  }
+  72%, 100% {
+    opacity: 0.24;
+    transform: scale(0.9);
   }
 }
 
-@keyframes pi-running-session-halo {
-  0%, 100% {
-    opacity: 0.12;
-    transform: scale(0.8);
-  }
-  50% {
-    opacity: 0.45;
-    transform: scale(1.25);
-  }
+.pi-attention-session-indicator {
+  color: #f59e0b;
+}
+
+.pi-interrupted-session-indicator {
+  color: #f87171;
+}
+
+.pi-unknown-session-indicator {
+  color: var(--text-dim);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pi-running-session-spinner {
-    animation-duration: 2.85s;
-  }
-  .pi-running-session-head,
-  .pi-running-session-halo {
-    animation: none;
+  .pi-running-dot {
+    animation-duration: 4.8s;
   }
 }
 
 /* Unread completed session indicator: crisp 6px solid pure-blue dot without halo */
 .pi-unread-session-indicator {
-  width: 10px;
-  height: 12px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
   background: transparent;
 }
 

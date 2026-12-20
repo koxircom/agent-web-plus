@@ -3,6 +3,21 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.18] - 2026-12-20
+
+### Changed
+- **侧栏会话行统一右侧 SVG 状态槽位（Antigravity 风格）**：移除标题前的转圈圈与未读蓝点，所有会话标题统一左对齐；将标题最右侧原本始终显示时间的位置升级为 16×16 统一状态槽位，按状态互斥切换：
+  - 运行中：2×2 四点顺时针呼吸跑马灯 SVG（缓慢流动逐个亮起，支持 `prefers-reduced-motion` 降速）。
+  - 完成未读：6px 纯蓝圆点（无光晕）。
+  - 待回复（`attention`）：琥珀色圆圈问号 SVG。
+  - 异常停止（`interrupted`）：红色圆圈感叹号 SVG。
+  - 状态待确认（`unknown`）：中性灰虚线圆圈横杠 SVG。
+  - 已读/空闲（含点击未读会话后）：紧凑相对时间（如 `1m` / `3m` / `2h`）。
+  - 各图标的悬浮 `title` 均附带相对时间信息，不丢失时间上下文。
+
+### Tests
+- 更新 `components/SessionSidebar.indicator.test.mjs`、`tests/codex-attention.pw.mjs`、`tests/session-spinner-motion.pw.cjs` 以校验统一右侧槽位与四点跑马灯相位动画。
+
 ## [1.52.17] - 2026-12-20
 
 ### Added

@@ -18,6 +18,9 @@ import {
   PathLabel,
   RunningSessionIndicator,
   UnreadSessionIndicator,
+  AttentionSessionIndicator,
+  InterruptedSessionIndicator,
+  UnknownSessionIndicator,
   ProjectStatusDot,
   isMobileSessionRenameDisabled,
   type SessionRowMenuAnchor,
@@ -2375,11 +2378,6 @@ const SessionItem = memo(function SessionItem({
               style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, fontSize: 12.5, lineHeight: "20px" }}
               title={session.submissionPending && displayFirstMessage ? `${title} · ${displayFirstMessage}` : title}
             >
-              {(isRunning || rowStatus === "running") ? (
-                <RunningSessionIndicator />
-              ) : isUnread && !waitingInfo && rowStatus !== "unknown" && rowStatus !== "attention" && rowStatus !== "interrupted" ? (
-                <UnreadSessionIndicator />
-              ) : null}
               <span
                 id={batchTitleId}
                 className="pi-native-session-title-text"
@@ -2406,12 +2404,6 @@ const SessionItem = memo(function SessionItem({
               )}
               {waitingInfo ? (
                 <SessionItemWaitingBadge waitingInfo={waitingInfo} />
-              ) : rowStatus === "unknown" ? (
-                <span className="pi-native-session-status" title="服务端任务状态暂不可确认" style={{ flexShrink: 0, fontSize: 10.5, whiteSpace: "nowrap" }}>状态待确认</span>
-              ) : rowStatus === "attention" ? (
-                <span className="pi-native-session-status" title="等待你的回复" style={{ flexShrink: 0, fontSize: 10.5, whiteSpace: "nowrap", color: "#f59e0b" }}>待回复</span>
-              ) : rowStatus === "interrupted" ? (
-                <span className="pi-native-session-status" title="本轮任务异常停止，点击会话查看具体错误" style={{ flexShrink: 0, fontSize: 10.5, whiteSpace: "nowrap", color: "#f87171", fontWeight: 600 }}>异常停止</span>
               ) : null}
               {showProjectName && session.cwd && (
                 <span className="pi-native-session-meta truncate max-w-[68px]" style={{ flexShrink: 0, fontSize: 10, opacity: 0.72 }} title={session.cwd}>
@@ -2433,13 +2425,25 @@ const SessionItem = memo(function SessionItem({
                   </svg>
                 </button>
               )}
-              <span
-                className="pi-native-session-time pi-native-session-meta"
-                title={session.nativeUpdatedAt ?? session.modified}
-                style={{ flexShrink: 0, marginLeft: 8, fontSize: 11.5, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}
-              >
-                {formatCompactRelativeTime(session.nativeUpdatedAt ?? session.modified, initialRenderTime)}
-              </span>
+              {(isRunning || rowStatus === "running") ? (
+                <RunningSessionIndicator relativeTime={formatCompactRelativeTime(session.nativeUpdatedAt ?? session.modified, initialRenderTime)} />
+              ) : rowStatus === "unknown" ? (
+                <UnknownSessionIndicator relativeTime={formatCompactRelativeTime(session.nativeUpdatedAt ?? session.modified, initialRenderTime)} />
+              ) : rowStatus === "attention" ? (
+                <AttentionSessionIndicator relativeTime={formatCompactRelativeTime(session.nativeUpdatedAt ?? session.modified, initialRenderTime)} />
+              ) : rowStatus === "interrupted" ? (
+                <InterruptedSessionIndicator relativeTime={formatCompactRelativeTime(session.nativeUpdatedAt ?? session.modified, initialRenderTime)} />
+              ) : isUnread && !waitingInfo ? (
+                <UnreadSessionIndicator relativeTime={formatCompactRelativeTime(session.nativeUpdatedAt ?? session.modified, initialRenderTime)} />
+              ) : (
+                <span
+                  className="pi-native-session-time pi-native-session-meta"
+                  title={session.nativeUpdatedAt ?? session.modified}
+                  style={{ flexShrink: 0, marginLeft: 8, fontSize: 11.5, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}
+                >
+                  {formatCompactRelativeTime(session.nativeUpdatedAt ?? session.modified, initialRenderTime)}
+                </span>
+              )}
             </div>
             {showTags && (
               <div className="pi-enh-session-tags-row">
