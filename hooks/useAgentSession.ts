@@ -1062,26 +1062,38 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
         }
         if (modelStateFresh) syncLiveModel(liveState, sid);
         if (liveState) {
-          const persistedAcpCtx = executionEngine === "acp" ? dataRef.current?.usage?.contextUsage ?? null : null;
-          const hasPersistedAcpCtx = Boolean(persistedAcpCtx && persistedAcpCtx.tokens != null);
+          const persistedCtx = executionEngine !== "codex" ? dataRef.current?.usage?.contextUsage ?? null : null;
+          const hasPersistedCtx = Boolean(persistedCtx && (persistedCtx.tokens != null || persistedCtx.postCompaction));
+          let effectiveCtx = liveState.contextUsage;
           if (liveState.contextUsage !== undefined) {
-            if (liveState.contextUsage?.tokens != null || !hasPersistedAcpCtx) {
-              setContextUsage(liveState.contextUsage ?? null);
+            const liveCtx = liveState.contextUsage ?? null;
+            if (liveCtx?.tokens != null || liveCtx?.postCompaction || !hasPersistedCtx) {
+              effectiveCtx = liveCtx;
+              setContextUsage(liveCtx);
+            } else {
+              effectiveCtx = persistedCtx;
+              setContextUsage(persistedCtx);
             }
-          } else if (executionEngine !== "codex" && !hasPersistedAcpCtx) {
-            setContextUsage(null);
+          } else if (executionEngine !== "codex") {
+            if (hasPersistedCtx) {
+              effectiveCtx = persistedCtx;
+              setContextUsage(persistedCtx);
+            } else {
+              effectiveCtx = null;
+              setContextUsage(null);
+            }
           }
           if (executionEngine !== "codex") {
-            const resolvedTokens = liveState.contextUsage?.tokens ?? (hasPersistedAcpCtx ? persistedAcpCtx!.tokens : null);
+            const resolvedTokens = effectiveCtx?.tokens ?? null;
             setContextUsageUnavailable(resolvedTokens == null
               ? {
                   sessionId: sid,
                   engine: executionEngine,
                   reason: executionEngine === "acp"
                     ? "Antigravity 运行态暂未提供上下文窗口占用。"
-                    : liveState.contextUsage?.postCompaction
-                      ? formatPostCompactionContextReason(liveState.contextUsage.compactedFromTokens)
-                      : liveState.contextUsage
+                    : effectiveCtx?.postCompaction
+                      ? formatPostCompactionContextReason(effectiveCtx.compactedFromTokens)
+                      : effectiveCtx
                         ? "运行态没有可用的最近模型用量记录，当前占用 Token 数未知。"
                         : "Pi 运行态未提供上下文占用或上限，当前无法确定。",
                 }
@@ -1099,9 +1111,9 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
         } else if (!agentState.running) {
           if (modelStateFresh) setQueuedMessages({ steering: [], followUp: [] });
           if (executionEngine !== "codex" && agentState.runtimeAlive === false) {
-            const persistedAcpCtx = executionEngine === "acp" ? dataRef.current?.usage?.contextUsage ?? null : null;
-            if (persistedAcpCtx && persistedAcpCtx.tokens != null) {
-              setContextUsage(persistedAcpCtx);
+            const persistedCtx = dataRef.current?.usage?.contextUsage ?? null;
+            if (persistedCtx && (persistedCtx.tokens != null || persistedCtx.postCompaction)) {
+              setContextUsage(persistedCtx);
               setContextUsageUnavailable(null);
             } else {
               setContextUsage(null);
@@ -1119,8 +1131,9 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
       } catch (e) {
         if (isCurrentRead(stateDeadline.signal) && !stateDeadline.callerAborted()) setQueueSyncStatus(current => current === "ready" ? current : "error");
         if (!stateDeadline.callerAborted()) {
-          const persistedAcpCtx = executionEngine === "acp" ? dataRef.current?.usage?.contextUsage ?? null : null;
-          if (executionEngine !== "codex" && isCurrentRead(stateDeadline.signal) && !(persistedAcpCtx && persistedAcpCtx.tokens != null)) {
+          const persistedCtx = executionEngine !== "codex" ? dataRef.current?.usage?.contextUsage ?? null : null;
+          const hasPersistedCtx = Boolean(persistedCtx && (persistedCtx.tokens != null || persistedCtx.postCompaction));
+          if (executionEngine !== "codex" && isCurrentRead(stateDeadline.signal) && !hasPersistedCtx) {
             setContextUsageUnavailable({
               sessionId: sid,
               engine: executionEngine,

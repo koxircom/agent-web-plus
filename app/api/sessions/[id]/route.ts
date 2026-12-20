@@ -26,6 +26,8 @@ import { jsonResponse } from "@/lib/json-response";
 import { negotiateSessionSync, type SessionSyncScope } from "@/lib/session-sync-server";
 import { getSessionHistoryPool, HistoryAbortedError } from "@/lib/session-history-pool";
 import { buildSessionDetailSnapshot, type SessionDetailSnapshot } from "@/lib/session-detail-snapshot";
+import { resolveModelContextWindow } from "@/lib/model-context-window";
+import { derivePiContextUsageFromMessages } from "@/lib/pi-context-usage";
 import { ensureHalfMonthlyPricingScheduler } from "@/lib/model-pricing-sync";
 import { attachTranscriptNotices, hasAnyNoticeSetting, readSessionTranscriptNotices } from "@/lib/transcript-notices-server";
 import type { SessionEntry } from "@/lib/types";
@@ -350,6 +352,17 @@ async function handleGet(
             models: liveRpc?.inner.modelRuntime,
           }))
         : context;
+      const fallbackUsage = snapshot.stats.tokens.total > 0
+        ? (() => {
+            const contextUsage = derivePiContextUsageFromMessages({
+              messages: contextWithNotices.messages,
+              entryIds: contextWithNotices.entryIds,
+              fallbackModel: contextWithNotices.model,
+              resolveContextWindow: (model) => resolveModelContextWindow(model?.modelId, model?.provider),
+            });
+            return contextUsage ? { contextUsage, tokens: snapshot.stats.tokens } : undefined;
+          })()
+        : undefined;
       return {
         sessionId: id,
         observedPromptEntryIds: Object.fromEntries(Object.entries(getObservedPromptEntryIds(id)).filter(([, entryId]) =>
@@ -364,6 +377,7 @@ async function handleGet(
         snapshotRevision,
         context: contextWithNotices,
         stats,
+        ...(fallbackUsage ? { usage: fallbackUsage } : {}),
         totalActiveMs,
         ...(toolNames !== undefined ? { toolNames } : {}),
         ...(wrapperRebuilt ? { wrapperRebuilt: true } : {}),

@@ -177,7 +177,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
     branchTree,
     chatConnectionId,
     checkpointModal,
-    contextUsage,
+    contextUsage: contextUsageState,
     debugButtonRef,
     handleAutoName,
     handleBranchLeafChange,
@@ -211,6 +211,10 @@ export function useAppShellToolbarRenderers(ctx: any) {
     topBarRef,
     translate
   } = ctx;
+
+  const selectedSessionContextUsage = sessionStats?.sessionId === selectedSession?.id
+    ? sessionStats.contextUsage ?? null : null;
+  const contextUsage = selectedSessionContextUsage ?? contextUsageState;
 
   const renderProjectTrustWarning = (mobileBanner: boolean) => {
     if (!piExecutionReady || !showChat || !projectTrust?.requiresTrust || projectTrust.trusted) return null;
