@@ -421,7 +421,7 @@ async function startMockOpenAiServer() {
 
     const reply = lastUserText.includes("你好世界_IME_OK")
       ? "IME_REPLY_OK"
-      : lastUserText.includes("E2E_ANNOTATION_NOTE_V113")
+      : lastUserText.includes("SELECTABLE_ANNOTATION_PHRASE_V113")
         ? "ANNOTATION_REPLY_OK"
         : "AWP_V113_GENERIC_OK";
 
@@ -1186,7 +1186,7 @@ try {
   const watermarkAfterRead = await page.evaluate(() => localStorage.getItem("pi-enh:session-read-watermarks-v1") || "");
   assert.ok(watermarkAfterRead.includes("e2e-v113-secondary"), "Expected read watermark updated for e2e-v113-secondary");
 
-  // 4c. Text selection -> quote toolbar -> annotation editor -> rail badge -> send
+  // 4c. Text selection -> quote toolbar -> inline blue quote chip -> full-text send
   await mainRow.click();
   await page.getByText("SELECTABLE_ANNOTATION_PHRASE_V113").waitFor({ state: "visible", timeout: 15_000 });
 
@@ -1222,21 +1222,24 @@ try {
   await quoteBar.waitFor({ state: "visible", timeout: 10_000 });
   await quoteBar.locator('button[aria-label="添加引用注释"]').click();
 
-  const annotationEditor = page.locator('.pi-enh-annotation-editor[role="dialog"]');
-  await annotationEditor.waitFor({ state: "visible", timeout: 10_000 });
-  await annotationEditor.locator("textarea.pi-enh-annotation-comment").fill("E2E_ANNOTATION_NOTE_V113");
-  await annotationEditor.locator("button.pi-enh-annotation-save").click();
-
-  const annotationBadge = page.locator('.pi-enh-annotation-rail .pi-enh-annotation-badge[data-annotation-count="1"]');
-  await annotationBadge.waitFor({ state: "visible", timeout: 10_000 });
-  assert.ok((await annotationBadge.innerText()).includes("1 条注释"));
+  const composerQuoteChip = page.locator('.awp-inline-quote-rail[data-testid="composer-inline-quote-rail"] [data-awp-inline-quote-chip="true"]').first();
+  await composerQuoteChip.waitFor({ state: "visible", timeout: 10_000 });
+  assert.ok((await composerQuoteChip.innerText()).includes("SELECTABLE_ANNOTATION"), "composer should preview the inline blue quote chip");
+  await composerQuoteChip.click();
+  const quotePreview = page.locator('.awp-inline-quote-popover[data-awp-inline-quote-popover="true"]');
+  await quotePreview.waitFor({ state: "visible", timeout: 5_000 });
+  assert.ok((await quotePreview.innerText()).includes("SELECTABLE_ANNOTATION_PHRASE_V113"), "quote preview should expose the full selected text");
 
   await composer.click();
-  await composer.fill("请按批注核对");
+  await composer.fill("请按引用核对");
   await composer.press("Enter");
   await page.getByText("ANNOTATION_REPLY_OK").waitFor({ state: "visible", timeout: 20_000 });
-  await page.getByText("E2E_ANNOTATION_NOTE_V113").first().waitFor({ state: "visible", timeout: 10_000 });
-  await annotationBadge.waitFor({ state: "hidden", timeout: 10_000 });
+  const bubbleQuoteChip = page.locator('[data-testid="user-bubble-inline-quotes"] .awp-inline-quote-chip').first();
+  await bubbleQuoteChip.waitFor({ state: "visible", timeout: 10_000 });
+  assert.ok((await bubbleQuoteChip.innerText()).includes("SELECTABLE_ANNOTATION"), "sent user bubble should retain the inline quote chip");
+  await composerQuoteChip.waitFor({ state: "detached", timeout: 10_000 }).catch(async () => {
+    assert.equal(await page.locator('.awp-inline-quote-rail[data-testid="composer-inline-quote-rail"] [data-awp-inline-quote-chip="true"]').count(), 0, "sent quote should leave the composer rail");
+  });
 
   assertCleanPage(pageErrors, http5xx, apiErrors, "Gate 4");
   console.log("[Gate 4] PASSED");

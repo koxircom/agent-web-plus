@@ -419,7 +419,7 @@ test("v1.31.3 desktop composer flush alignment, zero-flash model names, hidden z
       throw new Error(`${err.message} | pageErrors=${JSON.stringify(pageErrors)} | diag=${JSON.stringify(diag)}`);
     }
     await page.locator('.chat-composer-card').waitFor({ timeout: 5000 });
-    await page.waitForFunction(() => document.body.innerText.includes("Deepseek-V4.1-Flash (x0.00)"));
+    await page.waitForFunction(() => document.body.innerText.includes("Deepseek-V4.1-Flash"));
 
     // 1. Zero-flash model names BEFORE /api/models finishes, and zero $0.0000 noise
     const initialPaintText = await page.evaluate(() => ({
@@ -428,7 +428,8 @@ test("v1.31.3 desktop composer flush alignment, zero-flash model names, hidden z
       headerCount: document.querySelectorAll('[data-git-quick-action="true"]').length,
     }));
     assert.doesNotMatch(initialPaintText.bodyText, /workbuddy2api\/deepseek-v4\.1-flash/, "Frame 1 must not flash raw model slug");
-    assert.match(initialPaintText.footerModelText, /Deepseek-V4\.1-Flash \(x0\.00\)/, "Composer footer must resolve friendly name immediately on Frame 1");
+    assert.match(initialPaintText.footerModelText, /Deepseek-V4\.1-Flash/, "Composer footer must resolve friendly name immediately on Frame 1");
+    assert.doesNotMatch(initialPaintText.footerModelText, /\(x0\.00\)/, "Composer footer must strip pricing suffix from the trigger label");
     assert.doesNotMatch(initialPaintText.bodyText, /\$0\.0000/, "Zero-cost turn trigger must hide $0.0000 noise");
     assert.match(initialPaintText.bodyText, /48\.4K tokens · (?:\$0\.\d+ · )?2步/);
     assert.equal(initialPaintText.headerCount, 0, "Topbar Git delivery must be hidden by default");
