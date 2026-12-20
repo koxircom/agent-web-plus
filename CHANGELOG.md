@@ -11,6 +11,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Fixed
 - **会话信息上下文占用优化**：会话已有可靠 token 统计但运行态未返回实时上下文占用时，基于持久化消息最近一次有效 assistant usage 与模型上下文窗口推导只读上下文占用，前端优先当前选中会话并回退持久化 usage，减少“当前会话未返回实时上下文占用”占位与无意义 loading 环。
 - **隐藏队列卡片悬停小横条**：移除队列高度拖拽手柄的鼠标悬停显示规则；默认隐藏，仅在真实拖拽或键盘 focus-visible 时显示，保留拖拽调高与双击重置功能。
+- **修复无选中会话时上下文统计空值崩溃**：为 `AppShellToolbar`/`AppShellTopBar` 的当前会话上下文统计增加空值/选中会话守卫，避免初始 `sessionStats` 为 null 且未选中会话时访问 `contextUsage` 导致页面渲染崩溃。
 
 ### Tests
 - 新增/更新 `components/chat-window/QuoteSelectionToolbar.shortcut.test.mjs`、`components/ComposerQueue.resize.test.mjs`、`components/SessionUsageSummary.test.mjs`、`app/api/sessions/runtime-route.test.mjs`、`lib/pi-context-usage.test.mjs` 与 `tests/v15217-queue-tasks.test.mjs`；同步修正删除会话返回字段、上下文格式（K/800K）与会话信息面板的过时测试断言。
