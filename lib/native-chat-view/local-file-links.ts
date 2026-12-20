@@ -1,3 +1,4 @@
+import { copyLocalFileContent, localPathExplorerTarget, localPathSvgMarkup } from "../local-path-launcher.ts";
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export function extractLocalPath(raw: any): string | null {
   if (typeof raw !== "string") return null;
@@ -230,10 +231,11 @@ export function syncLocalPathLauncher(isPluginEnabled: (id: string) => boolean, 
     actionsSpan.className = "pi-enh-path-actions";
     actionsSpan.setAttribute("data-path", cleanPath);
     actionsSpan.setAttribute("title", `本地路径: ${cleanPath}`);
+    const explorerTarget = localPathExplorerTarget(cleanPath);
     actionsSpan.innerHTML =
-      `<button type="button" class="pi-enh-path-btn pi-enh-path-view" title="在右侧文件窗口中打开浏览 (View in Right Panel)" data-act="view">👁️</button>` +
-      `<button type="button" class="pi-enh-path-btn pi-enh-path-open" title="在 Windows 资源管理器中打开并定位 (Open in Explorer)" data-act="open">📂</button>` +
-      `<button type="button" class="pi-enh-path-btn pi-enh-path-copy" title="复制 Windows 本地绝对路径 (Copy Path)" data-act="copy">📋</button>`;
+      `<button type="button" class="pi-enh-path-btn pi-enh-path-view" title="在右侧文件窗口中打开浏览 (View in Right Panel)" data-act="view">${localPathSvgMarkup("view")}</button>` +
+      `<button type="button" class="pi-enh-path-btn pi-enh-path-open" title="在资源管理器中打开并定位: ${explorerTarget.replace(/"/g, "&quot;")}" data-act="open">${localPathSvgMarkup("open")}</button>` +
+      `<button type="button" class="pi-enh-path-btn pi-enh-path-copy" title="复制文件内容 / 图片 (Copy File)" data-act="copy">${localPathSvgMarkup("copy")}</button>`;
     if (typeof code.after === "function") code.after(actionsSpan);
     else if (code.parentElement) code.parentElement.insertBefore(actionsSpan, code.nextSibling || null);
   }
@@ -292,27 +294,36 @@ export function onLocalPathClick(
   const trigger = deps.triggerProtocol ?? triggerSilentProtocol;
   const fetchImpl = deps.fetchFn ?? fetch;
   if (act === "copy") {
-    deps.copyText(rawPath, "已复制本地路径: " + rawPath);
-    flash(btn, "✓");
+    flash(btn, localPathSvgMarkup("loading"), 5000);
+    void copyLocalFileContent(rawPath, { fetchFn: fetchImpl })
+      .then((res) => {
+        flash(btn, localPathSvgMarkup(res.ok ? "ok" : "err"), res.ok ? 1200 : 2200);
+        deps.showToast(res.message);
+      })
+      .catch(() => {
+        flash(btn, localPathSvgMarkup("err"), 2200);
+        deps.showToast("复制文件失败");
+      });
   } else if (act === "view") {
     const ok = deps.openViewer ? deps.openViewer(rawPath) : openFileInRightViewer(rawPath, win);
-    if (ok) flash(btn, "✓", 800);
+    if (ok) flash(btn, localPathSvgMarkup("ok"), 800);
   } else if (act === "open") {
-    flash(btn, "⏳", 4000);
-    fetchImpl("http://127.0.0.1:30149/open?path=" + encodeURIComponent(rawPath), { method: "GET", mode: "cors" })
+    const explorerPath = localPathExplorerTarget(rawPath);
+    flash(btn, localPathSvgMarkup("loading"), 4000);
+    fetchImpl("http://127.0.0.1:30149/open?path=" + encodeURIComponent(explorerPath), { method: "GET", mode: "cors" })
       .then((res) => {
         if (res.ok) {
-          flash(btn, "✓", 1200);
-          deps.showToast("已打开 Windows 资源管理器并定位");
+          flash(btn, localPathSvgMarkup("ok"), 1200);
+          deps.showToast("已打开 Windows 资源管理器并定位: " + explorerPath);
         } else {
           throw new Error("Bridge status " + res.status);
         }
       })
       .catch(() => {
-        const piOpenUrl = "pi-open://" + encodeURIComponent(rawPath);
+        const piOpenUrl = "pi-open://" + encodeURIComponent(explorerPath);
         trigger(piOpenUrl);
-        flash(btn, "✓", 1200);
-        deps.showToast("已调起 Windows 资源管理器");
+        flash(btn, localPathSvgMarkup("ok"), 1200);
+        deps.showToast("已调起 Windows 资源管理器: " + explorerPath);
       });
   }
 }

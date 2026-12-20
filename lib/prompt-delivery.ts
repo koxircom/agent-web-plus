@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, fstatSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { open } from "node:fs/promises";
 import { StringDecoder } from "node:string_decoder";
@@ -33,7 +34,8 @@ export interface PromptHandoffPayload {
   images?: Array<{ data: string; mimeType: string }>;
   streamingBehavior: "followUp";
 }
-type RecordEntry = { fingerprint: string; receipt: PromptReceipt; at: number; command?: Record<string, unknown>; entryId?: string; nativeAttemptId?: string; clientAttemptId?: string; legacyUnverified?: true };
+export interface PromptRuntimeOwner { epoch: string; pid: number; hostname: string }
+type RecordEntry = { fingerprint: string; receipt: PromptReceipt; at: number; command?: Record<string, unknown>; entryId?: string; nativeAttemptId?: string; clientAttemptId?: string; legacyUnverified?: true; runtimeOwner?: PromptRuntimeOwner };
 const isCodexDelivery = (sid: string) => sid.startsWith("codex:");
 const validNativeAttemptId = (id: unknown): id is string => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
 export const validClientPromptAttempt = (id: unknown): id is string => typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
@@ -100,6 +102,7 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
   const nativeWindows = process.platform === "win32";
   // New process epoch: previously saved bytes are not automatically certified.
   const proofOwner = { server: digest(root), epoch: randomUUID() };
+  const currentRuntimeOwner: PromptRuntimeOwner = { epoch: proofOwner.epoch, pid: process.pid, hostname: hostname() };
   const writerProofs = new Map<string, {bytes:string; revision:number}>();
   let proofRevision = 0;
   const records = new Map<string, Map<string, RecordEntry>>();
@@ -398,7 +401,7 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
       requireConfirmedMutation(sid, requestId);
       const row = readFresh(sid, requestId);
       assertNativeAttempt(sid, row, nativeAttemptId, clientAttemptId);
-      if (row?.receipt.status === "pending") save(sid, requestId, { ...row, receipt: { status: "accepted" } });
+      if (row?.receipt.status === "pending") save(sid, requestId, { ...row, runtimeOwner: currentRuntimeOwner, receipt: { status: "accepted" } });
     });
   }
   function unconfirmed(sid: string, requestId: string, nativeAttemptId?: string, clientAttemptId?: string) {
@@ -467,22 +470,75 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
    * recall/durable-draft handshake, never back to execute(). Flight and fsync
    * ownership cover admission and the gap before the native user receipt.
    * No age timeout: even an old live request retains its owner. */
-  function recoverInterrupted(sid: string, isActive: (requestId: string) => boolean) {
+  function recoverInterrupted(
+    sid: string,
+    isActive: (requestId: string) => boolean,
+    fence?: {
+      onlyDeadOrUnowned?: boolean;
+      includeLegacyUnowned?: boolean;
+      isOwnerAlive?: (owner: PromptRuntimeOwner) => boolean;
+    },
+  ): number {
     // Internal primitive only: the caller must hold an independently verified
     // cross-process owner/Stop fence. An idle local wrapper is NOT that fence.
     // Serialize re-read, eligibility and recall with native commit/admission.
     // Pending/unconfirmed have no proof of non-consumption and remain intact.
     return withSessionLock(sid, () => {
       refreshSessionForRead(sid);
+      let recovered = 0;
       for (const [requestId] of session(sid)) {
         const row = readFresh(sid, requestId);
         if (!row || row.legacyUnverified || row.receipt.status !== "accepted"
           || row.entryId || !["steer", "followUp"].includes(String(row.command?.streamingBehavior))) continue;
+        if (fence?.onlyDeadOrUnowned) {
+          if (row.runtimeOwner) {
+            if (row.runtimeOwner.epoch === proofOwner.epoch) continue;
+            if (fence.isOwnerAlive && fence.isOwnerAlive(row.runtimeOwner)) continue;
+          } else if (!fence.includeLegacyUnowned) {
+            continue;
+          }
+        }
         const id = JSON.stringify([sid, requestId]);
         if (uncertainWrites.has(id) || flights.has(id) || committing.has(id) || isActive(requestId)) continue;
-        recallLocked(sid, requestId, "runtime_exit");
+        if (recallLocked(sid, requestId, "runtime_exit")) recovered += 1;
       }
+      return recovered;
     });
+  }
+  function findInterruptedQueueHashes(): string[] {
+    protectedRoot?.check();
+    if (!existsSync(root)) return [];
+    const hits: string[] = [];
+    for (const dirEntry of readdirSync(root, { withFileTypes: true })) {
+      if (!dirEntry.isDirectory() || !/^[a-f0-9]{64}$/.test(dirEntry.name)) continue;
+      const subDir = join(root, dirEntry.name);
+      let matched = false;
+      try {
+        for (const file of readdirSync(subDir)) {
+          if (!/^[a-f0-9]{64}\.json$/.test(file)) continue;
+          try {
+            const raw = readFileSync(join(subDir, file), "utf8");
+            if (!raw.includes('"accepted"') || (!raw.includes('"followUp"') && !raw.includes('"steer"'))) continue;
+            const parsed = JSON.parse(raw) as Partial<RecordEntry>;
+            if (
+              !parsed.legacyUnverified &&
+              parsed.receipt?.status === "accepted" &&
+              !parsed.entryId &&
+              (parsed.command?.streamingBehavior === "steer" || parsed.command?.streamingBehavior === "followUp")
+            ) {
+              matched = true;
+              break;
+            }
+          } catch {
+            // Leave unreadable/partial files untouched.
+          }
+        }
+      } catch {
+        continue;
+      }
+      if (matched) hits.push(dirEntry.name);
+    }
+    return hits;
   }
   function acknowledgeRecall(sid: string, requestId: string, clientAttemptId?: string) {
     return withSessionLock(sid, () => {
@@ -581,7 +637,7 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
         const latest = readFresh(sid, requestId);
         if (isCodexDelivery(sid) && (!validNativeAttemptId(dispatchAttemptId) || latest?.nativeAttemptId !== dispatchAttemptId || latest.clientAttemptId !== dispatchClientAttemptId))
           throw Object.assign(new Error("Prompt attempt ownership changed"), { deliveryUncertain: true });
-        if (latest?.receipt.status === "pending") save(sid, requestId, { ...latest, receipt: { status: "accepted" } });
+        if (latest?.receipt.status === "pending") save(sid, requestId, { ...latest, runtimeOwner: currentRuntimeOwner, receipt: { status: "accepted" } });
       }, 5000);
       return value;
     }, async error => {
@@ -731,7 +787,7 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
     }
     void prefix;
   }
-  return { nativeAttempt, clientAttempt, legacyAttempt, matchesCommittedOriginal, matchesDurableOriginal, proofSnapshot, persistRecoveryBackup, stage, recallStaged, run, receipt, commit, accept, isCommitting, unconfirmed, cancel, recall, acknowledgeRecall, pending, entryIds, observedEntryIds, subscribe, recoverInterrupted, handoff, handoffPayload, queueTransaction, forgetSession };
+  return { nativeAttempt, clientAttempt, legacyAttempt, matchesCommittedOriginal, matchesDurableOriginal, proofSnapshot, persistRecoveryBackup, stage, recallStaged, run, receipt, commit, accept, isCommitting, unconfirmed, cancel, recall, acknowledgeRecall, pending, entryIds, observedEntryIds, subscribe, recoverInterrupted, findInterruptedQueueHashes, handoff, handoffPayload, queueTransaction, forgetSession };
 }
 const key = Symbol.for("pi-web:durable-prompt-delivery-v1");
 const registry = globalThis as typeof globalThis & { [key]?: ReturnType<typeof createPromptDeliveryStore> };
@@ -760,7 +816,67 @@ export const runPromptDelivery = (sid: string, requestId: string, command: Recor
 
 export const subscribePromptDeliveries = (sid: string, listener: (requestId: string, receipt: PromptReceipt) => void) => store().subscribe(sid, listener);
 
-export const recoverInterruptedPiPrompts = (sid: string, isActive: (requestId: string) => boolean) => store().recoverInterrupted(sid, isActive);
+export const recoverInterruptedPiPrompts = (
+  sid: string,
+  isActive: (requestId: string) => boolean,
+  fence?: {
+    onlyDeadOrUnowned?: boolean;
+    includeLegacyUnowned?: boolean;
+    isOwnerAlive?: (owner: PromptRuntimeOwner) => boolean;
+  },
+) => store().recoverInterrupted(sid, isActive, fence);
+
+export const findPromptDeliveryHashesWithAcceptedQueue = (): string[] => store().findInterruptedQueueHashes();
+
+function isSameHostPidAlive(owner: PromptRuntimeOwner): boolean {
+  if (owner.hostname !== hostname() || !Number.isInteger(owner.pid) || owner.pid <= 0) return false;
+  if (owner.pid === process.pid) return false;
+  try {
+    process.kill(owner.pid, 0);
+    return true;
+  } catch (err) {
+    const code = err && typeof err === "object" && "code" in err ? (err as { code?: unknown }).code : undefined;
+    return code === "EPERM";
+  }
+}
+
+export function recoverInterruptedPiPromptsOnBoot(options: {
+  sessions: Array<{ id: string }>;
+  isActive: (sessionId: string, requestId: string) => boolean;
+  includeLegacyUnowned?: boolean;
+  candidateHashes?: string[];
+  isOwnerAlive?: (owner: PromptRuntimeOwner) => boolean;
+}): { scannedHashes: number; recoveredSessions: string[]; recoveredCount: number } {
+  const hashes = options.candidateHashes ?? findPromptDeliveryHashesWithAcceptedQueue();
+  if (hashes.length === 0) return { scannedHashes: 0, recoveredSessions: [], recoveredCount: 0 };
+  const target = new Set(hashes);
+  const matchedSids: string[] = [];
+  for (const s of options.sessions) {
+    if (s?.id && target.has(digest(s.id))) matchedSids.push(s.id);
+  }
+  const recoveredSessions: string[] = [];
+  let recoveredCount = 0;
+  for (const sid of matchedSids) {
+    try {
+      const count = recoverInterruptedPiPrompts(
+        sid,
+        (requestId) => options.isActive(sid, requestId),
+        {
+          onlyDeadOrUnowned: true,
+          includeLegacyUnowned: options.includeLegacyUnowned ?? true,
+          isOwnerAlive: options.isOwnerAlive ?? isSameHostPidAlive,
+        },
+      );
+      if (count > 0) {
+        recoveredSessions.push(sid);
+        recoveredCount += count;
+      }
+    } catch {
+      // Never block boot or delete receipts if a session lock is busy or unreadable.
+    }
+  }
+  return { scannedHashes: hashes.length, recoveredSessions, recoveredCount };
+}
 
 export const getObservedPromptEntryIds = (sid: string) => store().observedEntryIds(sid);
 

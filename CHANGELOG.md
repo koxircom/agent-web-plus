@@ -3,6 +3,22 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.2] - 2026-12-20
+
+### Fixed
+- **P0 修复重启后排队消息永久卡在「发送待确认」**：将 `recoverInterruptedPiPrompts` 接入服务端启动恢复路径（`lib/prompt-delivery.ts` 为 `accepted` 状态写入轻量 `runtimeOwner` 并新增 `findPromptDeliveryHashesWithAcceptedQueue` / `recoverInterruptedPiPromptsOnBoot`，在 `instrumentation-node.ts` 启动后非阻塞回收因服务重启中止的 `steer`/`followUp` 回执为 `recalled (runtime_exit)`，完整保留原文与图片并由前端现有草稿恢复链路接管）。
+- **优化 `ComposerQueue` 与 `queueBackupPresentation` 恢复交互**：`runtime_exit` 显示「重启未发出」；未确认或已丢失条目隐藏误导性 `引导` 按钮，改为 `回填草稿` 与放弃删除。
+- **P2 收紧 `/api/models/quota-status` 鉴权一致性**：补充 `isAnyAuthEnabled` + `resolveRequestWebUser` defense-in-depth `401` 校验。
+
+### Changed
+- **优化行内文件链接快捷按钮**：`components/LocalPathActions.tsx` 与 `lib/native-chat-view/local-file-links.ts` 统一改用白色线框 SVG 图标（移除彩色 emoji）；修复「文件夹」按钮直接把 Linux `/workspace/...` 传给 Windows 资源管理器导致打开错位置的问题（映射为真实 SMB 路径 `\\10.0.0.2\docker2\<instance>\workspace\...`）；将「复制」按钮改为通过 `/api/files/...` 读取并复制文件本身（文本复制正文、图片复制 `image/png`、不支持的二进制明确提示，绝不静默回退复制路径）。
+- **精简「会话信息」弹窗（任务 1A）**：`components/app-shell/AppShellTopBar.tsx` 默认仅展示核心 `Token` 统计区（手机端支持长值自动换行防横向溢出），原会话信息、项目信息与消息计数收纳进默认折叠的 `<details>`「更多信息」。
+
+### Verified
+- 核实 `components/MessageView.tsx` 已通过 `QuotaAwareModelLogo` 完整接入 `useModelQuotaLocks` 与 `ModelLogo` `exhausted` 灰态，并新增回归测试锁定该链路。
+- 查明 `01a2916f` L325 compaction 为上游 `pi-coding-agent` split-turn 策略在单超长 user turn 下的误导性前半段文案（真实 100+ 次工具进度完整保留于下半段 `Turn Context (split turn)` 与 `details.modifiedFiles`）。
+- 同步修复宿主机扩展 `/root/.pi/agent/extensions/nas-command-guard.ts` 对 `http://10.0.0.2` URL 的 SMB 正则误拦截。
+
 ## [1.52.1] - 2026-12-20
 
 ### Removed

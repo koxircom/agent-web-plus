@@ -736,6 +736,11 @@ export function ComposerQueue({
           const src = images[0] ? `data:${images[0].mimeType};base64,${images[0].data}` : "";
           const confirming = confirmation?.signature === signature && confirmation.index === originalIndex;
           const delivery = queuedMessages?.deliveryStates?.[originalIndex] ?? bridge.statuses?.[originalIndex];
+          const isUnconfirmedOrLost =
+            delivery?.status === "unknown" ||
+            entry.backup?.status === "recalled" ||
+            entry.backup?.status === "unconfirmed" ||
+            entry.backup?.status === "uncertain";
           const isPendingAction = !!pendingReorder || bridge.busy;
           const disabled =
             entry.pending ||
@@ -991,15 +996,27 @@ export function ComposerQueue({
                 </span>
               )}
               {entry.backup && (
-                <span role="status" title={queueBackupPresentation(entry.backup.status).title}>
-                  {queueBackupPresentation(entry.backup.status).label}
+                <span role="status" title={queueBackupPresentation(entry.backup.status, entry.backup.recoveryReason).title}>
+                  {queueBackupPresentation(entry.backup.status, entry.backup.recoveryReason).label}
                 </span>
               )}
-              {delivery?.status === "unknown" && <span role="status" title="内容已保留；确认结果前不会自动重发">发送待确认</span>}
+              {delivery?.status === "unknown" && !entry.backup && <span role="status" title="内容已保留；确认结果前不会自动重发，可回填草稿或放弃">发送待确认</span>}
               {delivery?.status === "failed" && <span role="status" title={delivery.error || "内容已保留，可移回输入框编辑"}>发送失败，内容已保留</span>}
               {queueActionsAvailable && (
                 <div className="pi-enh-queue-actions">
-                  {entry.kind === "follow-up" && (
+                  {isUnconfirmedOrLost ? (
+                    <button
+                      type="button"
+                      className="pi-enh-queue-promote"
+                      aria-label={`回填草稿第 ${renderIndex + 1} 条排队消息`}
+                      title="移回输入框恢复编辑，不会自动重发"
+                      disabled={!canDeleteOrRecall}
+                      onClick={() => void bridge.action("recall", originalIndex)}
+                    >
+                      <QueueIcon kind="edit" />
+                      <span>回填草稿</span>
+                    </button>
+                  ) : entry.kind === "follow-up" && (
                     <button
                       type="button"
                       className="pi-enh-queue-promote"

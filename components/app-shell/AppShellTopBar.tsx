@@ -771,21 +771,45 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
 
                     return (
                       <div style={{
-                        display: "grid",
-                        gridTemplateColumns: isMobile
-                          ? "1fr"
-                          : "repeat(auto-fit, minmax(min(100%, 240px), 1fr))",
-                        gap: isMobile ? 16 : 24,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 12,
                         fontSize: 12,
                         lineHeight: 1.5,
                         fontFamily: "var(--font-mono)",
                       }}>
-                        <div style={{ display: "flex", flexDirection: "column", gap: isMobile ? 16 : 20 }}>
-                          {sessionInfoSection}
-                          {projectInfoSection}
-                        </div>
-                         {section(sessionStats.messageCountsScope==="loaded"?"消息统计（已加载部分）":translate("session.messages"), messageRows)}
-                         {section(translate("session.tokens"), [...tokenRows, ...extraTokenRows], "right", true)}
+                        {section(translate("session.tokens"), [...tokenRows, ...extraTokenRows], "right", !isMobile)}
+                        <details
+                          className="session-info-more"
+                          style={{
+                            borderTop: "1px solid var(--border)",
+                            paddingTop: 8,
+                            minWidth: 0,
+                          }}
+                        >
+                          <summary style={{
+                            cursor: "pointer",
+                            fontSize: 11,
+                            color: "var(--text-dim)",
+                            userSelect: "none",
+                          }}>
+                            更多信息
+                          </summary>
+                          <div style={{
+                            display: "grid",
+                            gridTemplateColumns: isMobile
+                              ? "1fr"
+                              : "repeat(auto-fit, minmax(min(100%, 240px), 1fr))",
+                            gap: isMobile ? 14 : 20,
+                            marginTop: 10,
+                          }}>
+                            <div style={{ display: "flex", flexDirection: "column", gap: isMobile ? 14 : 18 }}>
+                              {sessionInfoSection}
+                              {projectInfoSection}
+                            </div>
+                            {section(sessionStats.messageCountsScope==="loaded"?"消息统计（已加载部分）":translate("session.messages"), messageRows)}
+                          </div>
+                        </details>
                       </div>
                     );
                   })() : (

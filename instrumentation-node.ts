@@ -18,6 +18,8 @@ import { getSwarmOrchestrator } from "@/lib/swarm-orchestrator";
 import { warmAuthProvidersCache } from "@/lib/auth-providers-cache";
 import { startSessionSearchIndexWarmup } from "@/lib/session-search-index-warmup";
 import { listAllSessions } from "@/lib/session-reader";
+import { findPromptDeliveryHashesWithAcceptedQueue, recoverInterruptedPiPromptsOnBoot } from "@/lib/prompt-delivery";
+import { getRpcSession } from "@/lib/rpc-manager";
 import { getBackgroundSupervisorRegistry } from "@/lib/background-supervisor";
 import { getGlobalSingleton } from "@/lib/global-registry";
 
@@ -137,12 +139,44 @@ export function registerNodeInstrumentation(): void {
   }, 1500);
   sessionSearchIndexWarmTimer.unref();
 
+  // Non-blocking boot recovery for accepted steer/followUp receipts whose
+  // previous runtime process exited before entering the transcript.
+  // Disabled via PI_WEB_PROMPT_BOOT_RECOVERY=0 or in test runtimes.
+  const promptBootRecoveryTimer = setTimeout(() => {
+    if (process.env.PI_WEB_PROMPT_BOOT_RECOVERY === "0" || process.env.NODE_ENV === "test") return;
+    void (async () => {
+      try {
+        const candidateHashes = findPromptDeliveryHashesWithAcceptedQueue();
+        if (candidateHashes.length === 0) return;
+        const sessions = await listAllSessions();
+        const result = recoverInterruptedPiPromptsOnBoot({
+          candidateHashes,
+          sessions,
+          includeLegacyUnowned: true,
+          isActive: (sid, requestId) => {
+            const live = getRpcSession(sid);
+            return Boolean(live?.isAlive() && live.isPromptRequestActive(requestId));
+          },
+        });
+        if (result.recoveredCount > 0) {
+          console.info(
+            `[pi-web] recovered ${result.recoveredCount} interrupted queued prompt(s) across ${result.recoveredSessions.length} session(s) as runtime_exit`,
+          );
+        }
+      } catch (error) {
+        console.error("[pi-web] prompt boot recovery failed:", error instanceof Error ? error.message : String(error));
+      }
+    })();
+  }, 1800);
+  promptBootRecoveryTimer.unref();
+
   // In production Next 16 answers SIGINT/SIGTERM with server.close() and waits
   // for every connection to end, without a timeout. SSE streams only end when
   // the client disconnects, so stop all registered supervisors & close streams here.
   const shutdownStreams = () => {
     clearTimeout(authWarmTimer);
     clearTimeout(sessionSearchIndexWarmTimer);
+    clearTimeout(promptBootRecoveryTimer);
     logConnectionLifecycle("service_stop");
     void supervisors.stopAll();
   };

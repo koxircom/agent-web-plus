@@ -15,6 +15,7 @@ import { mergeSessionStats } from "../session-stats";
 import type { SessionSearchResponse, SessionSearchResult } from "../session-search";
 import type { AgentMessage, AgentUsage, ExtensionUiRequest, SessionInfo } from "../types";
 import { enrichAcpUsageWithCost, readAcpConversationDbFingerprint, readAcpConversationDbLastStepError, readAcpConversationDbMaxStepIdx, readAcpConversationDbOutcomeAfter, readAcpConversationDbUsage, resolveAcpPricingRate, type AcpDbTurnUsage } from "./acp-history-usage";
+import { ACP_SYNC_EXECUTION_GUIDANCE, detectAcpPrematureBackgroundTurnEnd } from "./acp-turn-guard";
 import { SESSION_SYNC_PROTOCOL } from "../session-sync-protocol";
 import type { AgentEventStreamSession } from "../agent-event-stream";
 import { clampModelThinkingLevel, type ModelThinkingLevel } from "../model-thinking-level";
@@ -2247,7 +2248,7 @@ export class AcpRuntime {
               silentRetireOutcome = raced.outcome;
               recycleConnection = true;
               void wirePromise.catch(() => {});
-              resp = { stopReason: raced.outcome.kind === "error" ? "end_turn" : "end_turn" } as acp.PromptResponse;
+              resp = { stopReason: raced.outcome.kind === "error" ? "error" : "end_turn" } as unknown as acp.PromptResponse;
             } else {
               resp = raced.resp;
             }
@@ -2278,12 +2279,8 @@ export class AcpRuntime {
                 ? silentRetireOutcome.error
                 : undefined;
               if (!hiddenTurnError && !isSteerSwitch && !this.abortRequested && resp.stopReason === "end_turn" && homeDirForSpeed) {
-                const activeMsg = this.assembler.activeAssistant;
-                const hasReplyText = Boolean(activeMsg?.content?.some((b) => (b.type === "text" && b.text.trim().length > 0) || b.type === "image"));
-                if (!hasReplyText) {
-                  const stepErr = readAcpConversationDbLastStepError(homeDirForSpeed, this.rawSessionId);
-                  if (stepErr) hiddenTurnError = stepErr.message;
-                }
+                const stepErr = readAcpConversationDbLastStepError(homeDirForSpeed, this.rawSessionId, this.activeTurnStartDbIdx);
+                if (stepErr) hiddenTurnError = stepErr.message;
               }
               for (const ev of this.assembler.finalizeTurn(
                 hiddenTurnError ? "error" : (isSteerSwitch ? "end_turn" : resp.stopReason),
@@ -2412,7 +2409,13 @@ export class AcpRuntime {
             current = null;
             break;
           }
-          const next = nativeSteerNext ?? this.steeringQueue.shift() ?? this.followUpQueue.shift() ?? null;
+          const prematureEndCheck = !this.abortRequested && !nativeSteerNext && this.steeringQueue.length === 0
+            ? detectAcpPrematureBackgroundTurnEnd(this.assembler.messages, userEntryIndex)
+            : { premature: false };
+          if (prematureEndCheck.premature && this.followUpQueue.length > 0) {
+            console.warn("[acp-engine] " + this.id + ": held " + this.followUpQueue.length + " followUp(s) after premature end_turn (" + prematureEndCheck.reason + "). " + ACP_SYNC_EXECUTION_GUIDANCE);
+          }
+          const next = nativeSteerNext ?? this.steeringQueue.shift() ?? (prematureEndCheck.premature ? null : this.followUpQueue.shift()) ?? null;
           if (next) {
             if (!nativeSteerNext) this.emitQueueUpdate();
             if (recycleConnection && !this.conn) {
