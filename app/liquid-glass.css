@@ -756,3 +756,9 @@ html.dark .pi-enh-quote-bar,
   color: #ffffff !important;
   stroke: currentColor !important;
 }
+
+/* Hide the sliding pill immediately when clicking delete into armed crimson confirm state. */
+:root[data-theme="dark"] [data-awp-lg-list="true"]:has(.pi-native-session-menu-item.is-danger.is-confirming:hover) > .awp-lg-pill,
+:root[data-theme="black"] [data-awp-lg-list="true"]:has(.pi-native-session-menu-item.is-danger.is-confirming:hover) > .awp-lg-pill {
+  opacity: 0 !important;
+}

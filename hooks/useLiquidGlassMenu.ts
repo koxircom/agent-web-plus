@@ -84,6 +84,7 @@ export function useLiquidGlassMenu({
     let rafDragUpdate = 0;
     let rafAutoScroll = 0;
     let holdTimer = 0;
+    let leaveResetTimer = 0;
     let hoveredItem: HTMLElement | null = null;
     let activeScrubItem: HTMLElement | null = null;
     let downItem: HTMLElement | null = null;
@@ -95,6 +96,7 @@ export function useLiquidGlassMenu({
     let suppressNextClickUntil = 0;
 
     const HOLD_TO_SCRUB_MS = 120;
+    const LEAVE_RESET_MS = 180;
     const HOLD_SLOP_PX = 8;
     const EDGE_SCROLL_ZONE_PX = 28;
     const EDGE_SCROLL_STEP_PX = 4.5;
@@ -110,6 +112,21 @@ export function useLiquidGlassMenu({
       if (holdTimer) {
         window.clearTimeout(holdTimer);
         holdTimer = 0;
+      }
+    };
+
+    const clearLeaveReset = () => {
+      if (leaveResetTimer) {
+        window.clearTimeout(leaveResetTimer);
+        leaveResetTimer = 0;
+      }
+    };
+
+    const isKeyboardFocus = (el: HTMLElement): boolean => {
+      try {
+        return typeof el.matches === "function" ? el.matches(":focus-visible") : true;
+      } catch {
+        return true;
       }
     };
 
@@ -223,6 +240,7 @@ export function useLiquidGlassMenu({
     };
 
     const updateHovered = (item: HTMLElement | null, immediate = false) => {
+      if (item) clearLeaveReset();
       if (item && item !== hoveredItem) {
         const firstShow = hoveredItem === null && pill?.dataset.awpPlaced !== "1";
         hoveredItem = item;
@@ -426,16 +444,29 @@ export function useLiquidGlassMenu({
     const onFocusIn = (event: FocusEvent) => {
       if (isScrubbing) return;
       const item = resolveItem(event.target);
-      if (item) {
-        hoveredItem = item;
-        placePill(item, false);
-      }
+      if (!item) return;
+      // Ignore non-keyboard programmatic refocus (e.g. submenu hover-close) so the pill
+      // never jumps to the first row while the pointer is hovering elsewhere or outside.
+      if (!isKeyboardFocus(item) && hoveredItem !== item) return;
+      clearLeaveReset();
+      hoveredItem = item;
+      placePill(item, false);
     };
 
     const onListLeave = () => {
       if (isScrubbing) return;
+      clearLeaveReset();
       hoveredItem = null;
-      placePill(findSelected(), false);
+      const selected = findSelected();
+      placePill(selected, false);
+      if (!selected && pill) {
+        leaveResetTimer = window.setTimeout(() => {
+          leaveResetTimer = 0;
+          if (!hoveredItem && !findSelected() && pill) {
+            delete pill.dataset.awpPlaced;
+          }
+        }, LEAVE_RESET_MS);
+      }
     };
 
     listEl.addEventListener("pointerdown", onPointerDown, { passive: true });
@@ -472,6 +503,7 @@ export function useLiquidGlassMenu({
 
     return () => {
       clearHoldTimer();
+      clearLeaveReset();
       stopAutoScroll();
       cancelAnimationFrame(rafEnableTransition);
       cancelAnimationFrame(rafResync);

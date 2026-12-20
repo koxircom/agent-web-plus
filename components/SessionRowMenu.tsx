@@ -85,6 +85,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
   const root = useRef<HTMLDivElement>(null);
   const soleTagButton = useRef<HTMLButtonElement>(null);
   const hoverOpen = useRef(false);
+  const hoverClose = useRef(false);
   const returnToTagsTrigger = useRef(false);
   const editTrigger = useRef<HTMLButtonElement | null>(null);
   const mainPanelRef = useRef<HTMLDivElement>(null);
@@ -268,7 +269,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       const inTags = Boolean(target?.closest('[data-action="tags"], [data-menu-panel="tags"], [data-menu-panel="editor"]'));
       const inEditor = Boolean(target?.closest('[data-edit-tag="true"], [data-menu-panel="editor"]'));
       if (inTags) { clearTimeout(closeTags); closeTags = undefined; }
-      else if (!closeTags) closeTags = setTimeout(() => { setView("main"); closeTagEditor(); }, 180);
+      else if (!closeTags) closeTags = setTimeout(() => { hoverClose.current = true; setView("main"); closeTagEditor(); }, 180);
       if (inEditor) { clearTimeout(closeEditor); closeEditor = undefined; }
       else if (editingTag && !closeEditor) closeEditor = setTimeout(() => closeTagEditor(), 180);
     };
@@ -280,7 +281,8 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     return tag && !tag.disabled ? tag : root.current?.querySelector<HTMLElement>(fallback);
   }
   useLayoutEffect(() => {
-    if (returnToTagsTrigger.current && view === "main") { returnToTagsTrigger.current = false; root.current?.querySelector<HTMLElement>('[data-action="tags"]')?.focus({ preventScroll: true }); return; }
+    if (returnToTagsTrigger.current && view === "main") { returnToTagsTrigger.current = false; hoverClose.current = false; root.current?.querySelector<HTMLElement>('[data-action="tags"]')?.focus({ preventScroll: true }); return; }
+    if (hoverClose.current && view === "main") { hoverClose.current = false; return; }
     if (hoverOpen.current) { hoverOpen.current = false; return; }
     entryFocusTarget(view === "tags" ? ".pi-native-session-menu-tags input" : "button:not(:disabled)")?.focus({ preventScroll: true });
   }, [view]);
@@ -322,7 +324,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       event.preventDefault(); event.stopPropagation();
       if (busy) return;
       if (editingTag) { closeTagEditor(true); }
-      else if (view === "main") onClose(); else { returnToTagsTrigger.current = true; setView("main"); setEditingTag(null); setRemoveTag(null); root.current?.querySelector<HTMLElement>('[data-action="tags"]')?.focus(); }
+      else if (view === "main") onClose(); else { returnToTagsTrigger.current = true; hoverClose.current = false; setView("main"); setEditingTag(null); setRemoveTag(null); root.current?.querySelector<HTMLElement>('[data-action="tags"]')?.focus(); }
     };
     window.addEventListener("keydown", escape, true);
     return () => window.removeEventListener("keydown", escape, true);
@@ -717,8 +719,8 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       style={action === "delete" || action === "batch-delete" ? { height: 32, minHeight: 32, whiteSpace: "nowrap" } : undefined}
       aria-haspopup={action === "tags" ? "menu" : undefined}
       aria-expanded={action === "tags" ? view === action : undefined}
-      onPointerEnter={event => { if (event.pointerType === "mouse" && !busy && !batch.busy && !options.disabled && (action === "tags") && view !== action) { hoverOpen.current = true; setConfirmation(null); handler(); } }}
-      onKeyDown={event => { if ((action === "delete" || action === "batch-delete") && event.repeat) { event.preventDefault(); return; } if (event.key === "ArrowRight" && (action === "tags")) { event.preventDefault(); handler(); requestAnimationFrame(() => entryFocusTarget(".pi-native-session-submenu input, .pi-native-session-submenu button:not(:disabled)")?.focus()); } }}
+      onPointerEnter={event => { if (event.pointerType === "mouse" && !busy && !batch.busy && !options.disabled && (action === "tags") && view !== action) { hoverOpen.current = true; hoverClose.current = false; setConfirmation(null); handler(); } }}
+      onKeyDown={event => { if ((action === "delete" || action === "batch-delete") && event.repeat) { event.preventDefault(); return; } if (event.key === "ArrowRight" && (action === "tags")) { event.preventDefault(); hoverClose.current = false; handler(); requestAnimationFrame(() => entryFocusTarget(".pi-native-session-submenu input, .pi-native-session-submenu button:not(:disabled)")?.focus()); } }}
       className={`pi-native-session-menu-item${options.danger ? " is-danger" : ""}${options.confirming ? " is-confirming" : ""}`}
       disabled={busy || batch.busy || options.disabled} onClick={event => {
         if (action === "tags" && event.detail === 0) soleTagButton.current?.focus({ preventScroll: true });
@@ -760,7 +762,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       event.stopPropagation();
       if ((event.target as HTMLElement).matches("input")) return;
       const panel = (event.target as HTMLElement).closest("[data-menu-panel]") || root.current;
-      if (event.key === "ArrowLeft" && panel !== root.current?.firstElementChild) { event.preventDefault(); if (editingTag) { closeTagEditor(true); } else { returnToTagsTrigger.current = true; setView("main"); closeTagEditor(); root.current?.querySelector<HTMLElement>('[data-action="tags"]')?.focus(); } return; }
+      if (event.key === "ArrowLeft" && panel !== root.current?.firstElementChild) { event.preventDefault(); if (editingTag) { closeTagEditor(true); } else { returnToTagsTrigger.current = true; hoverClose.current = false; setView("main"); closeTagEditor(); root.current?.querySelector<HTMLElement>('[data-action="tags"]')?.focus(); } return; }
       const controls = Array.from(panel?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') || []);
       const index = controls.indexOf(document.activeElement as HTMLButtonElement);
       const next = event.key === "ArrowDown" ? (index + 1) % controls.length : event.key === "ArrowUp" ? (index - 1 + controls.length) % controls.length : event.key === "Home" ? 0 : event.key === "End" ? controls.length - 1 : -1;

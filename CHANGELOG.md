@@ -3,6 +3,17 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.7] - 2026-12-20
+
+### Fixed
+- **修复会话菜单滑动时底部高亮胶囊突然跳跃**：
+  - `components/SessionRowMenu.tsx`：新增 `hoverClose` ref；当鼠标移出「会话标签」触发 `closeTags`（180ms）切回 `main` 时跳过 `useLayoutEffect([view])` 对首项「置顶会话」的自动 `.focus()`，消除从下方菜单项（如「多选」`y=206px`）瞬移回首项（`y=5px`）再甩回鼠标位置的跳跃，以及移出菜单后高亮在首项重新显现并在下次进入底部时横跨整张菜单飞入的问题；键盘 `Escape` / `ArrowLeft` 返回仍保持聚焦「会话标签」。
+  - `hooks/useLiquidGlassMenu.ts`：`onFocusIn` 仅在 `:focus-visible` 键盘聚焦或当前正悬停同项时移动高亮胶囊，防止任何非键盘程序化 `.focus()` 抢占悬停态；`onListLeave` 在无选中项时延时 `180ms` 清除 `awpPlaced`，避免长时间离开后再从底部进入时发生跨菜单飞入。
+  - `app/liquid-glass.css`：新增 `:has(.pi-native-session-menu-item.is-danger.is-confirming:hover) > .awp-lg-pill { opacity: 0 !important; }`，点击删除进入猩红确认态瞬间隐藏底层高亮胶囊。
+
+### Tests
+- 新增 `tests/v1527-menu-pill-jump.test.mjs`。
+
 ## [1.52.6] - 2026-12-20
 
 ### Fixed
