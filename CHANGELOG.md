@@ -3,6 +3,18 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.17] - 2026-12-20
+
+### Added
+- **Ctrl+L 引用选中文本（不显示快捷键提示）**：选区工具条支持 `Ctrl+L` 直接引用当前消息选区；按钮不显示快捷键文字，仅保留不可见的无障碍 `aria-keyshortcuts`。
+
+### Fixed
+- **会话信息上下文占用优化**：会话已有可靠 token 统计但运行态未返回实时上下文占用时，基于持久化消息最近一次有效 assistant usage 与模型上下文窗口推导只读上下文占用，前端优先当前选中会话并回退持久化 usage，减少“当前会话未返回实时上下文占用”占位与无意义 loading 环。
+- **隐藏队列卡片悬停小横条**：移除队列高度拖拽手柄的鼠标悬停显示规则；默认隐藏，仅在真实拖拽或键盘 focus-visible 时显示，保留拖拽调高与双击重置功能。
+
+### Tests
+- 新增/更新 `components/chat-window/QuoteSelectionToolbar.shortcut.test.mjs`、`components/ComposerQueue.resize.test.mjs`、`components/SessionUsageSummary.test.mjs`、`app/api/sessions/runtime-route.test.mjs`、`lib/pi-context-usage.test.mjs` 与 `tests/v15217-queue-tasks.test.mjs`；同步修正删除会话返回字段、上下文格式（K/800K）与会话信息面板的过时测试断言。
+
 ## [1.52.16] - 2026-12-20
 
 ### Changed
