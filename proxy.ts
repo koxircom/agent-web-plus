@@ -9,7 +9,7 @@ import {
   isApiRequestAllowed,
   isApiRequestHostAllowed,
 } from "@/lib/request-security";
-import { pageFramingHeaders, sameHostFrameAncestorSources } from "@/lib/frame-ancestors";
+import { pageFramingHeaders } from "@/lib/frame-ancestors";
 import {
   buildUnauthorizedHeaders,
   extractSessionTokenExpirySeconds,
@@ -227,8 +227,7 @@ export function proxy(request: NextRequest) {
     logConnectionRequestFailure(request, response.status, expired ? "authentication_expired" : undefined);
   }
   if (!isApiPath(request.nextUrl.pathname)) {
-    const framingHost = request.headers.get("host") ?? request.nextUrl.host;
-    for (const [key, value] of pageFramingHeaders(undefined, sameHostFrameAncestorSources(framingHost))) {
+    for (const [key, value] of pageFramingHeaders()) {
       response.headers.set(key, value);
     }
     response.headers.set("Cache-Control", "private, no-cache, no-store, max-age=0, must-revalidate");

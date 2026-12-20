@@ -3,6 +3,12 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.1] - 2026-12-20
+
+### Removed
+- 完整移除 Live Portal（PORTAL）内嵌预览功能：删除 `PortalPreviewBar` / `PortalCanvasDrawer` 组件与样式、`lib/portal-detector.ts`、`POST /api/portals/probe` 接口、`lib/portal-detector.test.mjs` 与旧测试 `tests/v138-portals-and-diff-annotations.test.mjs`；`AppShellChatWindowArea` 不再渲染 PORTAL 预览条，`AppShellModals` 恢复仅使用普通 `ArtifactCanvasDrawer`，diff 行级批注测试迁移为 `tests/v138-diff-annotations.test.mjs`。
+- 移除 Live Portal 专属支持：恢复页面默认 `frame-ancestors 'self'` 与 `X-Frame-Options: SAMEORIGIN`（删除 `sameHostFrameAncestorSources` / `framingHostname` 及 `proxy.ts` 同机跨端口放宽），删除路由策略中的 `/api/portals/probe` 条目与相关测试断言。
+
 ## [1.52.0] - 2026-12-20
 
 ### Added
