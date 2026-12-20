@@ -123,9 +123,9 @@ html.dark,
   --ag-canvas-shadow: 0 10px 30px -14px rgba(0, 0, 0, 0.72);
   --ag-canvas-radius: 12px;
   --ag-canvas-gap: 8px;
-  --ag-inline-code-bg: #141418;
-  --ag-inline-code-border: rgba(255, 255, 255, 0.085);
-  --ag-inline-code-fg: #dde2eb;
+  --ag-inline-code-bg: rgba(255, 255, 255, 0.06);
+  --ag-inline-code-border: rgba(255, 255, 255, 0.09);
+  --ag-inline-code-fg: #9ec5ff;
   --ow-backdrop: rgba(0, 0, 0, 0.68);
   --ow-modal-bg: #111114;
   --ow-rail-bg: #0c0c0f;
@@ -188,9 +188,9 @@ html[data-theme="black"],
   --ag-canvas-edge: rgba(255, 255, 255, 0.10);
   --ag-canvas-radius: 12px;
   --ag-canvas-gap: 8px;
-  --ag-inline-code-bg: #111114;
-  --ag-inline-code-border: rgba(255, 255, 255, 0.10);
-  --ag-inline-code-fg: #e4e4e7;
+  --ag-inline-code-bg: rgba(255, 255, 255, 0.06);
+  --ag-inline-code-border: rgba(255, 255, 255, 0.09);
+  --ag-inline-code-fg: #9ec5ff;
   --user-bg: #141414;
   --assistant-bg: #000000;
   --tool-bg: #111111;
@@ -480,31 +480,7 @@ html[data-theme="black"] .chat-composer-card,
     user-select: none;
   }
 }
-/* Native rows own compact layout; the root class remains the existing setting gate. */
-.pi-native-session-row .pi-enh-session-model-badge {
-  display: inline-block;
-  vertical-align: middle;
-  max-width: 100%;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  line-height: inherit;
-  flex: 0 1 auto;
-}
-.pi-native-session-row[data-pi-native-session-compact="false"] .pi-enh-session-model-badge {
-  display: inline;
-  margin-left: 12px;
-  white-space: nowrap;
-}
-.pi-native-session-row[data-pi-native-session-compact="true"] .pi-enh-session-model-badge {
-  margin-left: 0 !important;
-}
+/* Native rows own single-line layout: title left, compact timestamp right (no model/thinking sub-row). */
 .pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] {
   overflow: hidden !important;
 }
@@ -515,62 +491,8 @@ html[data-theme="black"] .chat-composer-card,
   min-width: 0 !important;
   max-width: 100% !important;
   overflow: hidden !important;
-  text-overflow: ellipsis !important;
   white-space: nowrap !important;
   line-height: 20px !important;
-}
-.pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-meta {
-  display: flex !important;
-  align-items: center !important;
-  min-width: 0 !important;
-  max-width: 100% !important;
-  max-height: 18px !important;
-  line-height: 18px !important;
-  overflow: hidden !important;
-  white-space: nowrap !important;
-  gap: 6px !important;
-  margin-top: 2px !important;
-}
-.pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-meta > * {
-  white-space: nowrap !important;
-}
-.pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-meta > span:first-child {
-  white-space: nowrap !important;
-  flex-shrink: 0 !important;
-  font-variant-numeric: tabular-nums;
-}
-.pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-msg-count {
-  white-space: nowrap !important;
-  flex-shrink: 0 !important;
-}
-@media (max-width: 768px), (pointer: coarse) {
-  .pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-meta {
-    flex-direction: row !important;
-    flex-wrap: nowrap !important;
-  }
-  .pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-meta > * {
-    display: inline-flex !important;
-    align-items: center !important;
-    flex: 0 0 auto !important;
-    min-width: 0 !important;
-    white-space: nowrap !important;
-  }
-  .pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-msg-count,
-  .pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-model-badge {
-    overflow: hidden !important;
-    text-overflow: ellipsis !important;
-  }
-  .pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-msg-count {
-    max-width: 40% !important;
-    display: none !important;
-  }
-  .pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-model-badge {
-    flex: 1 1 auto !important;
-    max-width: 100% !important;
-  }
-}
-html.pi-enh-mobile .pi-native-session-row[data-pi-native-session-compact="true"][data-pi-native-session-menu-owner="true"] .pi-enh-session-msg-count {
-  display: none !important;
 }
 .pi-native-session-title,
 .pi-native-session-meta { color: var(--text-muted); }
@@ -823,6 +745,8 @@ html, body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   font-size: 14px;
+  font-weight: 400;
+  letter-spacing: -0.011em;
   overscroll-behavior: none;
 }
 
@@ -1501,8 +1425,8 @@ button.extension-widget-trigger:focus-visible {
 }
 
 :root {
-  --font-sans: var(--font-inter), "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: var(--font-noto-mono), 'JetBrains Mono', 'Fira Code', 'Consolas', ui-monospace, 'PingFang SC', 'Microsoft YaHei', monospace;
+  --font-sans: var(--font-inter), 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Noto Sans SC', 'HarmonyOS Sans SC', 'Microsoft YaHei UI', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Geist Mono', 'SF Mono', 'Cascadia Code', 'Fira Code', var(--font-noto-mono), ui-monospace, Menlo, Consolas, monospace;
   --ow-scrollbar-size: 8px;
   --ow-radius-menu: 13px;
   --ow-radius-menu-item: 8px;
@@ -1534,7 +1458,9 @@ pre, code {
   max-width: 100%;
   overflow-x: hidden;
   font-size: calc(14px + var(--chat-font-size-offset, 0px));
-  line-height: 1.7;
+  line-height: 1.65;
+  font-weight: 400;
+  letter-spacing: -0.006em;
   color: var(--text);
   word-break: break-word;
 }
@@ -1542,7 +1468,7 @@ pre, code {
 .markdown-body p:last-child { margin-bottom: 0; }
 .markdown-body h1, .markdown-body h2, .markdown-body h3,
 .markdown-body h4, .markdown-body h5, .markdown-body h6 {
-  font-weight: 600;
+  font-weight: 560;
   margin: 12px 0 6px;
   color: var(--text);
   line-height: 1.35;
@@ -1610,13 +1536,15 @@ pre, code {
   border-radius: 6px;
 }
 .markdown-body .markdown-inline-code {
-  background: var(--ag-inline-code-bg, var(--bg-subtle));
+  background: var(--ag-inline-code-bg, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--ag-inline-code-border, rgba(255, 255, 255, 0.09));
   border-radius: 6px;
-  padding: 1.5px 6px;
-  color: var(--ag-inline-code-fg, var(--text));
+  padding: 0.12em 0.42em;
+  color: var(--ag-inline-code-fg, #9ec5ff);
   font-family: var(--font-mono);
-  font-size: 0.89em;
-  box-shadow: inset 0 0 0 1px var(--ag-inline-code-border, color-mix(in srgb, var(--border) 70%, transparent));
+  font-size: 0.86em;
+  font-weight: 450;
+  line-height: 1.35;
   word-break: break-word;
   overflow-wrap: anywhere;
 }

@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type ReactNode, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { useLiquidGlassMenu } from "@/hooks/useLiquidGlassMenu";
 import { composerModelLabel } from "@/lib/composer-model-label";
 import { resolveProviderGroupBrand } from "@/lib/model-brand";
 import { ModelLogo } from "./ModelLogo";
@@ -13,6 +14,14 @@ export interface ModelSelectorOption {
   modelId: string;
   name: string;
   disabled?: boolean;
+}
+
+export interface ModelSelectorAnchorRect {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+  width: number;
 }
 
 interface ModelSelectorProps {
@@ -36,6 +45,8 @@ interface ModelSelectorProps {
   renderOptionLabel?: (label: string, id?: string) => ReactNode;
   panelMinWidth?: number;
   compactMenu?: boolean;
+  defaultOpen?: boolean;
+  initialAnchorRect?: ModelSelectorAnchorRect | null;
 }
 
 const MODEL_FILTER_THRESHOLD = 8;
@@ -45,6 +56,23 @@ function compareModelOptions(a: ModelSelectorOption, b: ModelSelectorOption): nu
   return MODEL_OPTION_COLLATOR.compare(a.name || a.modelId, b.name || b.modelId)
     || MODEL_OPTION_COLLATOR.compare(a.provider, b.provider)
     || MODEL_OPTION_COLLATOR.compare(a.modelId, b.modelId);
+}
+
+export function groupAndSortModelOptions(
+  options: ModelSelectorOption[],
+): { provider: string; options: ModelSelectorOption[] }[] {
+  const groups = new Map<string, ModelSelectorOption[]>();
+  for (const option of options) {
+    const existing = groups.get(option.provider);
+    if (existing) existing.push(option);
+    else groups.set(option.provider, [option]);
+  }
+  return [...groups.entries()]
+    .sort(([providerA], [providerB]) => MODEL_OPTION_COLLATOR.compare(providerA, providerB))
+    .map(([provider, groupOptions]) => ({
+      provider,
+      options: [...groupOptions].sort(compareModelOptions),
+    }));
 }
 
 export function filterModelOptions(options: ModelSelectorOption[], query: string): ModelSelectorOption[] {
@@ -79,26 +107,29 @@ export function ModelSelector({
   renderOptionLabel,
   panelMinWidth,
   compactMenu = false,
+  defaultOpen = false,
+  initialAnchorRect = null,
 }: ModelSelectorProps) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
-  const [open, setOpen] = useState(false);
-  const [anchorRect, setAnchorRect] = useState<{ top: number; right: number; bottom: number; left: number; width: number } | null>(null);
-  const [filter, setFilter] = useState("");
+  const listRef = useRef<HTMLDivElement>(null);
   const locked = disabled || busy;
+  const [open, setOpen] = useState(() => Boolean(defaultOpen && !locked));
+  const [anchorRect, setAnchorRect] = useState<ModelSelectorAnchorRect | null>(() => initialAnchorRect ?? null);
+  const [filter, setFilter] = useState("");
+  useLiquidGlassMenu({
+    open: open && Boolean(anchorRect),
+    panelRef,
+    listRef,
+    syncKey: `${filter}:${value?.provider ?? ""}:${value?.modelId ?? ""}`,
+  });
   const sortedOptions = useMemo(() => [...options].sort(compareModelOptions), [options]);
-  const filteredOptions = filterModelOptions(sortedOptions, filter);
+  const filteredOptions = useMemo(() => filterModelOptions(sortedOptions, filter), [sortedOptions, filter]);
   const showFilter = sortedOptions.length > MODEL_FILTER_THRESHOLD;
-  const modelsByProvider: { provider: string; options: ModelSelectorOption[] }[] = [];
-
-  for (const option of filteredOptions) {
-    const group = modelsByProvider.find((item) => item.provider === option.provider);
-    if (group) group.options.push(option);
-    else modelsByProvider.push({ provider: option.provider, options: [option] });
-  }
+  const modelsByProvider = useMemo(() => groupAndSortModelOptions(filteredOptions), [filteredOptions]);
 
   const selectedOption = value
     ? sortedOptions.find((option) => option.modelId === value.modelId && option.provider === value.provider)
@@ -113,6 +144,14 @@ export function ModelSelector({
     setOpen(false);
     setFilter("");
   }, [locked]);
+
+  useLayoutEffect(() => {
+    if (!open || anchorRect) return;
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    setAnchorRect({ top: rect.top, right: rect.right, bottom: rect.bottom, left: rect.left, width: rect.width });
+  }, [open, anchorRect]);
 
   useEffect(() => {
     if (!open) return;
@@ -231,12 +270,12 @@ export function ModelSelector({
       <button
         ref={triggerRef}
         type="button"
-        aria-label={ariaLabel}
+        aria-label={ariaLabel ?? (variant === "toolbar" && value && rawName !== currentName ? rawName : undefined)}
         aria-haspopup="listbox"
         aria-expanded={open}
         aria-busy={busy || undefined}
         disabled={locked}
-        title={busy ? t("chat.switchingModel") : title ?? (locked ? currentName : sortedOptions.length > 0 || onClear ? t("chat.changeModel") : t("chat.noAvailableModels"))}
+        title={busy ? t("chat.switchingModel") : title ?? (locked ? rawName : variant === "toolbar" && value && rawName !== currentName ? rawName : sortedOptions.length > 0 || onClear ? t("chat.changeModel") : t("chat.noAvailableModels"))}
         style={buttonStyle}
         onClick={(event) => {
           const rect = event.currentTarget.getBoundingClientRect();
@@ -329,7 +368,7 @@ export function ModelSelector({
               maxHeight,
               overflow: "hidden",
               border: "1px solid var(--ow-menu-border, var(--border))",
-              borderRadius: compactMenu ? 11 : 13,
+              borderRadius: compactMenu ? 12 : 16,
               background: "var(--ow-menu-bg, var(--bg))",
               boxShadow: "var(--ow-menu-shadow, 0 12px 32px rgba(0,0,0,0.20))",
               backdropFilter: "blur(14px)",
@@ -350,7 +389,7 @@ export function ModelSelector({
                     minWidth: isMobile ? 0 : 220,
                     padding: "6px 9px",
                     border: "1px solid var(--ow-border, var(--border))",
-                    borderRadius: 8,
+                    borderRadius: 10,
                     outline: "none",
                     background: "var(--ow-input-bg, var(--bg))",
                     color: "var(--text)",
@@ -360,7 +399,7 @@ export function ModelSelector({
                 />
               </div>
             )}
-            <div style={{ minHeight: 0, overflowY: "auto", padding: compactMenu ? "3px 0" : "4px 0" }}>
+            <div ref={listRef} style={{ minHeight: 0, overflowY: "auto", padding: compactMenu ? "3px 0" : "4px 0" }}>
               {onClear && !filter.trim() && (
                 <ModelOptionButton active={!value} label={emptyLabel ?? "Default"} onClick={() => {
                   setOpen(false);
@@ -370,14 +409,15 @@ export function ModelSelector({
               )}
               {modelsByProvider.length === 0 ? (
                 <div style={{ padding: "8px 12px", color: "var(--text-dim)", fontSize: 12, whiteSpace: "nowrap" }}>
-                  {filter.trim() ? t("chat.noMatchingModels") : t("chat.noAvailableModels")}
+                  {filter.trim() ? t("chat.noMatchingModels") : loading ? "加载模型…" : t("chat.noAvailableModels")}
                 </div>
               ) : modelsByProvider.map((group, index) => {
                 const groupBrand = showIcon ? resolveProviderGroupBrand(group.provider, group.options) : null;
+                const showGroupHeader = modelsByProvider.length > 1 || (showIcon && !compactMenu && group.provider !== "unknown");
                 return (
-                <div key={group.provider}>
-                  {modelsByProvider.length > 1 && (
-                    <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 12px 4px", borderTop: index > 0 || onClear ? "1px solid var(--ow-border, var(--border))" : "none", color: "var(--text-dim)", fontSize: 10.5, fontWeight: 600, letterSpacing: "0.04em", textTransform: "uppercase" }}>
+                <div key={group.provider} data-model-provider-group={group.provider}>
+                  {showGroupHeader && (
+                    <div data-model-provider-header={group.provider} style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 12px 4px", borderTop: index > 0 || onClear ? "1px solid var(--ow-border, var(--border))" : "none", color: "var(--text-dim)", fontSize: 10.5, fontWeight: 600, letterSpacing: "0.04em", textTransform: "uppercase" }}>
                       {groupBrand && <ModelLogo brand={groupBrand} size={11} />}
                       <span>{group.provider}</span>
                     </div>

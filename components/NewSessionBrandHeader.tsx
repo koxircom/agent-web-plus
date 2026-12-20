@@ -16,6 +16,7 @@ import { resolveWebUserCapabilities } from "@/lib/web-user-client";
 export interface NewSessionBrandHeaderProps {
   isMobile?: boolean;
   contextBar?: React.ReactNode;
+  columnEndInset?: number;
   updateData?: AppUpdateResponse | null;
   releaseNotesLabel?: (version: string) => string;
   appVersion?: string;
@@ -187,6 +188,7 @@ export function NewSessionUpdateLink({
 export function NewSessionBrandHeader({
   isMobile = false,
   contextBar,
+  columnEndInset = 0,
   updateData,
   releaseNotesLabel,
   appVersion = process.env.NEXT_PUBLIC_APP_VERSION ?? "0.0.0",
@@ -652,9 +654,9 @@ export function NewSessionBrandHeader({
         data-pi-element="hero-bottom-bar"
         style={{
           width: "100%",
-          maxWidth: "calc(var(--chat-content-max-width, 820px) + 32px)",
+          maxWidth: `calc(var(--chat-content-max-width, 820px) + ${isMobile ? 16 : 32 + Math.max(0, columnEndInset)}px)`,
           margin: "0 auto",
-          padding: isMobile ? "8px 8px 8px" : "10px 16px 8px",
+          padding: isMobile ? "8px 8px 8px" : `10px ${16 + Math.max(0, columnEndInset)}px 8px 16px`,
           boxSizing: "border-box",
           display: "flex",
           alignItems: "flex-end",

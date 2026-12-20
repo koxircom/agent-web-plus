@@ -14,6 +14,8 @@ import "./sidebar-tag-overrides.css";
 import "./ask-user.css";
 import "./sidebar-menu.css";
 import "./sidebar-files.css";
+import "./liquid-glass.css";
+import "./inline-quote-chip.css";
 
 const inter = localFont({
   src: [

@@ -15,6 +15,12 @@ import dynamic from "next/dynamic";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, BlockingExtensionUiRequest, SessionInfo, SessionTreeNode, ToolResultMessage, UserMessage } from "@/lib/types";
 import { isHiddenCustomMessage, isMessageGroupAnchor, sumCost } from "@/lib/message-display";
 import { getTranscriptNotices, summarizeCacheMisses } from "@/lib/transcript-notices";
+import {
+  getOptimisticSteers,
+  getOptimisticSteersVersion,
+  reconcileOptimisticSteers,
+  subscribeOptimisticSteers,
+} from "@/lib/optimistic-steer-store";
 import { TranscriptNoticeLines } from "./TranscriptNotices";
 import type { FileLinkTarget } from "@/lib/file-links";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
@@ -185,7 +191,7 @@ interface Props {
   onSessionStatsPanelOpen?: () => void;
   /** Opens Settings on a section: a bare `/mcp` that pi's built-in MCP extension owns opens Settings › MCP. */
   onOpenSettings?: (section: SettingsSection) => void;
-  onContextUsageChange?: (usage: { percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null } | null) => void;
+  onContextUsageChange?: (usage: { percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null; isEstimate?: boolean } | null) => void;
   onOpenFile?: (filePath: string, target?: number | FileLinkTarget) => void;
   onOpenSession?: (sessionId: string) => void;
   onOpenCheckpoints?: (targetTurnId?: string | null) => void;
@@ -328,6 +334,32 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     onOpenSettings: isCodexSession ? undefined : onOpenSettings,
     deferInitialScroll: Boolean(pendingScrollRestore),
   });
+
+  const optimisticSteersVersion = useSyncExternalStore(
+    subscribeOptimisticSteers,
+    getOptimisticSteersVersion,
+    getOptimisticSteersVersion,
+  );
+  const activeOptimisticSteerSessionId = session?.id ?? sessionIdRef.current ?? newSessionDraftKey ?? "";
+  const optimisticSteers = useMemo(
+    () => (optimisticSteersVersion >= 0 ? getOptimisticSteers(activeOptimisticSteerSessionId) : []),
+    [activeOptimisticSteerSessionId, optimisticSteersVersion],
+  );
+  useEffect(() => {
+    if (!activeOptimisticSteerSessionId || !optimisticSteers.length) return;
+    reconcileOptimisticSteers(activeOptimisticSteerSessionId, messages);
+  }, [activeOptimisticSteerSessionId, messages, optimisticSteers.length]);
+  useEffect(() => {
+    const onOptimisticSteerAdded = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ sessionId?: string }>).detail;
+      if (!detail?.sessionId || detail.sessionId !== activeOptimisticSteerSessionId) return;
+      requestAnimationFrame(() => {
+        scrollToBottom("smooth");
+      });
+    };
+    window.addEventListener("awp:optimistic-steer-added", onOptimisticSteerAdded);
+    return () => window.removeEventListener("awp:optimistic-steer-added", onOptimisticSteerAdded);
+  }, [activeOptimisticSteerSessionId, scrollToBottom]);
 
   const sessionRetryAttemptRef = useRef(0);
   useEffect(() => {
@@ -648,7 +680,11 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
   const findScrollRequestRef = useRef(0);
   const findShouldScrollRef = useRef(false);
 
-  const columnEndInset = useChatColumnInset(scrollContainerRef, !loading && !error && !isEmptyNew, 0);
+  const columnEndInset = useChatColumnInset(
+    scrollContainerRef,
+    !loading && !error && !isEmptyNew,
+    isMobile ? 0 : Math.max(0, CHAT_MINIMAP_RESTING_GUTTER - CHAT_COLUMN_PADDING),
+  );
   useScrollbarVisibility(scrollContainerRef, Boolean(session?.id) || !isEmptyNew);
 
   const toolResultsMap = useMemo(() => {
@@ -1106,7 +1142,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
                 const kind = id === "codex" ? "codex" : id === "acp" ? "acp" : "pi";
                 return (
                   <span className="agent-engine-trigger-slot">
-                    <EngineMarkIcon kind={kind} size={14} />
+                    <EngineMarkIcon kind={kind} size={kind === "pi" ? 13 : 14} />
                   </span>
                 );
               }}
@@ -1123,7 +1159,10 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
           </div>
         ) : (
           <span className="chat-new-session-context-chip" title={engineLabel} aria-label={engineLabel}>
-            <EngineMarkIcon kind={executionEngine === "codex" ? "codex" : executionEngine === "acp" ? "acp" : "pi"} size={14} />
+            <EngineMarkIcon
+              kind={executionEngine === "codex" ? "codex" : executionEngine === "acp" ? "acp" : "pi"}
+              size={executionEngine === "codex" || executionEngine === "acp" ? 14 : 13}
+            />
           </span>
         )}
         {newSessionCwd && (
@@ -1455,6 +1494,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
               connectionId={connectionId}
               isMobile={isMobile}
               contextBar={newSessionContextBar}
+              columnEndInset={columnEndInset}
               releaseNotesLabel={(version) => t("appUpdate.releaseNotes", { version })}
             />
           </div>
@@ -1638,6 +1678,57 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
                 onOpenSession={onOpenSession}
               />
             )}
+
+            {optimisticSteers.map((steerEntry) => {
+              const content: UserMessage["content"] = steerEntry.images?.length
+                ? [
+                    ...(steerEntry.text ? [{ type: "text" as const, text: steerEntry.text }] : []),
+                    ...steerEntry.images.map((img) => ({
+                      type: "image" as const,
+                      source: {
+                        type: "base64" as const,
+                        media_type: img.mimeType,
+                        data: img.data,
+                      },
+                    })),
+                  ]
+                : steerEntry.text;
+              return (
+                <div
+                  key={`optimistic-steer-${steerEntry.token}`}
+                  data-awp-optimistic-steer="true"
+                  data-awp-optimistic-steer-status={steerEntry.status}
+                >
+                  <MessageView
+                    message={{
+                      role: "user",
+                      content,
+                      timestamp: steerEntry.timestamp,
+                    } as UserMessage}
+                    cwd={messageCwd}
+                    executionEngine={isCodexSession ? "codex" : isAcpSession ? "acp" : "pi"}
+                    composerFilePasteEnabled={composerFilePasteEnabled}
+                    onOpenFile={onOpenFile}
+                    onOpenSession={onOpenSession}
+                    sessionId={activeOptimisticSteerSessionId || undefined}
+                  />
+                  <div
+                    style={{
+                      marginTop: -12,
+                      marginBottom: 12,
+                      display: "flex",
+                      justifyContent: "flex-end",
+                      fontSize: 11,
+                      color: "var(--text-muted)",
+                      opacity: 0.78,
+                      pointerEvents: "none",
+                    }}
+                  >
+                    <span>{steerEntry.status === "pending" ? "正在引导…" : "已发送 · 等待回合切入"}</span>
+                  </div>
+                </div>
+              );
+            })}
 
             <div ref={promptAnchorSpacerRef} aria-hidden="true" />
             </div>

@@ -99,6 +99,7 @@
   min-height: 0;
   align-items: center;
   justify-content: center;
+  padding-inline: 56px;
   overflow: hidden;
   touch-action: none;
   user-select: none;
@@ -126,17 +127,33 @@
   position: absolute;
   top: 50%;
   z-index: 1;
-  width: 44px;
-  height: 52px;
-  border-radius: 12px;
+  width: 38px;
+  height: 38px;
+  border-radius: 9999px;
+  border: 0.5px solid rgb(255 255 255 / 16%);
+  background: rgb(18 22 30 / 82%);
+  background-image: none;
+  color: rgb(255 255 255 / 94%);
+  backdrop-filter: blur(18px) saturate(125%);
+  -webkit-backdrop-filter: blur(18px) saturate(125%);
   transform: translateY(-50%);
-  box-shadow: 0 4px 18px rgb(0 0 0 / 28%);
+  box-shadow:
+    inset 0 0.5px 0 rgb(255 255 255 / 12%),
+    0 0 0 0.5px rgb(0 0 0 / 60%),
+    0 6px 18px rgb(0 0 0 / 45%);
+}
+
+.navButton:hover:not(:disabled) {
+  border-color: rgb(255 255 255 / 24%);
+  background: rgb(28 33 44 / 92%);
 }
 
 .navButton:disabled,
 .toolButton:disabled {
-  color: #71717a;
-  background: rgb(39 39 42 / 62%);
+  color: rgb(255 255 255 / 34%);
+  background: rgb(18 22 30 / 54%);
+  border-color: rgb(0 0 0 / 42%);
+  box-shadow: 0 0 0 0.5px rgb(0 0 0 / 40%), 0 2px 8px rgb(0 0 0 / 28%);
   cursor: default;
 }
 
@@ -217,9 +234,13 @@
     right: 2px;
   }
 
+  .stage {
+    padding-inline: 12px;
+  }
+
   .navButton {
-    width: 42px;
-    height: 48px;
+    width: 36px;
+    height: 36px;
   }
 
   .toolbar {

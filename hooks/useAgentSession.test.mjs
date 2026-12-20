@@ -1191,7 +1191,7 @@ test("restores an in-page session viewport without the default tail jump", () =>
   assert.match(chatWindowSource, /visibility: pendingScrollRestore && revealedScrollRestore !== pendingScrollRestore \? "hidden" : undefined/);
 });
 
-test("keeps a newly sent user message at the top while its response starts", () => {
+test("keeps sent user messages anchored to the bottom while their response starts", () => {
   const streamUpdateSource = processAgentEventSource.slice(
     processAgentEventSource.indexOf('case "message_start"'),
     processAgentEventSource.indexOf('case "message_end"'),
@@ -1212,15 +1212,14 @@ test("keeps a newly sent user message at the top while its response starts", () 
   assert.match(userScrollSource, /isNearBottomRef\.current = true/);
   assert.match(userScrollSource, /previousScrollTopRef\.current = targetTop/);
   assert.match(userScrollSource, /container\.scrollTo\(\{ top: targetTop, behavior: "auto" \}\)/);
-  assert.match(scrollEffectSource, /pendingScrollToUserRef\.current = false;[\s\S]*?scrollUserMsgToTop\(\)/);
-  assert.match(chatWindowSource, /const contentEnd = spacer\.getBoundingClientRect\(\)\.top[\s\S]*?getPromptAnchorSpacerHeight\([\s\S]*?targetTop,[\s\S]*?contentEnd,[\s\S]*?container\.clientHeight/);
+  assert.match(scrollEffectSource, /pendingScrollToUserRef\.current = false;[\s\S]*?scrollToBottom\("auto"\)/);
   assert.match(chatWindowSource, /<div ref=\{promptAnchorSpacerRef\} aria-hidden="true" \/>/);
-  assert.match(chatWindowSource, /const promptAnchorAdjustmentDoneRef = useRef\(false\)/);
+  assert.match(chatWindowSource, /promptAnchorUpdateRef\.current = null/);
   assert.match(chatWindowSource, /promptAnchorAdjustmentDoneRef\.current = false/);
-  assert.match(chatWindowSource, /const isInitialMeasurement = !promptAnchorAdjustmentDoneRef\.current;[\s\S]*?promptAnchorAdjustmentDoneRef\.current = true;[\s\S]*?if \(isInitialMeasurement\) scrollUserMsgToTop\(\)/);
+  assert.match(chatWindowSource, /if \(spacer\) spacer\.style\.height = ""/);
 });
 
-test("keeps prompt anchor measurement outside the React update cycle", () => {
+test("keeps the disabled prompt-anchor spacer reset outside the React update cycle", () => {
   const anchorEffectStart = chatWindowScrollSource.indexOf(
     "useLayoutEffect(() => {\n    const spacer = promptAnchorSpacerRef.current;",
   );
@@ -1243,13 +1242,11 @@ test("keeps prompt anchor measurement outside the React update cycle", () => {
   assert.doesNotMatch(anchorSyncEffectSource, /\bset[A-Z][A-Za-z0-9]*\s*\(/);
   assert.doesNotMatch(chatWindowSource, /setPromptAnchorSpacer|useState[^\n]*promptAnchorSpacer/);
   assert.doesNotMatch(anchorLifecycleEffectSource, /streamState\.streamingMessage/);
-  assert.match(anchorLifecycleEffectSource, /spacer\.style\.height = nextPromptAnchorSpacerHeight > 0/);
-  assert.match(anchorLifecycleEffectSource, /promptAnchorUpdateRef\.current = updatePromptAnchorSpacer/);
-  assert.match(anchorLifecycleEffectSource, /new ResizeObserver\(schedulePromptAnchorMeasure\)/);
-  assert.match(anchorLifecycleEffectSource, /observer\?\.observe\(messageContent\)/);
-  assert.match(anchorLifecycleEffectSource, /if \(disposed \|\| promptAnchorMeasureFrameRef\.current !== null\) return/);
-  assert.match(anchorLifecycleEffectSource, /promptAnchorMeasureFrameRef\.current = requestAnimationFrame\(\(\) => \{\s*promptAnchorMeasureFrameRef\.current = null;\s*updatePromptAnchorSpacer\(\)/);
-  assert.match(anchorLifecycleEffectSource, /disposed = true;[\s\S]*?promptAnchorUpdateRef\.current === updatePromptAnchorSpacer[\s\S]*?cancelAnimationFrame\(promptAnchorMeasureFrameRef\.current\)/);
+  assert.match(anchorLifecycleEffectSource, /promptAnchorUpdateRef\.current = null;/);
+  assert.match(anchorLifecycleEffectSource, /promptAnchorSpacerHeightRef\.current = 0;/);
+  assert.match(anchorLifecycleEffectSource, /promptAnchorAdjustmentDoneRef\.current = false;/);
+  assert.match(anchorLifecycleEffectSource, /if \(spacer\) spacer\.style\.height = "";/);
+  assert.doesNotMatch(anchorLifecycleEffectSource, /updatePromptAnchorSpacer|schedulePromptAnchorMeasure|ResizeObserver/);
   assert.match(anchorSyncEffectSource, /promptAnchorUpdateRef\.current\?\.\(\);\s*\}, \[(?:streamState\.)?streamingMessage\]\)/);
   assert.match(chatWindowSource, /<div ref=\{(?:messageContentRef|\(el\) => \{ messageContentRef\.current = el;[^}]*\})\}[^>]*style=\{\{/);
 });

@@ -70,7 +70,7 @@ export interface AgentEventHandlerContext {
   setAvailableEngineModes?: Dispatch<SetStateAction<EngineModeOption[]>>;
   setServiceTier?: Dispatch<SetStateAction<CodexServiceTier>>;
   loadSession: (sid: string, showLoading?: boolean, includeState?: boolean, options?: { force?: boolean; quiet?: boolean }) => Promise<unknown>;
-  setContextUsage: Dispatch<SetStateAction<{ percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null } | null>>;
+  setContextUsage: Dispatch<SetStateAction<{ percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null; isEstimate?: boolean } | null>>;
   setData: Dispatch<SetStateAction<SessionData | null>>;
   refreshPromptInbox: (sid: string) => Promise<void>;
   sseConnectedOnceRef?: MutableRefObject<string | null>;

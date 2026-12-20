@@ -19,6 +19,9 @@ test('native AppShell owns opening authorization, touch restore policy, closed i
  assert.match(app,/if \(!filePanelActivation\.consume\(\)\) return false/);
  assert.match(app,/\(!piExecutionReady && activeExecutionEngine !== "acp"\) \|\| !filePanelActivation\.consume\(\)/);
  assert.match(app,/saved\.open && !isTouchCapableFilePanelEnvironment\(\)/);
- assert.match(app,/direction: "either"/);assert.match(app,/inert=\{!rightPanelOpen\}/);
- assert.equal((app.match(/getThreshold: getDrawerSwipeThreshold/g)||[]).length,2,'file and sidebar drawers retain the same existing swipe-distance preference');
+ assert.match(app,/direction: "right"/);
+ assert.match(app,/direction: sidebarOpen \? "left" : "right"/);
+ assert.match(app,/inert=\{!rightPanelOpen\}/);
+ assert.match(app,/getThreshold: \(\) => Math\.max\(60, getDrawerSwipeThreshold\(\)\)/);
+ assert.match(app,/getThreshold: getDrawerSwipeThreshold,/);
 });

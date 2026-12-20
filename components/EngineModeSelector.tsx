@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { useLiquidGlassMenu } from "@/hooks/useLiquidGlassMenu";
 import type { EngineModeOption } from "@/hooks/use-agent-session/session-types-and-utils";
 
 export const DEFAULT_ACP_MODE_OPTIONS: readonly EngineModeOption[] = [
@@ -58,6 +59,7 @@ export function EngineModeSelector({
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<{ top: number; bottom: number; right: number } | null>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0, left: 0, top: 0 });
+  useLiquidGlassMenu({ open: open && Boolean(anchor), panelRef: panel, syncKey: value });
 
   const updateAnchor = () => {
     const rect = trigger.current?.getBoundingClientRect();

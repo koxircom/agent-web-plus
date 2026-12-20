@@ -22,6 +22,7 @@ const bootstrapContent = fs.readFileSync(bootstrapPath, 'utf8');
 const nativeCssContent = fs.readFileSync(nativeCssPath, 'utf8');
 const globalsCssContent = fs.readFileSync(path.join(__dirname, '../../app/globals.css'), 'utf8');
 const sidebarContent = fs.readFileSync(sidebarPath, 'utf8');
+const sidebarHelpersContent = fs.readFileSync(path.join(__dirname, '../../components/session-sidebar/SessionSidebarItemHelpers.tsx'), 'utf8');
 
 test('native decorations store retires all Odoo DOM rendering, fiber inspection and layout rewriting', () => {
   // DOM manipulation & fiber probing must be completely removed
@@ -76,9 +77,10 @@ test('the existing native shared sheet solely owns Odoo styles without visibilit
 test('SessionSidebar.tsx and store preserve native JSX ownership, aria labels and status tones', () => {
   assert.match(sidebarContent, /data-pi-native-session-odoo-addons="true"/);
   assert.match(sidebarContent, /className="pi-enh-session-odoo-addons"/);
-  assert.match(sidebarContent, /is-latest/);
-  assert.match(sidebarContent, /is-compat/);
-  assert.match(sidebarContent, /is-warning/);
+  assert.match(sidebarContent, /odooAddonToneClass\(addon\)/);
+  assert.match(sidebarHelpersContent, /is-latest/);
+  assert.match(sidebarHelpersContent, /is-compat/);
+  assert.match(sidebarHelpersContent, /is-warning/);
   assert.match(storeContent, /export interface EnhancementSessionOdooAddon/);
   assert.match(storeContent, /tone\?:/);
 });

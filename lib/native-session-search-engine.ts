@@ -177,8 +177,14 @@ export function createSearchCacheHandlers() {
     let searchCoverage: any = null;
 
     if (keywords.length <= 1) {
+      if (init?.signal?.aborted || currentAbortSignal.aborted) {
+        return new Response(JSON.stringify({ results: [], truncated: true, coverage: { reasons: ["history_or_source_incomplete"] } }), { status: 200 });
+      }
       try {
-        const fetchInit = { ...init, signal: currentAbortSignal };
+        const combinedSignal = init?.signal && typeof AbortSignal.any === "function"
+          ? AbortSignal.any([init.signal, currentAbortSignal])
+          : currentAbortSignal;
+        const fetchInit = { ...init, signal: combinedSignal };
         const realResp = await realFetch(input, fetchInit);
         if (!realResp || !realResp.ok) return realResp;
         const rawJson = await realResp.json();
@@ -186,18 +192,24 @@ export function createSearchCacheHandlers() {
         isTruncated = isSearchDataIncomplete(rawJson);
         searchCoverage = getSearchCoverage(rawJson);
       } catch {
-        if (currentAbortSignal.aborted) {
+        if (currentAbortSignal.aborted || init?.signal?.aborted) {
           return new Response(JSON.stringify({ results: [], truncated: true, coverage: { reasons: ["history_or_source_incomplete"] } }), { status: 200 });
         }
         return realFetch(input, init);
       }
     } else {
+      if (init?.signal?.aborted || currentAbortSignal.aborted) {
+        return new Response(JSON.stringify({ results: [], truncated: true, coverage: { reasons: ["history_or_source_incomplete"] } }), { status: 200 });
+      }
       const primaryKeyword = keywords.reduce((a, b) => (b.length > a.length ? b : a), keywords[0]);
       const secondaryKeywords = keywords.filter((k) => k !== primaryKeyword);
       try {
         const subUrl = new URL(requestUrl, href);
         subUrl.searchParams.set("q", primaryKeyword);
-        const fetchInit = { ...init, signal: currentAbortSignal };
+        const combinedSignal = init?.signal && typeof AbortSignal.any === "function"
+          ? AbortSignal.any([init.signal, currentAbortSignal])
+          : currentAbortSignal;
+        const fetchInit = { ...init, signal: combinedSignal };
         const realResp = await realFetch(subUrl.toString(), fetchInit);
         if (realResp && realResp.ok) {
           const rawJson = await realResp.json();
@@ -219,7 +231,7 @@ export function createSearchCacheHandlers() {
           searchCoverage = { reasons: ["history_or_source_incomplete"] };
         }
       } catch {
-        if (currentAbortSignal.aborted) {
+        if (currentAbortSignal.aborted || init?.signal?.aborted) {
           return new Response(JSON.stringify({ results: [], truncated: true, coverage: { reasons: ["history_or_source_incomplete"] } }), { status: 200 });
         }
         nativeResults = [];

@@ -92,3 +92,17 @@ export function formatShortRelativeTime(date: Date | string | number, locale: Lo
   const value = Math.round(diffMs / divisor);
   return new Intl.RelativeTimeFormat(locale, { style: "narrow", numeric: "always" }).format(value, unit as Intl.RelativeTimeFormatUnit);
 }
+
+/**
+ * Ultra-compact single-token relative timestamp for sidebar rows (Codex style):
+ * `<1m`, `3m`, `1h`, `23h`, `1d`, `7d`.
+ */
+export function formatCompactRelativeTime(date: Date | string | number, now = new Date()): string {
+  const target = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(target.getTime())) return "";
+  const absMs = Math.abs(now.getTime() - target.getTime());
+  if (absMs < 60_000) return "<1m";
+  if (absMs < 3_600_000) return `${Math.max(1, Math.floor(absMs / 60_000))}m`;
+  if (absMs < 86_400_000) return `${Math.floor(absMs / 3_600_000)}h`;
+  return `${Math.floor(absMs / 86_400_000)}d`;
+}

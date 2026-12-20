@@ -89,7 +89,7 @@ export type CodexServiceTier = "default" | "fast";
 
 export type AgentStateResponse = {
   model?: { provider: string; id: string };
-  contextUsage?: { percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null } | null;
+  contextUsage?: { percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null; isEstimate?: boolean } | null;
   systemPrompt?: string;
   thinkingLevel?: string;
   modeId?: string;

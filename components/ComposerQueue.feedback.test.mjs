@@ -25,3 +25,12 @@ test("two-click deletion confirmation remains independent from removed feedback"
   assert.match(source, /confirmTimer\.current = setTimeout\(\(\) => setConfirmation\(null\), 3500\)/);
   assert.match(source, /confirming \? "再次点击确认删除" : "删除此排队消息"/);
 });
+
+test("queue recall avoids delayed rAF blink and vertical translate jump (v1.51.61)", () => {
+  const liquidGlass = readFileSync(new URL("../app/liquid-glass.css", import.meta.url), "utf8");
+  assert.doesNotMatch(bridge, /data-awp-recall-enter/);
+  assert.doesNotMatch(bridge, /void el\.offsetWidth/);
+  assert.doesNotMatch(css, /awp-queue-row-recall-exit[\s\S]{0,120}translate3d/);
+  assert.doesNotMatch(liquidGlass, /@keyframes awp-recall-text-settle[\s\S]{0,160}translate3d/);
+  assert.match(liquidGlass, /\[data-awp-recall-enter="true"\]\s*\{[^}]*animation:\s*none;/);
+});

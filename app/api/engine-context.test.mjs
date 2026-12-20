@@ -58,6 +58,7 @@ for (const engine of ['pi', 'codex']) {
         resolveRequestWebUser: () => null,
         getMemberWhitelistRoots: () => new Set(),
         mkdirSync: (...args) => calls.push(args),
+        allowFileRoot: () => {},
       };
       const get = vm.runInNewContext(models, context);
       const post = vm.runInNewContext(directory, context);

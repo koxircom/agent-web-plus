@@ -23,6 +23,11 @@ import {
   markQueueIdentityRecalled,
   type RecalledPromptRestoration,
 } from "@/lib/queue-recall-client";
+import {
+  addOptimisticSteer,
+  markOptimisticSteerPromoted,
+  removeOptimisticSteer,
+} from "@/lib/optimistic-steer-store";
 
 export interface UseComposerQueueBridgeOptions {
   sessionId: string;
@@ -346,9 +351,28 @@ export function useComposerQueueBridge({
         } else if (name === "promote") {
           const token = state.tokens[index];
           if (!token) throw new Error("排队消息未绑定或队列状态已变化");
-          const ok = await promoteQueuedMessage(sessionId, token);
-          if (!ok) throw new Error("转为立即引导失败");
-          return true;
+          const rowEntry = entriesRef.current[index];
+          const reqId = state.requestIds[index] ?? entryRequestIdsRef.current[index] ?? null;
+          const rowImages = state.images[index] ?? [];
+          const optimisticEntry = rowEntry
+            ? addOptimisticSteer({
+                sessionId,
+                token,
+                requestId: reqId,
+                text: rowEntry.text,
+                images: rowImages,
+                timestamp: Date.now(),
+              })
+            : null;
+          try {
+            const ok = await promoteQueuedMessage(sessionId, token);
+            if (!ok) throw new Error("转为立即引导失败");
+            if (optimisticEntry) markOptimisticSteerPromoted(sessionId, token);
+            return true;
+          } catch (promoteErr) {
+            if (optimisticEntry) removeOptimisticSteer(sessionId, token);
+            throw promoteErr;
+          }
         } else if (name === "reorder") {
           const token = state.tokens[index];
           const targetToken = state.tokens[targetIndex];
@@ -387,12 +411,23 @@ export function useComposerQueueBridge({
                 return await onRestoreRecall(normalizedPayload);
               }
             : undefined;
-          const recalled = await recallSingleQueuedMessage({
-            sessionId,
-            token,
-            targetDraftKey: sessionId,
-            onRestoreRecall: wrappedRestoreRecall,
-          });
+          const exitingRow =
+            typeof document !== "undefined"
+              ? document.querySelector<HTMLElement>(`.pi-enh-queue-row[data-queue-original-index="${index}"]`)
+              : null;
+          exitingRow?.setAttribute("data-awp-queue-exit", "true");
+          let recalled;
+          try {
+            recalled = await recallSingleQueuedMessage({
+              sessionId,
+              token,
+              targetDraftKey: sessionId,
+              onRestoreRecall: wrappedRestoreRecall,
+            });
+          } catch (error) {
+            exitingRow?.removeAttribute("data-awp-queue-exit");
+            throw error;
+          }
           markQueueIdentityRecalled(sessionId, token, recalled.requestId ?? reqId);
           setRecalledRevision((rev) => rev + 1);
           return true;

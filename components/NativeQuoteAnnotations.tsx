@@ -10,6 +10,7 @@ import {
   registerNativeAnnotationBridge,
   subscribeSessionAnnotations,
 } from "@/lib/native-quote-annotations-store";
+import { InlineQuoteChip } from "./InlineQuoteChip";
 
 export const ANNOTATION_STORAGE_PREFIX = "pi-enh-annotations-v1:";
 
@@ -240,20 +241,40 @@ export function computeAnnotationPopoverPosition(
   measuredHeight: number,
   composerTop: number,
   headerBottom: number,
+  options?: { keyboardOpen?: boolean; composerRect?: RectLike | null },
 ): { left: number; top: number; width: number } {
   const availableWidth = Math.max(260, chatBounds.width - 24);
-  const width = Math.min(360, availableWidth);
-  const bottomGap = 12;
+  const composerWidth = options?.composerRect?.width && options.composerRect.width > 180
+    ? options.composerRect.width
+    : null;
+  const dockGap = 8;
   const topGap = 8;
   const minTop = Math.max(chatBounds.top + topGap, headerBottom + topGap);
-  const maxTop = Math.max(minTop, composerTop - measuredHeight - bottomGap);
+  const maxTop = Math.max(minTop, composerTop - measuredHeight - dockGap);
 
+  const safeMinLeft = chatBounds.left + 12;
+  const keyboardOpen = options?.keyboardOpen === true;
+
+  if (keyboardOpen) {
+    const dockedWidth = composerWidth
+      ? Math.max(260, Math.min(composerWidth, chatBounds.width - 16))
+      : availableWidth;
+    const dockedLeft = options?.composerRect?.left !== undefined && composerWidth
+      ? Math.max(chatBounds.left + 8, Math.min(chatBounds.right - dockedWidth - 8, options.composerRect.left))
+      : Math.max(safeMinLeft, Math.min(chatBounds.right - dockedWidth - 12, chatBounds.left + (chatBounds.width - dockedWidth) / 2));
+    return {
+      left: Math.round(dockedLeft),
+      top: Math.round(Math.max(minTop, composerTop - measuredHeight - dockGap)),
+      width: Math.round(dockedWidth),
+    };
+  }
+
+  const width = Math.min(360, availableWidth);
   const bTop = selectionBounds.top ?? 90;
   const bBottom = selectionBounds.bottom ?? (bTop + (selectionBounds.height ?? 24));
   const bLeft = selectionBounds.left ?? (chatBounds.left + 12);
   const bRight = selectionBounds.right ?? (bLeft + (selectionBounds.width ?? 200));
 
-  const safeMinLeft = chatBounds.left + 12;
   const safeMaxLeft = Math.max(safeMinLeft, chatBounds.right - width - 12);
 
   const underTop = bBottom + 8;
@@ -377,9 +398,31 @@ function focusComposerTextarea(): boolean {
   return false;
 }
 
+function isSoftKeyboardOpen(): boolean {
+  if (typeof window === "undefined") return false;
+  const vv = window.visualViewport;
+  if (!vv) return false;
+  return (window.innerHeight - vv.height) > 120;
+}
+
+function getComposerCardRect(): RectLike | null {
+  try {
+    const composer = getComposerTextarea();
+    const card =
+      document.querySelector<HTMLElement>(".chat-composer-card")
+      || getComposerCard(composer);
+    if (card && typeof card.getBoundingClientRect === "function") {
+      const rect = card.getBoundingClientRect();
+      if (rect && rect.width > 0 && rect.top > 0) return rect;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
 function getChatViewBoundary(): ChatBoundaryRect {
   const winW = (typeof window !== "undefined" && window.innerWidth) || 1024;
-  const winH = (typeof window !== "undefined" && window.innerHeight) || 768;
+  const vvH = (typeof window !== "undefined" && window.visualViewport?.height) || 0;
+  const winH = vvH > 0 ? vvH : ((typeof window !== "undefined" && window.innerHeight) || 768);
   let left = 0;
   let right = winW;
   let top = 0;
@@ -511,12 +554,16 @@ function findLiveQuoteRange(quote: string, container: Element | null = null): Ra
 function isAnnotationRectVisible(rect: RectLike | null | undefined, anchorNode: Node | null = null): boolean {
   if (!rect || (!rect.width && !rect.height)) return false;
   const bounds = getChatViewBoundary();
+  const headerBottom = getHeaderBoundaryBottom();
+  const composerTop = getComposerBoundaryTop();
+  const visibleTop = Math.max(bounds.top, headerBottom);
+  const visibleBottom = Math.min(bounds.bottom, composerTop);
   const top = rect.top ?? 0;
   const bottom = rect.bottom ?? (top + (rect.height ?? 0));
   const left = rect.left ?? 0;
   const right = rect.right ?? (left + (rect.width ?? 0));
 
-  if (bottom <= bounds.top + 8 || top >= bounds.bottom - 8) return false;
+  if (bottom <= visibleTop + 4 || top >= visibleBottom - 4) return false;
   if (right <= bounds.left || left >= bounds.right) return false;
 
   if (anchorNode) {
@@ -533,10 +580,18 @@ function isAnnotationRectVisible(rect: RectLike | null | undefined, anchorNode: 
 function computeMarkerCoords(rect: RectLike | null | undefined, anchorNode: Node | null = null): { visible: boolean; left: number; top: number } {
   if (!rect || !isAnnotationRectVisible(rect, anchorNode)) return { visible: false, left: 0, top: 0 };
   const chatBounds = getChatViewBoundary();
+  const headerBottom = getHeaderBoundaryBottom();
+  const composerTop = getComposerBoundaryTop();
+  const visibleTop = Math.max(chatBounds.top, headerBottom);
+  const visibleBottom = Math.min(chatBounds.bottom, composerTop);
+  const rawTop = (rect.top ?? 0) - 8;
+  const pinSize = 22;
+  if (rawTop < visibleTop + 2 || rawTop + pinSize > visibleBottom - 2) {
+    return { visible: false, left: 0, top: 0 };
+  }
   const safeRight = Math.max(chatBounds.left + 32, chatBounds.right - 26);
   const left = Math.max(chatBounds.left + 10, Math.min(safeRight, (rect.right ?? rect.left ?? 0) + 4));
-  const top = Math.max(chatBounds.top + 8, Math.min(chatBounds.bottom - 28, (rect.top ?? 0) - 8));
-  return { visible: true, left: Math.round(left), top: Math.round(top) };
+  return { visible: true, left: Math.round(left), top: Math.round(rawTop) };
 }
 
 function closeNativeQuoteSelectionToolbar(): boolean {
@@ -638,12 +693,16 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
     const textarea = getComposerTextarea();
     const composerCard = getComposerCard(textarea);
     if (!enabled || !textarea || !composerCard || !nextItems.length) {
+      if (textarea) {
+        textarea.style.textIndent = "";
+        textarea.style.paddingTop = "";
+      }
       if (railHostRef.current) {
         try { railHostRef.current.remove(); } catch { /* ignore */ }
         railHostRef.current = null;
       }
       if (composerCard && (!enabled || !nextItems.length)) {
-        for (const orphan of Array.from(composerCard.querySelectorAll<HTMLElement>('.pi-enh-annotation-rail[data-native-owner="true"]'))) {
+        for (const orphan of Array.from(composerCard.querySelectorAll<HTMLElement>('.awp-inline-quote-rail[data-native-owner="true"], .pi-enh-annotation-rail[data-native-owner="true"]'))) {
           if (!orphan.childElementCount) {
             try { orphan.remove(); } catch { /* ignore */ }
           }
@@ -656,9 +715,9 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
     }
 
     let host = railHostRef.current;
-    // Prevent duplicate annotation rails if a sibling NativeQuoteAnnotations host
+    // Prevent duplicate quote rails if a sibling NativeQuoteAnnotations host
     // has already claimed this composerCard for the same session.
-    const existingOther = composerCard.querySelector<HTMLElement>('.pi-enh-annotation-rail[data-native-owner="true"]');
+    const existingOther = composerCard.querySelector<HTMLElement>('.awp-inline-quote-rail[data-native-owner="true"]');
     if (existingOther && existingOther !== host) {
       if (host) {
         try { host.remove(); } catch { /* ignore */ }
@@ -672,22 +731,22 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
         try { host.remove(); } catch { /* ignore */ }
       }
       if (!host || !host.isConnected) {
-        host = document.createElement("section");
-        host.className = "pi-enh-annotation-rail";
+        host = document.createElement("div");
+        host.className = "awp-inline-quote-rail";
         host.setAttribute("data-native-owner", "true");
-        host.setAttribute("role", "region");
-        host.setAttribute("aria-label", "引用注释栏");
+        host.setAttribute("data-testid", "composer-inline-quote-rail");
+        host.setAttribute("role", "group");
+        host.setAttribute("aria-label", "已引用内容");
       }
-      const firstChild = composerCard.firstElementChild;
-      if (firstChild && firstChild !== host) {
-        composerCard.insertBefore(host, firstChild);
-      } else if (!firstChild && host.parentElement !== composerCard) {
+      const textareaParent = textarea.parentElement;
+      if (textareaParent === composerCard) {
+        composerCard.insertBefore(host, textarea);
+      } else if (textareaParent) {
+        textareaParent.insertBefore(host, textarea);
+      } else {
         composerCard.appendChild(host);
       }
       railHostRef.current = host;
-    }
-    if (composerCard.style?.maxWidth) {
-      host.style.maxWidth = composerCard.style.maxWidth;
     }
     setRailHost((current) => (current === host ? current : host));
   }, []);
@@ -851,6 +910,7 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
         150,
         getComposerBoundaryTop(),
         getHeaderBoundaryBottom(),
+        { keyboardOpen: isSoftKeyboardOpen(), composerRect: getComposerCardRect() },
       ));
     }
   }, []);
@@ -939,6 +999,7 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
         measuredHeight,
         getComposerBoundaryTop(),
         getHeaderBoundaryBottom(),
+        { keyboardOpen: isSoftKeyboardOpen(), composerRect: getComposerCardRect() },
       ));
     }
   }, [editorState, editorComment]);
@@ -1023,7 +1084,13 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
           showNotice(copied ? "已复制选中文本" : "复制完成");
         });
       } else if (selection.action === "quote") {
-        openEditor(selection.text, null, selection.rect ?? null, selection.range ?? null);
+        // Antigravity-style: insert inline blue quote chip directly into the composer
+        // with zero floating pin badge and zero comment editor popup.
+        addAnnotation(selection.text, "");
+        try { window.getSelection()?.removeAllRanges(); } catch { /* ignore */ }
+        requestAnimationFrame(() => {
+          focusComposerTextarea();
+        });
       }
     };
     window.addEventListener("pi-web:native-selection-change", onSelectionChange);
@@ -1032,7 +1099,84 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
       window.removeEventListener("pi-web:native-selection-change", onSelectionChange);
       window.removeEventListener("pi-web:native-selection-action", onSelectionAction);
     };
-  }, [openEditor, showNotice]);
+  }, [addAnnotation, showNotice]);
+
+  // Synchronize textarea text-indent / paddingTop so typed text flows seamlessly
+  // on the exact same line right after the inline blue quote chip(s).
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const applyIndent = () => {
+      const textarea = getComposerTextarea();
+      const host = railHostRef.current;
+      if (!textarea) return;
+      if (!quickQuoteEnabled || !items.length || !host || !host.isConnected) {
+        textarea.style.textIndent = "";
+        textarea.style.paddingTop = "";
+        return;
+      }
+      const chips = host.querySelectorAll<HTMLElement>("[data-awp-inline-quote-chip=\"true\"]");
+      if (!chips.length) {
+        textarea.style.textIndent = "";
+        textarea.style.paddingTop = "";
+        return;
+      }
+      const hostRect = host.getBoundingClientRect();
+      const lastRect = chips[chips.length - 1].getBoundingClientRect();
+      if (hostRect.width <= 0 || lastRect.width <= 0) return;
+
+      const availableWidth = textarea.getBoundingClientRect().width || hostRect.width;
+      const rawOffsetX = Math.max(0, Math.round(lastRect.right - hostRect.left + 6));
+      const rawOffsetY = Math.max(0, Math.round(lastRect.top - hostRect.top));
+
+      // If chips fill nearly the whole line, wrap typed text cleanly below them.
+      if (rawOffsetX > availableWidth - 48) {
+        textarea.style.textIndent = "0px";
+        textarea.style.paddingTop = `${Math.max(0, Math.round(lastRect.bottom - hostRect.top + 4))}px`;
+      } else {
+        textarea.style.textIndent = `${rawOffsetX}px`;
+        textarea.style.paddingTop = rawOffsetY > 4 ? `${rawOffsetY}px` : "";
+      }
+    };
+
+    const raf = requestAnimationFrame(applyIndent);
+    const host = railHostRef.current;
+    let observer: ResizeObserver | null = null;
+    if (host && typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => applyIndent());
+      observer.observe(host);
+    }
+    window.addEventListener("resize", applyIndent);
+    return () => {
+      cancelAnimationFrame(raf);
+      observer?.disconnect();
+      window.removeEventListener("resize", applyIndent);
+    };
+  }, [railHost, items, quickQuoteEnabled]);
+
+  // Atomic Backspace right after the last inline quote chip removes the chip in one keypress.
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Backspace") return;
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (!quickQuoteRef.current || itemsRef.current.length === 0) return;
+      const target = event.target as HTMLElement | null;
+      if (!target || target.tagName !== "TEXTAREA") return;
+      if (!target.classList.contains("chat-input-textarea")) return;
+      const textarea = target as HTMLTextAreaElement;
+      if (textarea.selectionStart !== 0 || textarea.selectionEnd !== 0) return;
+      const lastItem = itemsRef.current[itemsRef.current.length - 1];
+      if (!lastItem) return;
+      event.preventDefault();
+      event.stopPropagation();
+      removeAnnotation(lastItem.id);
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [removeAnnotation]);
 
   // Outside pointerdown auto-saves pending editor; scroll/resize repositions UI.
   useEffect(() => {
@@ -1057,6 +1201,7 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
             measuredHeight,
             getComposerBoundaryTop(),
             getHeaderBoundaryBottom(),
+            { keyboardOpen: isSoftKeyboardOpen(), composerRect: getComposerCardRect() },
           ));
         }
       }
@@ -1241,218 +1386,21 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
   return (
     <>
       {railHost && quickQuoteEnabled && items.length > 0 && createPortal(
-        <div
-          ref={badgeRef}
-          className="pi-enh-annotation-badge"
-          data-native-owner="true"
-          data-annotation-count={String(items.length)}
-          role="group"
-          aria-label="引用注释"
-          onMouseEnter={() => {
-            cancelListClose();
-            setListOpen(true);
-          }}
-          onMouseLeave={scheduleListClose}
-          onFocusCapture={cancelListClose}
-          onBlurCapture={scheduleListClose}
-        >
-          <button
-            type="button"
-            className="pi-enh-annotation-badge-summary"
-            aria-label="查看引用注释"
-            aria-expanded={listOpen ? "true" : "false"}
-            onClick={(event) => {
-              if ((event.target as HTMLElement)?.closest?.(".pi-enh-annotation-checkbox")) return;
-              event.stopPropagation();
-              cancelListClose();
-              setListOpen(true);
-            }}
-          >
-            <input
-              type="checkbox"
-              className="pi-enh-annotation-checkbox"
-              aria-label="全选所有注释"
-              title="勾选后可一键清空所有注释"
-              checked={batchSelectChecked}
-              onClick={(event) => event.stopPropagation()}
-              onChange={(event) => {
-                event.stopPropagation();
-                setBatchSelectChecked(event.target.checked);
-              }}
+        <>
+          {items.map((item, index) => (
+            <InlineQuoteChip
+              key={item.id}
+              quote={item.quote}
+              comment={item.comment}
+              variant="composer"
+              index={index}
+              maxChars={26}
+              testId={`composer-inline-quote-chip-${index}`}
             />
-            <span className="pi-enh-annotation-badge-icon" aria-hidden="true">
-              <svg viewBox="0 0 24 24">
-                <path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-5.5A7.5 7.5 0 1 1 20 11.5Z" />
-                <path d="M8 10h8M8 13.5h5" />
-              </svg>
-            </span>
-            <span
-              className="pi-enh-annotation-badge-label"
-              style={{ whiteSpace: "nowrap", fontSize: 12, lineHeight: "28px", display: "inline-block" }}
-            >
-              {`${items.length} 条注释`}
-            </span>
-          </button>
-          {showRemoveButton && (
-            <button
-              type="button"
-              className="pi-enh-annotation-badge-remove"
-              aria-label={removeActionLabel}
-              title={removeActionLabel}
-              onClick={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                if (items.length === 1) {
-                  removeAnnotation(items[0].id);
-                } else if (items.length > 1 && batchSelectChecked) {
-                  const count = items.length;
-                  clearAnnotations();
-                  showNotice(`已清空全部 ${count} 条注释`);
-                }
-                setBatchSelectChecked(false);
-                closeList();
-                closeEditor();
-              }}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="m7 7 10 10M17 7 7 17" />
-              </svg>
-            </button>
-          )}
-        </div>,
+          ))}
+        </>,
         railHost,
       )}
-
-      {typeof document !== "undefined" && listOpen && items.length > 0 && createPortal(
-        <section
-          ref={listRef}
-          className="pi-enh-annotation-list"
-          data-native-owner="true"
-          role="dialog"
-          aria-label="引用注释列表"
-          style={{ left: `${listPos.left}px`, top: `${listPos.top}px`, width: `${listPos.width}px` }}
-          onMouseEnter={cancelListClose}
-          onMouseLeave={scheduleListClose}
-        >
-          <div className="pi-enh-annotation-list-header">
-            <strong>{`${items.length} 条注释`}</strong>
-          </div>
-          {items.map((item, index) => (
-            <div key={item.id} className="pi-enh-annotation-list-item" data-annotation-id={item.id}>
-              <button
-                type="button"
-                className="pi-enh-annotation-list-edit"
-                aria-label={`编辑第 ${index + 1} 条注释`}
-                onClick={() => {
-                  closeList();
-                  const anchor = anchorsRef.current.get(item.id);
-                  const rect = getAnnotationEndRect(anchor?.range, anchor?.rect) || badgeRef.current?.getBoundingClientRect?.() || null;
-                  openEditor(item.quote, item.id, rect, anchor?.range ?? null);
-                }}
-              >
-                <span className="pi-enh-annotation-list-quote">{item.quote}</span>
-                <span className="pi-enh-annotation-list-meta">{item.comment || "无附加评论"}</span>
-              </button>
-              <button
-                type="button"
-                className="pi-enh-annotation-list-delete"
-                aria-label={`删除第 ${index + 1} 条注释`}
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  cancelListClose();
-                  const remaining = removeAnnotation(item.id);
-                  if (!remaining.length) closeList();
-                }}
-              >
-                <svg viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14M10 10v6m4-6v6" />
-                </svg>
-              </button>
-            </div>
-          ))}
-        </section>,
-        document.body,
-      )}
-
-      {typeof document !== "undefined" && editorState && quickQuoteEnabled && createPortal(
-        <section
-          ref={editorRef}
-          className="pi-enh-annotation-editor"
-          data-native-owner="true"
-          role="dialog"
-          aria-label={editorState.itemId ? "编辑引用注释" : "添加引用注释"}
-          title={editorState.quote}
-          style={{ left: `${editorPos.left}px`, top: `${editorPos.top}px`, width: `${editorPos.width}px` }}
-        >
-          <div className="pi-enh-annotation-quote-preview" title={editorState.quote} style={{ display: "none" }}>
-            {editorState.quote}
-          </div>
-          <textarea
-            ref={editorTextareaRef}
-            className="pi-enh-annotation-comment"
-            rows={1}
-            placeholder="添加可选评论…"
-            aria-label="注释内容"
-            value={editorComment}
-            onChange={(event) => setEditorComment(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                event.stopPropagation();
-                closeEditor();
-                return;
-              }
-              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                event.stopPropagation();
-                saveCurrentEditor(true);
-              }
-            }}
-          />
-          <div className="pi-enh-annotation-editor-actions">
-            <span
-              className="pi-enh-annotation-editor-index"
-              aria-label={`第 ${editorNumber} 条注释`}
-              title={`当前正在编辑第 ${editorNumber} 条注释`}
-            >
-              {`#${editorNumber}`}
-            </span>
-            <button
-              type="button"
-              className="pi-enh-annotation-save"
-              aria-label={editorState.itemId ? "保存注释更改" : "保存注释"}
-              onClick={() => saveCurrentEditor(true)}
-            >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="m5 12 4.5 4.5L19 7" />
-              </svg>
-            </button>
-          </div>
-        </section>,
-        document.body,
-      )}
-
-      {typeof document !== "undefined" && visibleMarkers.map((marker) => createPortal(
-        <button
-          key={marker.key}
-          type="button"
-          className="pi-enh-annotation-marker"
-          data-native-owner="true"
-          data-annotation-id={marker.id ?? undefined}
-          aria-label={marker.id ? `编辑第 ${marker.number} 条注释` : `正在添加第 ${marker.number} 条注释`}
-          style={{ left: `${marker.left}px`, top: `${marker.top}px` }}
-          onClick={() => {
-            if (!marker.id) return;
-            const anchor = anchorsRef.current.get(marker.id);
-            const rect = getAnnotationEndRect(anchor?.range, anchor?.rect) || null;
-            openEditor(marker.quote, marker.id, rect, anchor?.range ?? null);
-          }}
-        >
-          {marker.number}
-        </button>,
-        document.body,
-      ))}
 
       {typeof document !== "undefined" && toastMessage && createPortal(
         <div

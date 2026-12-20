@@ -137,6 +137,8 @@ export function SessionSidebarSessionList(props: SessionSidebarSessionListProps)
         minHeight: 0,
         overflowY: "auto",
         padding: "0",
+        display: "flex",
+        flexDirection: "column",
       }}
     >
       {loading && (
@@ -217,6 +219,7 @@ export function SessionSidebarSessionList(props: SessionSidebarSessionListProps)
           style={{
             position: "relative",
             height: itemTops[itemTops.length - 1],
+            flex: "0 0 auto",
           }}
         >
           {sectionLayout.pinnedCount > 0 && (

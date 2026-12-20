@@ -433,8 +433,8 @@ export function useChatWindowStatsAndMeta({
   currentPromptSessionId: string | null;
   sessionStats: SessionStatsInfo | null;
   onSessionStatsChange?: (stats: SessionStatsInfo | null) => void;
-  contextUsage: { percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null } | null;
-  onContextUsageChange?: (usage: { percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null } | null) => void;
+  contextUsage: { percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null; isEstimate?: boolean } | null;
+  onContextUsageChange?: (usage: { percent: number | null; contextWindow: number; tokens: number | null; postCompaction?: boolean; compactedFromTokens?: number | null; isEstimate?: boolean } | null) => void;
   chatInputRef?: RefObject<ChatInputHandle | null>;
 }) {
   const renderedUnreadGeneration = useMemo(() => unreadGeneration(session?.id ?? ""), [session?.id, renderedContentKey]);
@@ -497,7 +497,7 @@ export function useChatWindowStatsAndMeta({
 
   // Push context usage up to AppShell as well.
   const ctxKey = contextUsage
-    ? `${contextUsage.percent ?? "null"}|${contextUsage.contextWindow}|${contextUsage.tokens ?? "null"}|${contextUsage.postCompaction ? "1" : "0"}|${contextUsage.compactedFromTokens ?? "null"}`
+    ? `${contextUsage.percent ?? "null"}|${contextUsage.contextWindow}|${contextUsage.tokens ?? "null"}|${contextUsage.postCompaction ? "1" : "0"}|${contextUsage.compactedFromTokens ?? "null"}|${contextUsage.isEstimate ? "1" : "0"}`
     : null;
   const contextUsageRef = useRef(contextUsage);
   contextUsageRef.current = contextUsage;

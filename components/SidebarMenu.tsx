@@ -3,6 +3,7 @@
 import { Children, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type Ref, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { CheckIcon } from "./SidebarIcons";
+import { useLiquidGlassMenu } from "@/hooks/useLiquidGlassMenu";
 
 /**
  * The session sidebar's popup menu: a row's ⋯ or right-click menu, a project
@@ -619,6 +620,12 @@ export function SidebarMenu({
   const visible = open && portalTarget !== null && (sheet || anchor !== null);
   const custom = hasCustomMenuBody(children);
   const anchorKey = anchor ? JSON.stringify(anchor) : "";
+  useLiquidGlassMenu({
+    open: visible && !custom,
+    panelRef: surfaceRef,
+    floatAmplitude: sheet ? 0 : 8,
+    syncKey: `${filterQuery}:${items?.length ?? 0}`,
+  });
 
   const activate = (item: MenuAction, shiftKey: boolean) => {
     if (item.disabled) return;

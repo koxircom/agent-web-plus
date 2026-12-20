@@ -1024,88 +1024,14 @@ export function useChatWindowScrollAndHistory(params: ChatWindowScrollAndHistory
 
   useLayoutEffect(() => {
     const spacer = promptAnchorSpacerRef.current;
-    if (!agentRunning || !promptAnchorActive) {
-      promptAnchorUpdateRef.current = null;
-      promptAnchorSpacerHeightRef.current = 0;
-      promptAnchorAdjustmentDoneRef.current = false;
-      promptAnchorRevisionRef.current = -1;
-      if (spacer) spacer.style.height = "";
-      return;
-    }
-
-    const container = scrollContainerRef.current;
-    const messageContent = messageContentRef.current;
-    const userMessage = lastUserMsgRef.current;
-    if (!container || !messageContent || !userMessage || !spacer) return;
-    if (promptAnchorRevisionRef.current !== promptScrollRevision) {
-      promptAnchorRevisionRef.current = promptScrollRevision;
-      promptAnchorAdjustmentDoneRef.current = false;
-    }
-
-    let disposed = false;
-    const updatePromptAnchorSpacer = () => {
-      if (
-        disposed
-        || scrollContainerRef.current !== container
-        || messageContentRef.current !== messageContent
-        || lastUserMsgRef.current !== userMessage
-        || promptAnchorSpacerRef.current !== spacer
-      ) return;
-
-      const containerTop = container.getBoundingClientRect().top;
-      const userMessageTop = userMessage.getBoundingClientRect().top
-        - containerTop
-        + container.scrollTop;
-      const targetTop = Math.max(0, userMessageTop - 16);
-      const contentEnd = spacer.getBoundingClientRect().top
-        - containerTop
-        + container.scrollTop;
-      const nextPromptAnchorSpacerHeight = getPromptAnchorSpacerHeight(
-        targetTop,
-        contentEnd,
-        container.clientHeight,
-      );
-
-      const isInitialMeasurement = !promptAnchorAdjustmentDoneRef.current;
-      if (isInitialMeasurement) promptAnchorAdjustmentDoneRef.current = true;
-      if (nextPromptAnchorSpacerHeight !== promptAnchorSpacerHeightRef.current) {
-        promptAnchorSpacerHeightRef.current = nextPromptAnchorSpacerHeight;
-        spacer.style.height = nextPromptAnchorSpacerHeight > 0
-          ? `${nextPromptAnchorSpacerHeight}px`
-          : "";
-      }
-      // Each user turn needs an alignment even when its required spacer
-      // happens to equal the previous turn's height.
-      if (isInitialMeasurement) scrollUserMsgToTop();
-    };
-
-    promptAnchorUpdateRef.current = updatePromptAnchorSpacer;
-    const schedulePromptAnchorMeasure = () => {
-      if (disposed || promptAnchorMeasureFrameRef.current !== null) return;
-      promptAnchorMeasureFrameRef.current = requestAnimationFrame(() => {
-        promptAnchorMeasureFrameRef.current = null;
-        updatePromptAnchorSpacer();
-      });
-    };
-
-    updatePromptAnchorSpacer();
-    const observer = typeof ResizeObserver === "undefined"
-      ? null
-      : new ResizeObserver(schedulePromptAnchorMeasure);
-    observer?.observe(container);
-    observer?.observe(messageContent);
-    observer?.observe(userMessage);
-    return () => {
-      disposed = true;
-      if (promptAnchorUpdateRef.current === updatePromptAnchorSpacer) {
-        promptAnchorUpdateRef.current = null;
-      }
-      observer?.disconnect();
-      if (promptAnchorMeasureFrameRef.current !== null) {
-        cancelAnimationFrame(promptAnchorMeasureFrameRef.current);
-        promptAnchorMeasureFrameRef.current = null;
-      }
-    };
+    // Disabled forced active-turn trailing spacer (image_f53135.png / image_f6732d.png):
+    // keeps sent messages naturally anchored at the bottom above the composer while
+    // running instead of pushing them to the top and dropping back down on completion.
+    promptAnchorUpdateRef.current = null;
+    promptAnchorSpacerHeightRef.current = 0;
+    promptAnchorAdjustmentDoneRef.current = false;
+    promptAnchorRevisionRef.current = -1;
+    if (spacer) spacer.style.height = "";
   }, [
     agentRunning,
     isStreaming,

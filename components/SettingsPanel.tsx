@@ -17,6 +17,7 @@ import dynamic from "next/dynamic";
 import { useI18n } from "@/hooks/useI18n";
 import { useTheme } from "@/hooks/useTheme";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { useLiquidGlassMenu } from "@/hooks/useLiquidGlassMenu";
 import { THEME_OPTIONS } from "@/lib/theme";
 import { hasEngineCapability, type ExecutionEngine } from "@/lib/execution-engine-capabilities";
 import { ThemeIcon } from "./ThemeIcon";
@@ -623,6 +624,30 @@ function GeneralSettings({
               </label>
             </div>
             <div className="settings-row-control settings-chat-range-control">
+              <div
+                data-font-size-preview="true"
+                className="settings-font-size-preview"
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  padding: "10px 12px",
+                  marginBottom: 8,
+                  borderRadius: 10,
+                  background: "rgba(255, 255, 255, 0.035)",
+                  border: "1px solid rgba(255, 255, 255, 0.08)",
+                  fontFamily: "var(--font-sans)",
+                  fontSize: `${fontSize}px`,
+                  lineHeight: 1.65,
+                  letterSpacing: "-0.006em",
+                  color: "var(--text)",
+                  fontVariantNumeric: "tabular-nums",
+                  overflowWrap: "break-word",
+                }}
+              >
+                这是当前字号下的中文排版预览，搭配 English 与{" "}
+                <code className="markdown-inline-code">code_sample</code>{" "}
+                123.45。
+              </div>
               <div className="settings-chat-range-track">
                 <output htmlFor="settings-chat-content-font-size">{fontSize}px</output>
                 <ConfigButton
@@ -1395,6 +1420,18 @@ export function SettingsPanel({
     "--settings-dialog-height": `${layout.dialogSize.height}px`,
   } as CSSProperties;
 
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const navTabsRef = useRef<HTMLElement>(null);
+  useLiquidGlassMenu({
+    open: true,
+    panelRef: surfaceRef,
+    listRef: navTabsRef,
+    itemSelector: "button.settings-section-tab:not(:disabled)",
+    selectedSelector: 'button.settings-section-tab[aria-current="page"]',
+    floatAmplitude: 0,
+    syncKey: `${section}:${sidebarCollapsed ? 1 : 0}`,
+  });
+
   const surfaceClassName = [
     "settings-dialog-surface",
     sidebarCollapsed ? "is-collapsed" : "",
@@ -1415,7 +1452,7 @@ export function SettingsPanel({
       }}
       className="settings-dialog-backdrop"
     >
-      <div className={surfaceClassName} style={dialogStyle}>
+      <div ref={surfaceRef} className={surfaceClassName} style={dialogStyle}>
         {/* 所有尺寸复用左侧竖向导航，内容区按自身宽度排版 */}
         <header className="settings-dialog-header">
           <div className="settings-dialog-title">
@@ -1446,6 +1483,7 @@ export function SettingsPanel({
           </div>
 
           <nav
+            ref={navTabsRef}
             aria-label={t("settings.title")}
             className="settings-section-tabs"
             onKeyDown={(event) => {

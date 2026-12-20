@@ -47,7 +47,7 @@ test('renders circular SVG context ring with color thresholds and responsive tok
   const low=render({cost:1.24});
   assert.match(low,/data-context-ring="true"/);
   assert.match(low,/class="session-usage-ring-svg"/);
-  assert.match(low,/stroke="#22c55e"/);
+  assert.match(low,/stroke="var\(--text\)"/);
   assert.match(low,/class="session-usage-token"/);
   assert.match(low,/class="session-usage-cost"/);
   const warn=render({usage:{...usage,contextUsage:{tokens:400000,contextWindow:500000,percent:80}}});

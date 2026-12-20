@@ -1,11 +1,11 @@
 "use client";
 
-import React, { useState, useCallback, useEffect, useMemo, useRef } from "react";
+import React, { useState, useCallback, useMemo } from "react";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import dynamic from "next/dynamic";
 import { useI18n } from "@/hooks/useI18n";
 import { composerModelLabel } from "@/lib/composer-model-label";
-import type { ModelSelectorOption } from "../ModelSelector";
+import type { ModelSelectorAnchorRect, ModelSelectorOption } from "../ModelSelector";
 import { ModelLogo } from "../ModelLogo";
 
 export const LazyImagePreview = dynamic(
@@ -154,8 +154,8 @@ export function LazyToolbarModelSelector({
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const [activated, setActivated] = useState(false);
-  const hostRef = useRef<HTMLDivElement>(null);
-  const pendingOpenRef = useRef(false);
+  const [pendingOpen, setPendingOpen] = useState(false);
+  const [pendingAnchorRect, setPendingAnchorRect] = useState<ModelSelectorAnchorRect | null>(null);
   const locked = busy;
 
   const selectedOption = useMemo(
@@ -163,35 +163,15 @@ export function LazyToolbarModelSelector({
     [value, options],
   );
 
+  const rawName = value ? (selectedOption?.name ?? value.modelId) : "";
   const currentName = useMemo(() => {
     if (value) {
-      return composerModelLabel(selectedOption?.name ?? value.modelId);
+      return composerModelLabel(rawName);
     }
     if (loading) return "加载模型…";
     if (options.length > 0) return t("chat.selectModel");
     return t("chat.noAvailableModels");
-  }, [value, selectedOption, options.length, loading, t]);
-
-  useEffect(() => {
-    if (!activated || !pendingOpenRef.current) return;
-    let rafId = 0;
-    let attempts = 0;
-    const tryOpen = () => {
-      const btn = hostRef.current?.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]');
-      if (btn) {
-        pendingOpenRef.current = false;
-        if (btn.getAttribute("aria-expanded") !== "true" && !btn.disabled) {
-          btn.click();
-        }
-        return;
-      }
-      if (++attempts < 20) {
-        rafId = requestAnimationFrame(tryOpen);
-      }
-    };
-    rafId = requestAnimationFrame(tryOpen);
-    return () => cancelAnimationFrame(rafId);
-  }, [activated]);
+  }, [value, rawName, options.length, loading, t]);
 
   const prefetch = () => {
     void import("../ModelSelector");
@@ -199,17 +179,17 @@ export function LazyToolbarModelSelector({
 
   if (activated) {
     return (
-      <div ref={hostRef} style={{ display: "contents" }}>
-        <LazyModelSelector
-          options={options}
-          loading={loading}
-          value={value}
-          onChange={onChange}
-          busy={busy}
-          title={title}
-          isAutoSelection={isAutoSelection}
-        />
-      </div>
+      <LazyModelSelector
+        options={options}
+        loading={loading}
+        value={value}
+        onChange={onChange}
+        busy={busy}
+        title={title}
+        isAutoSelection={isAutoSelection}
+        defaultOpen={pendingOpen}
+        initialAnchorRect={pendingAnchorRect}
+      />
     );
   }
 
@@ -221,11 +201,12 @@ export function LazyToolbarModelSelector({
     >
       <button
         type="button"
+        aria-label={value && rawName !== currentName ? rawName : undefined}
         aria-haspopup="listbox"
         aria-expanded={false}
         aria-busy={busy || undefined}
         disabled={locked}
-        title={busy ? t("chat.switchingModel") : title ?? (locked ? currentName : options.length > 0 ? t("chat.changeModel") : t("chat.noAvailableModels"))}
+        title={busy ? t("chat.switchingModel") : title ?? (locked ? rawName : value && rawName !== currentName ? rawName : options.length > 0 ? t("chat.changeModel") : t("chat.noAvailableModels"))}
         style={{
           display: "flex",
           alignItems: "center",
@@ -248,9 +229,11 @@ export function LazyToolbarModelSelector({
         }}
         onPointerEnter={prefetch}
         onFocus={prefetch}
-        onClick={() => {
+        onClick={(event) => {
           if (locked) return;
-          pendingOpenRef.current = true;
+          const rect = event.currentTarget.getBoundingClientRect();
+          setPendingAnchorRect({ top: rect.top, right: rect.right, bottom: rect.bottom, left: rect.left, width: rect.width });
+          setPendingOpen(true);
           setActivated(true);
         }}
         onMouseEnter={(event) => {

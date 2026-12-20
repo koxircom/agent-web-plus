@@ -14,11 +14,14 @@ const renderAgentMenuOption = (label: string, id?: string) => (
   <EngineBrandLockup kind={resolveEngineKind(id)} label={label} />
 );
 
-const renderAgentTriggerLogo = (_label: string, id?: string) => (
-  <span className="agent-engine-trigger-slot">
-    <EngineMarkIcon kind={resolveEngineKind(id)} size={20} className="agent-engine-trigger-mark" />
-  </span>
-);
+const renderAgentTriggerLogo = (_label: string, id?: string) => {
+  const kind = resolveEngineKind(id);
+  return (
+    <span className="agent-engine-trigger-slot">
+      <EngineMarkIcon kind={kind} size={kind === "pi" ? 17 : 20} className="agent-engine-trigger-mark" />
+    </span>
+  );
+};
 
 const APP_VERSION = process.env.NEXT_PUBLIC_APP_VERSION;
 

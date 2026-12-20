@@ -1711,12 +1711,8 @@ export function ChatMinimap({
           loadEarlierDisabled = false;
           loadEarlierTitle = `展开本地未显示的 ${hiddenCount} 轮对话`;
           loadEarlierAriaLabel = `展开更早 ${hiddenCount} 轮对话`;
-        } else if (!historyState.hasEarlierMessages || (navigation.value && allNodes[0]?.targetTurn.userTurnNumber === 1)) {
-          loadEarlierLabel = "已显示全部轮次";
-          loadEarlierDisabled = true;
-          loadEarlierTitle = "当前会话的全部轮次已完全显示";
-          loadEarlierAriaLabel = "当前会话的全部轮次已完全显示";
         }
+        const allTurnsLoaded = navigation.value !== undefined && !isLoadingEarlier && !loadError && !navigation.error && hiddenCount === 0 && (!historyState.hasEarlierMessages || Boolean(navigation.value && allNodes[0]?.targetTurn.userTurnNumber === 1));
 
         const activeTurn = nearestNode ?? (activeIndex !== null ? allNodes[activeIndex] : null);
         const focusLabel = activeTurn
@@ -1763,17 +1759,19 @@ export function ChatMinimap({
                     : `💬 共 ${totalTurnsCount} 轮 · 已显示 ${visibleTurnsCount} 轮`}{focusLabel}
                 </span>
               </div>
-              <button
-                type="button"
-                className={`${styles.loadEarlier} ${isLoadingEarlier ? styles.loading : ""}`}
-                data-pi-enh-minimap-load-earlier=""
-                disabled={loadEarlierDisabled}
-                onClick={() => triggerLoadEarlier("button")}
-                aria-label={loadEarlierAriaLabel}
-                title={loadEarlierTitle}
-              >
-                {loadEarlierLabel}
-              </button>
+              {!allTurnsLoaded && (
+                <button
+                  type="button"
+                  className={`${styles.loadEarlier} ${isLoadingEarlier ? styles.loading : ""}`}
+                  data-pi-enh-minimap-load-earlier=""
+                  disabled={loadEarlierDisabled}
+                  onClick={() => triggerLoadEarlier("button")}
+                  aria-label={loadEarlierAriaLabel}
+                  title={loadEarlierTitle}
+                >
+                  {loadEarlierLabel}
+                </button>
+              )}
             </div>
 
             {overlay && allNodes.length === 0 && <p className={styles.emptyOverlay}>当前没有可导航的轮次</p>}

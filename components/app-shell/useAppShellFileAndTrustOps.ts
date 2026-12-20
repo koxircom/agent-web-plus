@@ -125,6 +125,48 @@ export function useAppShellFileAndTrustOps(params: {
   const [terminalTabs, setTerminalTabs] = useState<TerminalTab[]>([]);
   const [terminalsRestored, setTerminalsRestored] = useState(false);
 
+  // Scope right-side file viewer panel tabs & open state per sessionId so switching
+  // sessions never leaks Session A's stale open files into Session B.
+  const currentPanelScopeKey = selectedSession?.id ?? "__new_session__";
+  const prevPanelScopeKeyRef = useRef<string>(currentPanelScopeKey);
+  const sessionFilePanelMapRef = useRef<Record<string, {
+    fileTabs: Tab[];
+    activeFileTabId: string | null;
+    keptFileTabIds: string[];
+    rightPanelOpen: boolean;
+  }>>({});
+  const latestFilePanelStateRef = useRef({
+    fileTabs,
+    activeFileTabId,
+    keptFileTabIds,
+    rightPanelOpen,
+  });
+  latestFilePanelStateRef.current = { fileTabs, activeFileTabId, keptFileTabIds, rightPanelOpen };
+
+  useEffect(() => {
+    const prevKey = prevPanelScopeKeyRef.current;
+    if (prevKey === currentPanelScopeKey) return;
+    sessionFilePanelMapRef.current[prevKey] = {
+      fileTabs: latestFilePanelStateRef.current.fileTabs,
+      activeFileTabId: latestFilePanelStateRef.current.activeFileTabId,
+      keptFileTabIds: latestFilePanelStateRef.current.keptFileTabIds,
+      rightPanelOpen: latestFilePanelStateRef.current.rightPanelOpen,
+    };
+    prevPanelScopeKeyRef.current = currentPanelScopeKey;
+    const saved = sessionFilePanelMapRef.current[currentPanelScopeKey];
+    if (saved) {
+      setFileTabs(saved.fileTabs);
+      setActiveFileTabId(saved.activeFileTabId);
+      setKeptFileTabIds(saved.keptFileTabIds);
+      setRightPanelOpen(saved.rightPanelOpen);
+    } else {
+      setFileTabs([]);
+      setActiveFileTabId(null);
+      setKeptFileTabIds([]);
+      setRightPanelOpen(false);
+    }
+  }, [currentPanelScopeKey, setRightPanelOpen]);
+
   useEffect(() => {
     try {
       const saved = restoreTerminalTabs(window.sessionStorage.getItem(TERMINAL_TABS_KEY));

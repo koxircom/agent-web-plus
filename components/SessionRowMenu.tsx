@@ -12,6 +12,7 @@ const CodexReconcileAction = dynamic(
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { useLiquidGlassMenu } from "@/hooks/useLiquidGlassMenu";
 import { isSyntheticDeleteFixtureId, readSyntheticDeleteCapability } from "@/lib/codex-synthetic-delete-client";
 import { copyText } from "@/lib/clipboard";
 import { archiveCodexBatch, isCodexArchiveSessionId, reconcileCodexArchiveIntents } from "@/lib/codex-archive-batch";
@@ -183,6 +184,12 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     viewport?.addEventListener("scroll", fit);
     return () => { observer.disconnect(); window.removeEventListener("resize", fit); viewport?.removeEventListener("resize", fit); viewport?.removeEventListener("scroll", fit); };
   }, [x, y, position.x, position.y, view, batch.active, batch.ids.length, error, editingTag, tags.length, query, removeTag]);
+  const mainPanelRef = useRef<HTMLDivElement>(null);
+  const tagsPanelRef = useRef<HTMLDivElement>(null);
+  const editorPanelRef = useRef<HTMLDivElement>(null);
+  useLiquidGlassMenu({ open: true, panelRef: mainPanelRef, syncKey: `${view}:${batch.active ? 1 : 0}` });
+  useLiquidGlassMenu({ open: view === "tags", panelRef: tagsPanelRef, syncKey: `${view}:${tags.length}:${query}:${batch.active ? 1 : 0}` });
+  useLiquidGlassMenu({ open: Boolean(editingTag) && view === "tags" && !batch.active, panelRef: editorPanelRef, syncKey: `${editingTag?.id ?? ""}:${removeTag ?? ""}` });
   useEffect(() => {
     if (view !== "tags") return;
     let closeTags: ReturnType<typeof setTimeout> | undefined;
@@ -677,7 +684,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       const next = event.key === "ArrowDown" ? (index + 1) % controls.length : event.key === "ArrowUp" ? (index - 1 + controls.length) % controls.length : event.key === "Home" ? 0 : event.key === "End" ? controls.length - 1 : -1;
       if (next >= 0) { event.preventDefault(); controls[next]?.focus(); }
     }}>
-    <div className="pi-native-session-menu pi-native-session-main" data-menu-panel="main" style={{ left: position.x, top: position.y, maxHeight: position.maxHeight }}>
+    <div ref={mainPanelRef} className="pi-native-session-menu pi-native-session-main" data-menu-panel="main" style={{ left: position.x, top: position.y, maxHeight: position.maxHeight }}>
     {batch.active && <div className="pi-native-session-menu-header">
       <span title={`当前勾选 ${batch.ids.length} 个会话`}>{`批量操作 · 所选 ${batch.ids.length} 项`}</span>
     </div>}
@@ -749,7 +756,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     {archiveNotice && <div role="status">{archiveNotice}</div>}
     {error && <div role="alert" className="pi-native-session-menu-error">{error}</div>}
     </div>
-    {view === "tags" && <div className="pi-native-session-menu pi-native-session-submenu pi-native-session-menu-tags" data-menu-panel="tags" style={panelPositions.tags} role="menu" aria-label="会话标签">
+    {view === "tags" && <div ref={tagsPanelRef} className="pi-native-session-menu pi-native-session-submenu pi-native-session-menu-tags" data-menu-panel="tags" style={panelPositions.tags} role="menu" aria-label="会话标签">
       <button type="button" className="pi-menu-back" onClick={() => { setView("main"); setEditingTag(null); setRemoveTag(null); }}>‹ 返回</button>
       {batch.active && <div className="pi-native-session-menu-note" role="note">标签归属按全部所选统一添加或移除；混合状态会统一添加。标签名称与删除影响所有会话，批量模式下不提供。</div>}
       {tags.length > 12 && <input aria-label="搜索会话标签" placeholder="搜索标签" value={query} onChange={e => setQuery(e.target.value)} />}
@@ -781,7 +788,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
         disabled: batch.active ? !canUseBatchActions || !batchHasTags : selectedTags.length === 0,
       })}
     </div>}
-    {editingTag && view === "tags" && !batch.active && <div className="pi-native-session-menu pi-native-session-submenu pi-native-session-editor" data-menu-panel="editor" style={panelPositions.editor} role="menu" aria-label={`编辑标签 ${editingTag.name}`}>
+    {editingTag && view === "tags" && !batch.active && <div ref={editorPanelRef} className="pi-native-session-menu pi-native-session-submenu pi-native-session-editor" data-menu-panel="editor" style={panelPositions.editor} role="menu" aria-label={`编辑标签 ${editingTag.name}`}>
       <button type="button" className="pi-menu-back" onClick={() => { setEditingTag(null); setRemoveTag(null); }}>‹ 返回标签</button>
       <div className="pi-native-session-menu-group-label">{`编辑标签 · ${editingTag.name}`}</div>
       <form className="pi-native-session-menu-tag-form" onSubmit={event => { event.preventDefault(); if (tagName.trim()) void perform(saveTag, true, "tags"); }}>

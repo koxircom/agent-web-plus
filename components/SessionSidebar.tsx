@@ -1,6 +1,7 @@
 "use client";
 import {
   SESSION_LIST_ITEM_HEIGHT,
+  SESSION_TAG_ROW_EXTRA,
   getSessionListIndices,
   ToolbarIconButton,
   sessionListUrl,
@@ -98,14 +99,14 @@ const SessionShareModal = dynamic(
   { ssr: false },
 );
 import { setDraft } from "@/lib/draft-store";
-import { SessionModelLabel } from "./SessionModelLabel";
 import { selectSessionBatch, sessionMenuCall, SESSION_OPTIMISTIC_DELETE_EVENT, useSessionBatchState } from "@/lib/session-row-menu-actions";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import { missingCwdFromBody } from "@/lib/missing-cwd";
 import { newSessionCwdOf } from "@/lib/new-session-context";
 import { getProjectActivity, type CodexProject } from "@/lib/project-groups";
 import { workspaceKeyOf } from "@/lib/workspace-memory";
-import { formatRelativeTime } from "@/lib/i18n/format";
+import { SessionModelLabel } from "./SessionModelLabel";
+import { formatCompactRelativeTime } from "@/lib/i18n/format";
 import { projectNameOf } from "@/lib/session-tree";
 import {
   loadListMode,
@@ -2208,6 +2209,7 @@ const SessionItem = memo(function SessionItem({
       data-pi-native-project-status="true"
       data-pi-waiting={waitingInfo ? waitingInfo.status : undefined}
       data-pi-unseen-error={taskStatus?.unseenError === true ? "true" : undefined}
+      data-pi-running={isRunning || rowStatus === "running" ? "true" : undefined}
       data-pi-title-highlight={isRunning || rowStatus === "running" || (rowStatus === "completed" && taskStatus?.unread === true) ? "true" : undefined}
       data-pi-enh-project-status={rowStatus && rowStatus !== "idle" ? rowStatus : undefined}
       data-pi-enh-completed-unread={rowStatus === "completed" ? String(taskStatus?.unread) : undefined}
@@ -2310,7 +2312,7 @@ const SessionItem = memo(function SessionItem({
       }}
       onContextMenu={renaming ? undefined : handleContextMenu}
       style={{
-        height: getSessionItemHeightNative(session.id, SESSION_LIST_ITEM_HEIGHT + (tags.length ? 18 : 0)),
+        height: getSessionItemHeightNative(session.id, SESSION_LIST_ITEM_HEIGHT + (tags.length ? SESSION_TAG_ROW_EXTRA : 0)),
         display: "flex",
         alignItems: "center",
         paddingLeft: depth > 0 ? depth * 12 + 14 : 14,
@@ -2354,10 +2356,19 @@ const SessionItem = memo(function SessionItem({
           <div style={{ flex: 1, minWidth: 0 }}>
             <div
               className="pi-native-session-title pi-enh-session-title"
-              style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0, fontSize: 12, lineHeight: 1.4 }}
+              style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, fontSize: 12.5, lineHeight: "20px" }}
               title={session.submissionPending && displayFirstMessage ? `${title} · ${displayFirstMessage}` : title}
             >
-              <span id={batchTitleId} style={{ flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0, wordBreak: "break-all", overflowWrap: "anywhere" }}>
+              {(isRunning || rowStatus === "running") ? (
+                <RunningSessionIndicator />
+              ) : isUnread && !waitingInfo && rowStatus !== "unknown" && rowStatus !== "attention" && rowStatus !== "interrupted" ? (
+                <UnreadSessionIndicator />
+              ) : null}
+              <span
+                id={batchTitleId}
+                className="pi-native-session-title-text"
+                style={{ flex: "1 1 0%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}
+              >
                 {title}
               </span>
               {session.submissionPending && !isUnselectablePending && !batch.active && onDiscardPendingSession && (
@@ -2377,12 +2388,28 @@ const SessionItem = memo(function SessionItem({
                   自动命名失败
                 </span>
               )}
+              {waitingInfo ? (
+                <SessionItemWaitingBadge waitingInfo={waitingInfo} />
+              ) : rowStatus === "unknown" ? (
+                <span className="pi-native-session-status" title="服务端任务状态暂不可确认" style={{ flexShrink: 0, fontSize: 10.5, whiteSpace: "nowrap" }}>状态待确认</span>
+              ) : rowStatus === "attention" ? (
+                <span className="pi-native-session-status" title="等待你的回复" style={{ flexShrink: 0, fontSize: 10.5, whiteSpace: "nowrap", color: "#f59e0b" }}>待回复</span>
+              ) : rowStatus === "interrupted" ? (
+                <span className="pi-native-session-status" title="本轮任务异常停止，点击会话查看具体错误" style={{ flexShrink: 0, fontSize: 10.5, whiteSpace: "nowrap", color: "#f87171", fontWeight: 600 }}>异常停止</span>
+              ) : null}
+              {!session.submissionPending && <SessionModelLabel sessionId={session.id} />}
+              {showProjectName && session.cwd && (
+                <span className="pi-native-session-meta truncate max-w-[68px]" style={{ flexShrink: 0, fontSize: 10, opacity: 0.72 }} title={session.cwd}>
+                  {projectNameOf(session.cwd)}
+                </span>
+              )}
+              {executionEngine !== "codex" && session.isWorktree && session.branch && <SessionItemWorktreeBranch cwd={session.cwd} branch={session.branch} />}
               {hasChildren && (
                 <button type="button" data-pi-workgroup-toggle="true" aria-expanded={!collapsed}
                   aria-label={collapsed ? "展开被控会话" : "收起被控会话"} title={collapsed ? "展开被控会话" : "收起被控会话"}
                   onClick={event => { event.stopPropagation(); onToggleCollapse?.(); }}
                   onKeyDown={event => event.stopPropagation()}
-                  style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 22, height: 20,
+                  style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 20, height: 20,
                     padding: 0, flexShrink: 0, background: "none", border: "none", color: "var(--text-dim)", cursor: "pointer" }}>
                   <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8"
                     strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"
@@ -2391,30 +2418,13 @@ const SessionItem = memo(function SessionItem({
                   </svg>
                 </button>
               )}
-            </div>
-            <div className="pi-native-session-meta pi-enh-session-meta" style={{ marginTop: 2, display: "flex", alignItems: "center", gap: 8, fontSize: 11, minWidth: 0 }}>
-              {waitingInfo ? (
-                <SessionItemWaitingBadge waitingInfo={waitingInfo} />
-              ) : rowStatus === "unknown" ? (
-                <span title="服务端任务状态暂不可确认">状态待确认</span>
-              ) : rowStatus === "attention" ? (
-                <span title="等待你的回复" style={{ color: "#f59e0b" }}>待回复</span>
-              ) : (isRunning || rowStatus === "running") ? (
-                <RunningSessionIndicator />
-              ) : rowStatus === "interrupted" ? (
-                <span title="本轮任务异常停止，点击会话查看具体错误" style={{ color: "#f87171", fontWeight: 600 }}>异常停止</span>
-              ) : isUnread ? (
-                <UnreadSessionIndicator />
-              ) : (
-                <span title={session.nativeUpdatedAt ?? session.modified}>{formatRelativeTime(session.nativeUpdatedAt ?? session.modified, locale, initialRenderTime)}</span>
-              )}
-              {showProjectName && session.cwd && (
-                <span className="truncate max-w-[82px]" style={{ fontSize: 10, opacity: 0.72 }} title={session.cwd}>
-                  {projectNameOf(session.cwd)}
-                </span>
-              )}
-              {!session.submissionPending && <SessionModelLabel sessionId={session.id} />}
-              {executionEngine !== "codex" && session.isWorktree && session.branch && <SessionItemWorktreeBranch cwd={session.cwd} branch={session.branch} />}
+              <span
+                className="pi-native-session-time pi-native-session-meta"
+                title={session.nativeUpdatedAt ?? session.modified}
+                style={{ flexShrink: 0, marginLeft: 8, fontSize: 11.5, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}
+              >
+                {formatCompactRelativeTime(session.nativeUpdatedAt ?? session.modified, initialRenderTime)}
+              </span>
             </div>
             {showTags && (
               <div className="pi-enh-session-tags-row">

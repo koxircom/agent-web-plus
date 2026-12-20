@@ -415,7 +415,7 @@ export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, c
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          padding: 16,
+          padding: hasSiblings ? "16px 56px" : 16,
           touchAction: hasSiblings ? "pan-y" : undefined,
           backgroundImage:
             "linear-gradient(45deg, var(--bg) 25%, transparent 25%), linear-gradient(-45deg, var(--bg) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, var(--bg) 75%), linear-gradient(-45deg, transparent 75%, var(--bg) 75%)",
@@ -437,26 +437,30 @@ export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, c
               }}
               style={{
                 position: "absolute",
-                left: 8,
+                left: 10,
                 top: "50%",
                 transform: "translateY(-50%)",
                 zIndex: 2,
                 width: 36,
-                height: 44,
+                height: 36,
                 display: "inline-flex",
                 alignItems: "center",
                 justifyContent: "center",
-                borderRadius: 10,
-                border: "1px solid rgba(255, 255, 255, 0.14)",
-                background: activeIndex <= 0 ? "rgba(24, 24, 27, 0.36)" : "rgba(24, 24, 27, 0.72)",
-                color: activeIndex <= 0 ? "rgba(161, 161, 170, 0.5)" : "#f4f4f5",
-                backdropFilter: "blur(6px)",
+                borderRadius: "9999px",
+                border: activeIndex <= 0 ? "0.5px solid rgba(0, 0, 0, 0.45)" : "0.5px solid rgba(255, 255, 255, 0.16)",
+                background: activeIndex <= 0 ? "rgba(18, 22, 30, 0.56)" : "rgba(18, 22, 30, 0.82)",
+                backgroundImage: "none",
+                color: activeIndex <= 0 ? "rgba(255, 255, 255, 0.36)" : "rgba(255, 255, 255, 0.94)",
+                backdropFilter: "blur(16px) saturate(125%)",
+                WebkitBackdropFilter: "blur(16px) saturate(125%)",
                 cursor: activeIndex <= 0 ? "default" : "pointer",
                 WebkitTapHighlightColor: "transparent",
-                boxShadow: "0 4px 14px rgba(0, 0, 0, 0.28)",
+                boxShadow: activeIndex <= 0
+                  ? "0 0 0 0.5px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.28)"
+                  : "inset 0 0.5px 0 rgba(255, 255, 255, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.6), 0 6px 18px rgba(0, 0, 0, 0.45)",
               }}
             >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path d="M15.41 7.41 14 6l-6 6 6 6 1.41-1.41L10.83 12z" />
               </svg>
             </button>
@@ -472,26 +476,30 @@ export function ImageViewer({ filePath, cwd, sourceSessionId, executionEngine, c
               }}
               style={{
                 position: "absolute",
-                right: 8,
+                right: 10,
                 top: "50%",
                 transform: "translateY(-50%)",
                 zIndex: 2,
                 width: 36,
-                height: 44,
+                height: 36,
                 display: "inline-flex",
                 alignItems: "center",
                 justifyContent: "center",
-                borderRadius: 10,
-                border: "1px solid rgba(255, 255, 255, 0.14)",
-                background: activeIndex >= siblingItems.length - 1 ? "rgba(24, 24, 27, 0.36)" : "rgba(24, 24, 27, 0.72)",
-                color: activeIndex >= siblingItems.length - 1 ? "rgba(161, 161, 170, 0.5)" : "#f4f4f5",
-                backdropFilter: "blur(6px)",
+                borderRadius: "9999px",
+                border: activeIndex >= siblingItems.length - 1 ? "0.5px solid rgba(0, 0, 0, 0.45)" : "0.5px solid rgba(255, 255, 255, 0.16)",
+                background: activeIndex >= siblingItems.length - 1 ? "rgba(18, 22, 30, 0.56)" : "rgba(18, 22, 30, 0.82)",
+                backgroundImage: "none",
+                color: activeIndex >= siblingItems.length - 1 ? "rgba(255, 255, 255, 0.36)" : "rgba(255, 255, 255, 0.94)",
+                backdropFilter: "blur(16px) saturate(125%)",
+                WebkitBackdropFilter: "blur(16px) saturate(125%)",
                 cursor: activeIndex >= siblingItems.length - 1 ? "default" : "pointer",
                 WebkitTapHighlightColor: "transparent",
-                boxShadow: "0 4px 14px rgba(0, 0, 0, 0.28)",
+                boxShadow: activeIndex >= siblingItems.length - 1
+                  ? "0 0 0 0.5px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.28)"
+                  : "inset 0 0.5px 0 rgba(255, 255, 255, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.6), 0 6px 18px rgba(0, 0, 0, 0.45)",
               }}
             >
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path d="M8.59 16.59 10 18l6-6-6-6-1.41 1.41L13.17 12z" />
               </svg>
             </button>

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { useLiquidGlassMenu } from "@/hooks/useLiquidGlassMenu";
 
 type Level = "auto" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
 interface Props {
@@ -28,6 +29,7 @@ export function ThinkingSelector({ levels, value, displayLabel, levelMap, descri
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<{ top: number; bottom: number; right: number } | null>(null);
   const [viewport, setViewport] = useState({ width: 0, height: 0, left: 0, top: 0 });
+  useLiquidGlassMenu({ open: open && Boolean(anchor), panelRef: panel, syncKey: value });
   const updateAnchor = () => {
     const rect = trigger.current?.getBoundingClientRect();
     if (rect) setAnchor({ top: rect.top, bottom: rect.bottom, right: rect.right });

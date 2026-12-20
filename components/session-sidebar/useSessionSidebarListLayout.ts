@@ -27,6 +27,7 @@ import {
   EXPLORER_PANE_MIN_HEIGHT,
   getSessionListIndices,
   SESSION_LIST_ITEM_HEIGHT,
+  SESSION_TAG_ROW_EXTRA,
   SESSION_PANE_DEFAULT_HEIGHT,
   SESSION_PANE_MAX_HEIGHT,
   SESSION_PANE_MIN_HEIGHT,
@@ -240,13 +241,15 @@ export function useSessionSidebarListLayout(options: {
     return sortAndGroupRecentFamilies(families, runStartsRef.current, startOfLocalDay(initialRenderTime instanceof Date ? initialRenderTime.getTime() : Date.now()));
   }, [listMode, recentCrossProjectSessions, workgroups, collapsedWorkgroups, verifiedDecorations, initialPinArchive, decorationRevision, runningSessionIds, initialRenderTime, runStartsRef]);
 
-  const sessionFamilies = useMemo(() => {
+  const rawSessionFamilies = useMemo(() => {
     const baseSorted = processEnhancementSessionGroups(listSessionFamilies(filteredSessions));
     const sorted = hasEnhancementSessionGroupProcessor()
       ? baseSorted
       : applyBootstrapSessionPinArchive(baseSorted, initialPinArchive);
     return groupWorkgroupSidebarFamilies(sorted, workgroups, collapsedWorkgroups);
   }, [filteredSessions, workgroups, collapsedWorkgroups, initialPinArchive, decorationRevision]);
+
+  const sessionFamilies = rawSessionFamilies;
 
   const orderedBatchSessionIds = useMemo(() => {
     if (listMode === "recent") {
@@ -297,7 +300,7 @@ export function useSessionSidebarListLayout(options: {
   const enhancedLayout = hasEnhancementSessionLayout();
   const bootstrapLayout = useMemo(() => {
     if (enhancedLayout) return null;
-    const rowHeight = (id: string) => SESSION_LIST_ITEM_HEIGHT + (mergeWorkgroupRoleTag(getEnhancementSessionTags(id, initialDecorations), getWorkgroupRoleTag(id, initialDecorations)).length ? 18 : 0);
+    const rowHeight = (id: string) => SESSION_LIST_ITEM_HEIGHT + (mergeWorkgroupRoleTag(getEnhancementSessionTags(id, initialDecorations), getWorkgroupRoleTag(id, initialDecorations)).length ? SESSION_TAG_ROW_EXTRA : 0);
     return computeBootstrapSessionLayout(sessionFamilies, initialPinArchive, rowHeight);
   }, [enhancedLayout, sessionFamilies, initialPinArchive, initialDecorations, decorationRevision]);
 

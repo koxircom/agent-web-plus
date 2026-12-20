@@ -16,6 +16,7 @@ export interface ContextUsage {
   tokens: number | null;
   postCompaction?: boolean;
   compactedFromTokens?: number | null;
+  isEstimate?: boolean;
 }
 
 export interface ModelLike {

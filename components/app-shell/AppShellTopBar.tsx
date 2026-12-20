@@ -12,6 +12,7 @@ import type { TopbarOverflowItemId } from "./topbar-overflow";
 import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { formatCompactTokens } from "@/lib/format-tokens";
+import { formatPostCompactionEstimateNote } from "@/lib/post-compaction-context";
 import { getEngineCapabilities } from "@/lib/execution-engine-capabilities";
 import {
   type SessionCopyField,
@@ -603,7 +604,9 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                       ? sessionStats.contextUsageUnavailableReason : undefined;
                     const contextSummary = ctx?.contextWindow
                       ? ctx.tokens !== null
-                        ? `${formatCompactTokens(ctx.tokens)} / ${formatCompactTokens(ctx.contextWindow)}${ctx.percent !== null ? ` (${ctx.percent.toFixed(1)}%)` : ""}`
+                        ? ctx.postCompaction && ctx.isEstimate
+                          ? `~${formatCompactTokens(ctx.tokens)} / ${formatCompactTokens(ctx.contextWindow)}（${ctx.percent !== null ? `${ctx.percent.toFixed(1)}%，` : ""}${formatPostCompactionEstimateNote(ctx.compactedFromTokens)}）`
+                          : `${formatCompactTokens(ctx.tokens)} / ${formatCompactTokens(ctx.contextWindow)}${ctx.percent !== null ? ` (${ctx.percent.toFixed(1)}%)` : ""}`
                         : `${ctx.postCompaction ? "已压缩" : "占用未知"} / ${formatCompactTokens(ctx.contextWindow)}${contextUsageUnavailableReason ? `（${contextUsageUnavailableReason}）` : ""}`
                       : contextUsageUnavailableReason;
                     const extraTokenRows = [
