@@ -1196,14 +1196,14 @@ export function discardPromptSubmissionsForSession(sessionId: string): number {
   return discardMatchedSubmissions((row) => row.sessionId === sessionId, undefined, true, sessionId);
 }
 
-export function markPromptSubmissionsRecalled(requestIds: string[], restored = false, sessionId?: string, clientAttempts?: Array<{requestId:string;clientAttemptId:string}>): void {
+export function markPromptSubmissionsRecalled(requestIds: string[], restored = false, sessionId?: string, clientAttempts?: Array<{requestId:string;clientAttemptId:string}>, recoveryReason?: PendingPromptSubmission["recoveryReason"]): void {
   startRestore();
   const attempts = new Map((clientAttempts ?? []).filter(item => isClientAttemptId(item.clientAttemptId)).map(item => [item.requestId,item.clientAttemptId]));
   const ids = new Set(requestIds.map((requestId) => resolveIdentity(requestId, sessionId)).filter((key): key is string => key !== null));
   const eligible = (row:PendingPromptSubmission) => ids.has(rowKey(row)) && (!codexSession(row.sessionId) || (isClientAttemptId(attempts.get(row.requestId)) && row.clientAttemptId === attempts.get(row.requestId)));
   try {
     commit(submissions.map((row) => eligible(row)
-      ? { ...row, status: "recalled" as const, recallRestored: row.recallRestored || restored } : row));
+      ? { ...row, status: "recalled" as const, recallRestored: row.recallRestored || restored, ...(recoveryReason ? { recoveryReason } : {}) } : row));
   } catch {
     submissions = submissions.map((row) => eligible(row)
       ? { ...row, status: "recalled" as const, recallRestored: row.recallRestored || restored } : row);

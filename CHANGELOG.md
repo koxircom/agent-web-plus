@@ -3,6 +3,14 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.20] - 2026-12-20
+
+### Fixed
+- **排队消息重启中断不再自动反弹进输入框**：自动恢复路径检测到 `recalled` 且原因为 `runtime_exit`（非手动点击恢复/核对）时，不再调用 `handleRestoreRecall` 把排队原文倒回输入框；改为携带 `recoveryReason: "runtime_exit"` 保留在队列备份栏（显示「重启未发出」），保持输入框干净便于直接发送“继续”或按需手动移回。
+
+### Tests
+- 新增 `tests/v15220-runtime-exit-no-bounce.test.mjs`，并同步回灌 `30141` 直改的 `v1.52.19` 基线消除双实例分叉。
+
 ## [1.52.19] - 2026-12-20
 
 ### Fixed

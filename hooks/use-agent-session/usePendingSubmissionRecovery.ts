@@ -390,8 +390,24 @@ export async function settleNonUnknownPendingReceipt(params: {
     return true;
   }
   if (receipt.status === "recalled") {
-    if (current.status !== "recalled") {
-      markPromptSubmissionsRecalled([row.requestId], false, row.sessionId, row.clientAttemptId ? [{ requestId: row.requestId, clientAttemptId: row.clientAttemptId }] : undefined);
+    const newlyRecalled = current.status !== "recalled";
+    const missingReason = Boolean(receipt.reason && !current.recoveryReason);
+    if (newlyRecalled || missingReason) {
+      markPromptSubmissionsRecalled(
+        [row.requestId],
+        false,
+        row.sessionId,
+        row.clientAttemptId ? [{ requestId: row.requestId, clientAttemptId: row.clientAttemptId }] : undefined,
+        receipt.reason,
+      );
+    }
+    // Never auto-bounce a runtime_exit recalled queue prompt back into the composer box.
+    // Keep it safely in the backup tray so the user can send "继续" cleanly or restore manually.
+    if (receipt.reason === "runtime_exit" && !manualCheck) {
+      if (newlyRecalled && sessionIdRef.current === row.sessionId) {
+        addNotice({ type: "info", message: "服务重启导致排队消息已暂停，原文保留在队列备份（未反弹到输入框），可直接发送“继续”或手动移回。" });
+      }
+      return true;
     }
     if (recoverRecall && sessionIdRef.current === row.sessionId) {
       const restored = await handleRestoreRecall({
