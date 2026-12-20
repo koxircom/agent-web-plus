@@ -62,7 +62,42 @@ test("wide panels cap at <= 860px on desktop and avoid squeezing on narrow 760px
   assert.equal(foldable.left, 8);
 });
 
-test("mobile viewports span 100vw - 16px safely for every topbar panel kind", () => {
+test("session info panel is narrower on desktop and centered on mobile; other mobile panels stay full-width", () => {
+  const topBarRect = { top: 0, bottom: 40, left: 260, right: 1280, width: 1020 };
+  const desktopSession = computeTopbarPopoverRect({
+    kind: "session",
+    topBarRect,
+    anchorRect: { top: 6, bottom: 34, left: 1120, right: 1160, width: 40 },
+    viewportWidth: 1280,
+    viewportHeight: 800,
+    isMobile: false,
+  });
+  assert.equal(desktopSession.width, 480);
+  assert.ok(desktopSession.left >= 268 && desktopSession.left + desktopSession.width <= 1272);
+
+  const mobileSession = computeTopbarPopoverRect({
+    kind: "session",
+    topBarRect: { top: 0, bottom: 36, left: 0, right: 390, width: 390 },
+    anchorRect: { top: 0, bottom: 36, left: 320, right: 356, width: 36 },
+    viewportWidth: 390,
+    viewportHeight: 844,
+    isMobile: true,
+  });
+  assert.equal(mobileSession.width, 340);
+  assert.equal(mobileSession.left, 25);
+  assert.equal(mobileSession.top, 42);
+  assert.ok(mobileSession.maxHeight <= 844 - 42 - 12);
+
+  const narrowSession = computeTopbarPopoverRect({
+    kind: "session",
+    topBarRect: { top: 0, bottom: 36, left: 0, right: 320, width: 320 },
+    viewportWidth: 320,
+    viewportHeight: 844,
+    isMobile: true,
+  });
+  assert.equal(narrowSession.width, 304);
+  assert.equal(narrowSession.left, 8);
+
   for (const kind of Object.keys(TOPBAR_POPOVER_SPECS)) {
     const rect = computeTopbarPopoverRect({
       kind,
@@ -72,8 +107,13 @@ test("mobile viewports span 100vw - 16px safely for every topbar panel kind", ()
       viewportHeight: 844,
       isMobile: true,
     });
-    assert.equal(rect.left, 8);
-    assert.equal(rect.width, 374);
+    if (kind === "session") {
+      assert.equal(rect.left, 25);
+      assert.equal(rect.width, 340);
+    } else {
+      assert.equal(rect.left, 8);
+      assert.equal(rect.width, 374);
+    }
     assert.equal(rect.top, 42);
     assert.ok(rect.maxHeight <= 844 - 42 - 12);
   }

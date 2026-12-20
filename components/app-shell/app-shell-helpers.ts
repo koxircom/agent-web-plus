@@ -29,8 +29,6 @@ export function resolveSettingsShortcutFocus(host: HTMLElement | null, opener: E
   return buttons.find((button) => button.dataset.shortcutId === id) ?? buttons[0] ?? null;
 }
 
-export type SessionCopyField = "file" | "id" | "projectDir" | "gitBranch" | "gitWorktree";
-
 export function codexSessionConnectionId(sessionId?: string | null): string | null {
   if (!sessionId?.startsWith("codex:")) return null;
   try { return decodeCodexSessionId(sessionId).connectionId; } catch { return null; }

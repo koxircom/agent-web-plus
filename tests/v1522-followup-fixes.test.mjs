@@ -11,11 +11,14 @@ const jiti = createJiti(import.meta.url, {
   alias: { "server-only": "next/dist/compiled/server-only/empty.js" },
 });
 
-test("Task 1A: Session info popover defaults to Token section and collapses metadata in <details>", () => {
+test("Task 1A: Session info popover shows only the Token section and no longer renders the More info details", () => {
   const src = fs.readFileSync(path.resolve("components/app-shell/AppShellTopBar.tsx"), "utf8");
-  assert.match(src, /className="session-info-more"/);
-  assert.match(src, /<details[\s\S]*?<summary[^>]*>\s*更多信息\s*<\/summary>/);
-  assert.match(src, /section\(translate\("session\.tokens"\),\s*\[\.\.\.tokenRows,\s*\.\.\.extraTokenRows\],\s*"right",\s*!isMobile\)/);
+  assert.doesNotMatch(src, /session-info-more/);
+  assert.doesNotMatch(src, /更多信息/);
+  assert.doesNotMatch(src, /<details[\s\S]*?<\/details>/);
+  assert.doesNotMatch(src, /sessionRows|projectRows|messageRows|sessionInfoSection|projectInfoSection|copyButton/);
+  assert.match(src, /translate\("session\.tokens"\)/);
+  assert.match(src, /\.\.\.tokenRows,\s*\.\.\.extraTokenRows/);
   assert.doesNotMatch(src, /listStyle:\s*"disclosure-closed"/);
 });
 

@@ -34,7 +34,7 @@ const TOPBAR_POPOVER_GAP = 6;
 const VIEWPORT_MARGIN = 8;
 const WIDE_FALLBACK_BREAKPOINT = 560;
 
-export const TOPBAR_POPOVER_SPECS: Record<TopPanelKind, { tier: TopbarPopoverTier; desiredWidth: number }> = {
+export const TOPBAR_POPOVER_SPECS: Record<TopPanelKind, { tier: TopbarPopoverTier; desiredWidth: number; mobileDesiredWidth?: number }> = {
   tasks: { tier: "compact", desiredWidth: 420 },
   agents: { tier: "compact", desiredWidth: 400 },
   branches: { tier: "compact", desiredWidth: 360 },
@@ -42,7 +42,7 @@ export const TOPBAR_POPOVER_SPECS: Record<TopPanelKind, { tier: TopbarPopoverTie
   git: { tier: "compact", desiredWidth: 360 },
   checkpoints: { tier: "wide", desiredWidth: 720 },
   "codex-subagents": { tier: "wide", desiredWidth: 780 },
-  session: { tier: "wide", desiredWidth: 820 },
+  session: { tier: "wide", desiredWidth: 480, mobileDesiredWidth: 340 },
   swarm: { tier: "wide", desiredWidth: 840 },
   debug: { tier: "wide", desiredWidth: 860 },
 };
@@ -61,8 +61,13 @@ export function computeTopbarPopoverRect(params: {
   const maxHeight = Math.max(200, Math.floor(viewportHeight - top - 12));
 
   if (isMobile || viewportWidth <= 640) {
-    const width = Math.max(0, Math.floor(viewportWidth - VIEWPORT_MARGIN * 2));
-    return { top, left: VIEWPORT_MARGIN, width, maxHeight, tier: spec.tier };
+    const maxMobileWidth = Math.max(0, Math.floor(viewportWidth - VIEWPORT_MARGIN * 2));
+    if (spec.mobileDesiredWidth) {
+      const width = Math.min(maxMobileWidth, spec.mobileDesiredWidth);
+      const left = Math.max(VIEWPORT_MARGIN, Math.floor((viewportWidth - width) / 2));
+      return { top, left, width, maxHeight, tier: spec.tier };
+    }
+    return { top, left: VIEWPORT_MARGIN, width: maxMobileWidth, maxHeight, tier: spec.tier };
   }
 
   const maxAvailViewport = Math.max(240, Math.floor(viewportWidth - VIEWPORT_MARGIN * 2));

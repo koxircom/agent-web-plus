@@ -3,6 +3,14 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.12] - 2026-12-20
+
+### Changed
+- **精简「会话信息」弹窗并收窄宽度**：移除 `components/app-shell/AppShellTopBar.tsx` 中「更多信息」折叠区及其会话/项目/消息统计与复制按钮逻辑，仅保留 Token、费用、上下文与缓存命中率核心信息；同步删除 `useAppShellLayoutAndPanels.ts`、`AppShell.tsx`、`app-shell-helpers.ts` 中不再使用的会话字段复制状态、回调与类型。会话信息面板桌面宽度由 `820px` 收窄至 `480px`，移动端由全宽 `100vw - 16px` 收窄至 `340px` 并保持居中与窄屏安全边距，其他顶栏面板宽度保持不变。
+
+### Tests
+- 更新 `components/app-shell/topbar-popover-geometry.test.mjs`、`tests/v1522-followup-fixes.test.mjs`，新增 `tests/v15212-session-info-compact.test.mjs`。
+
 ## [1.52.11] - 2026-12-20
 
 ### Fixed

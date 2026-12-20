@@ -12,7 +12,6 @@ import { hasNativeTextSelection, isTouchCapableFilePanelEnvironment, useFilePane
 import { readSessionFilePanelState, saveSessionFilePanelState } from "@/lib/file-panel-state";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
-import { copyText } from "@/lib/clipboard";
 import {
   getDefaultRightPanelWidth,
   getRightPanelMaxWidth,
@@ -29,7 +28,6 @@ import type { SessionStatsInfo } from "@/lib/pi-types";
 import {
   hasSessionBranches,
   resolveSettingsShortcutFocus,
-  type SessionCopyField,
   type AutoNameStatus,
   AGENT_PANEL_WIDTH,
 } from "./app-shell-helpers";
@@ -231,19 +229,8 @@ export function useAppShellLayoutAndPanels(params: {
   const handleSessionStatsChange = useCallback((stats: SessionStatsInfo | null) => {
     setSessionStats(stats);
   }, []);
-  const [copiedSessionField, setCopiedSessionField] = useState<SessionCopyField | null>(null);
-  const sessionCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const handleCopySessionField = useCallback((field: SessionCopyField, value: string) => {
-    void copyText(value).then(() => {
-      if (sessionCopyTimerRef.current) clearTimeout(sessionCopyTimerRef.current);
-      setCopiedSessionField(field);
-      sessionCopyTimerRef.current = setTimeout(() => setCopiedSessionField(null), 1400);
-    });
-  }, []);
-
   useEffect(() => {
     return () => {
-      if (sessionCopyTimerRef.current) clearTimeout(sessionCopyTimerRef.current);
       if (autoNameTimerRef.current) clearTimeout(autoNameTimerRef.current);
     };
   }, []);
@@ -667,8 +654,6 @@ export function useAppShellLayoutAndPanels(params: {
     autoNameTimerRef,
     activeSessionIdRef,
     handleSessionStatsChange,
-    copiedSessionField,
-    handleCopySessionField,
     debugSnapshotReaderRef,
     handleDebugSnapshotReaderChange,
     contextUsage,
