@@ -3,6 +3,16 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.8] - 2026-12-20
+
+### Changed
+- **复刻 Google Gemini Agent 风格的长用户消息折叠效果**：
+  - `components/message/UserMessageBubble.css`：移除原先整行底部的垂直渐隐遮罩（`linear-gradient(to bottom, #000 58%, transparent 100%)`），改为仅覆盖末行右侧尾部的水平渐隐过渡（`color-mix(..., var(--user-bg))`）+ 右下角无边框深炭黑圆角胶囊展开/收起按钮（`#1f1f1f`、`34×24px`、`#e6e6e6` 折线箭头，展开时平滑旋转 `180°`）。
+  - `components/message/UserMessageView.tsx`：新增 `measureCollapsedLineHeight()` 按完整可见行底边自动吸附折叠高度（防止末行下方文字或芯片被截成半截），恢复并渲染右下角展开/收起按钮（`data-user-message-toggle="true"`），气泡内边距微调为 `12px 18px`。
+
+### Tests
+- 新增 `tests/v1528-gemini-user-bubble.test.mjs`。
+
 ## [1.52.7] - 2026-12-20
 
 ### Fixed

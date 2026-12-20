@@ -95,7 +95,7 @@ html[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-messag
   background: rgba(255, 255, 255, 0.28);
 }
 
-/* Compact collapsible long user messages with soft bottom fade (preserves bubble color). */
+/* Gemini Agent-style collapsible long user messages: crisp lines, right-edge tail fade & dark pill chevron. */
 .awp-user-bubble-collapsible {
   min-width: 0;
 }
@@ -103,37 +103,69 @@ html[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-messag
 .awp-user-bubble-collapsible.is-collapsed {
   max-height: 128px;
   overflow: hidden;
-  -webkit-mask-image: linear-gradient(to bottom, #000 58%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 58%, transparent 100%);
+}
+
+.awp-user-bubble-collapse-fade {
+  position: absolute;
+  right: 0;
+  bottom: 8px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 30px;
+  padding: 0 16px 0 58px;
+  pointer-events: none;
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--user-bg, #1f3b9c) 0%, transparent) 0%,
+    var(--user-bg, #1f3b9c) 54%,
+    var(--user-bg, #1f3b9c) 100%
+  );
 }
 
 .awp-user-bubble-toggle-row {
   display: flex;
   justify-content: flex-end;
-  margin-top: -2px;
+  margin-top: 6px;
 }
 
 .awp-user-bubble-toggle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 22px;
+  width: 34px;
+  height: 24px;
   padding: 0;
+  border: 0;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--user-fg, var(--text));
+  background: #1f1f1f;
+  color: #e6e6e6;
   cursor: pointer;
-  transition: background 140ms ease, border-color 140ms ease, opacity 140ms ease;
+  pointer-events: auto;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  transition: background-color 140ms ease, transform 140ms ease;
 }
 
 .awp-user-bubble-toggle:hover {
-  background: rgba(255, 255, 255, 0.2);
-  border-color: rgba(255, 255, 255, 0.3);
+  background: #2f2f2f;
+  color: #ffffff;
+}
+
+.awp-user-bubble-toggle:active {
+  transform: scale(0.95);
 }
 
 .awp-user-bubble-toggle:focus-visible {
-  outline: 2px solid rgba(255, 255, 255, 0.55);
+  outline: 2px solid rgba(255, 255, 255, 0.7);
   outline-offset: 2px;
+}
+
+.awp-user-bubble-toggle-chevron {
+  display: block;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.awp-user-bubble-toggle[aria-expanded="true"] .awp-user-bubble-toggle-chevron {
+  transform: rotate(180deg);
 }
