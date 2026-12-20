@@ -105,6 +105,7 @@ import { missingCwdFromBody } from "@/lib/missing-cwd";
 import { newSessionCwdOf } from "@/lib/new-session-context";
 import { getProjectActivity, type CodexProject } from "@/lib/project-groups";
 import { workspaceKeyOf } from "@/lib/workspace-memory";
+import { SessionModelLabel } from "./SessionModelLabel";
 import { formatCompactRelativeTime } from "@/lib/i18n/format";
 import { projectNameOf } from "@/lib/session-tree";
 import {
@@ -2396,6 +2397,7 @@ const SessionItem = memo(function SessionItem({
               ) : rowStatus === "interrupted" ? (
                 <span className="pi-native-session-status" title="本轮任务异常停止，点击会话查看具体错误" style={{ flexShrink: 0, fontSize: 10.5, whiteSpace: "nowrap", color: "#f87171", fontWeight: 600 }}>异常停止</span>
               ) : null}
+              {!session.submissionPending && <SessionModelLabel sessionId={session.id} />}
               {showProjectName && session.cwd && (
                 <span className="pi-native-session-meta truncate max-w-[68px]" style={{ flexShrink: 0, fontSize: 10, opacity: 0.72 }} title={session.cwd}>
                   {projectNameOf(session.cwd)}

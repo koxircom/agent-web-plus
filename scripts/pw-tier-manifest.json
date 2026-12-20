@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "totalSpecs": 85,
+  "totalSpecs": 130,
   "tiers": {
     "tier1": {
       "name": "Core CI",
@@ -34,6 +34,13 @@
       "note": "Requires local app server / HTTP harness"
     },
     {
+      "file": "tests/ask-user-latency.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "On-demand feature/regression acceptance with isolated local fixture"
+    },
+    {
       "file": "tests/at-mention-plugins.pw.mjs",
       "tier": "tier1",
       "runner": "direct",
@@ -41,11 +48,32 @@
       "note": "@ mention plugin completion filtering"
     },
     {
+      "file": "tests/batch-delete-cancel.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
       "file": "tests/browser-tab-section.pw.mjs",
       "tier": "tier2",
       "runner": "direct",
       "category": "feature-regression",
       "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/browser-tab-title.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
+      "file": "tests/codex-archived-panel.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "codex-regression",
+      "note": "Codex browser regression with isolated local fixture"
     },
     {
       "file": "tests/codex-ask-user.pw.mjs",
@@ -62,11 +90,67 @@
       "note": "Requires local app server / HTTP harness"
     },
     {
+      "file": "tests/codex-bulk-delete-progress.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "codex-regression",
+      "note": "Codex browser regression with isolated local fixture"
+    },
+    {
+      "file": "tests/codex-capability-boundaries.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "codex-regression",
+      "note": "Codex browser regression with isolated local fixture"
+    },
+    {
+      "file": "tests/codex-first-model.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "codex-regression",
+      "note": "Codex browser regression with isolated local fixture"
+    },
+    {
+      "file": "tests/codex-menu-capabilities.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "codex-regression",
+      "note": "Codex browser regression with isolated local fixture"
+    },
+    {
+      "file": "tests/codex-metadata-sync.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "codex-regression",
+      "note": "Codex browser regression with isolated local fixture"
+    },
+    {
+      "file": "tests/codex-pin-source-owner.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "codex-regression",
+      "note": "Codex browser regression with isolated local fixture"
+    },
+    {
+      "file": "tests/codex-pricing.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "codex-regression",
+      "note": "Codex browser regression with isolated local fixture"
+    },
+    {
       "file": "tests/codex-single-archive-focused.pw.cjs",
       "tier": "tier1",
       "runner": "direct",
       "category": "core-ci",
       "note": "Single Codex session archive row state"
+    },
+    {
+      "file": "tests/codex-status-loading.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "codex-regression",
+      "note": "Codex browser regression with isolated local fixture"
     },
     {
       "file": "tests/codex-subagents-panel.pw.mjs",
@@ -83,11 +167,25 @@
       "note": "Requires local app server / HTTP harness"
     },
     {
+      "file": "tests/codex-worktree-flow.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "codex-regression",
+      "note": "Codex browser regression with isolated local fixture"
+    },
+    {
       "file": "tests/compiled-math.pw.mjs",
       "tier": "tier2",
       "runner": "direct",
       "category": "feature-regression",
       "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/composer-annotation-badge.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
     },
     {
       "file": "tests/composer-file-paste.pw.mjs",
@@ -111,11 +209,39 @@
       "note": "Composer image paste handling"
     },
     {
+      "file": "tests/composer-mode-feedback.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
+      "file": "tests/composer-session-height.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
       "file": "tests/directory-picker-hover.pw.mjs",
       "tier": "tier2",
       "runner": "direct",
       "category": "feature-regression",
       "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/enhancement-idle.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
+      "file": "tests/enhancement-settings-simplify.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
     },
     {
       "file": "tests/file-engine-context.pw.mjs",
@@ -181,6 +307,13 @@
       "note": "Requires local app server / HTTP harness"
     },
     {
+      "file": "tests/history-navigation.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
       "file": "tests/image-editor-export.pw.mjs",
       "tier": "tier2",
       "runner": "test",
@@ -202,11 +335,25 @@
       "note": "Requires local app server / HTTP harness"
     },
     {
+      "file": "tests/latest-turn-refresh.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
       "file": "tests/learning-settings-page.pw.mjs",
       "tier": "tier2",
       "runner": "direct",
       "category": "feature-regression",
       "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/markdown-lazy.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
     },
     {
       "file": "tests/menu-motion.pw.mjs",
@@ -221,6 +368,27 @@
       "runner": "direct",
       "category": "feature-regression",
       "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/mobile-navigation.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
+      "file": "tests/mobile-prompt-scroll.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
+      "file": "tests/model-thinking-switch.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
     },
     {
       "file": "tests/models-settings-layout.pw.mjs",
@@ -349,11 +517,39 @@
       "note": "Requires local app server / HTTP harness"
     },
     {
+      "file": "tests/new-session-admission.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
+      "file": "tests/new-session-flash.diagnostic.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "On-demand feature/regression acceptance with isolated local fixture"
+    },
+    {
+      "file": "tests/odoo-lan-waiting-badge.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
       "file": "tests/pending-session-recovery.pw.mjs",
       "tier": "tier1",
       "runner": "test",
       "category": "core-ci",
       "note": "Pending submission sidebar click, recovery card copy, two-click inline removal across IDB and reload"
+    },
+    {
+      "file": "tests/performance-replay.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "On-demand feature/regression acceptance with isolated local fixture"
     },
     {
       "file": "tests/pricing-cache.pw.mjs",
@@ -368,6 +564,13 @@
       "runner": "test",
       "category": "feature-regression",
       "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/project-status-browser.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
     },
     {
       "file": "tests/prompt-cross-client-recall.pw.mjs",
@@ -398,11 +601,46 @@
       "note": "Requires local app server / HTTP harness"
     },
     {
+      "file": "tests/qa-v15162.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "On-demand feature/regression acceptance with isolated local fixture"
+    },
+    {
+      "file": "tests/queue-drag-sort.pw.mjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
+      "file": "tests/queue-edit-identity.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
       "file": "tests/queue-native-token-binding.pw.mjs",
       "tier": "tier2",
       "runner": "direct",
       "category": "feature-regression",
       "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/queue-recall-recovery.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
+      "file": "tests/queue-receipt-recovery.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
     },
     {
       "file": "tests/queue-resize-e2e-current.pw.mjs",
@@ -440,6 +678,27 @@
       "note": "Requires local app server / HTTP harness"
     },
     {
+      "file": "tests/session-freshness.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
+      "file": "tests/session-resilience.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
+      "file": "tests/session-row-actions.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
       "file": "tests/session-search-stale.pw.mjs",
       "tier": "tier2",
       "runner": "direct",
@@ -461,11 +720,39 @@
       "note": "Settings General account-security change password validation, eye toggle, and responsive multi-viewport layout"
     },
     {
+      "file": "tests/settings-native-migration.pw.cjs",
+      "tier": "tier2",
+      "runner": "test",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
       "file": "tests/settings-shortcut-focus.pw.mjs",
       "tier": "tier2",
       "runner": "direct",
       "category": "feature-regression",
       "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/shared-queue-delivery.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
+      "file": "tests/sidebar-decoration-owner.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
+      "file": "tests/sidebar-engine-status.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
     },
     {
       "file": "tests/sidebar-header-layout.pw.mjs",
@@ -480,6 +767,13 @@
       "runner": "direct",
       "category": "feature-regression",
       "note": "Requires local app server / HTTP harness"
+    },
+    {
+      "file": "tests/sidebar-request.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
     },
     {
       "file": "tests/sidebar-running-error-markers.pw.mjs",
@@ -524,11 +818,32 @@
       "note": "Requires local app server / HTTP harness"
     },
     {
+      "file": "tests/turn-number-page.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
+      "file": "tests/turn-number.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
+    },
+    {
       "file": "tests/ui-acceptance-81.pw.mjs",
       "tier": "tier1",
       "runner": "test",
       "category": "core-ci",
       "note": "Native message alignment acceptance"
+    },
+    {
+      "file": "tests/usage-prefetch-page.pw.mjs",
+      "tier": "tier2",
+      "runner": "direct",
+      "category": "feature-regression",
+      "note": "Feature/regression browser acceptance with isolated local fixture"
     },
     {
       "file": "tests/user-message-identity.pw.mjs",

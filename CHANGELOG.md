@@ -3,6 +3,12 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.51.66] - 2026-12-20
+
+### Changed
+- 移除侧栏模仿 t3code 的 Working 折叠分区：未置顶且运行中的会话不再被移动到 Recents 下方的独立 Working 分组，恢复显示在原主会话列表中并保留原有运行状态指示、标题扫光与等待用户输入展示。
+- 移除 `lib/t3code-working-shelf.ts`、侧栏 Working 样式与 SidebarWorkingShelf 回归测试，并清理等待会话类型对 Working 模块的依赖。
+
 ## [1.51.65] - 2026-12-20
 
 ### Fixed

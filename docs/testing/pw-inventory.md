@@ -1,11 +1,11 @@
 # Playwright Spec Inventory (`tests/*.pw.*`)
 
-Total classified specs: **85**
+Total classified specs: **130**
 
 | Tier | Name | Count | Execution Mode | Notes |
 | :--- | :--- | ---: | :--- | :--- |
 | Tier 1 | Core CI (`npm run test:pw:core`) | 27 | Self-contained (< 90s) | Runs in CI `playwright-e2e` job; zero external server/LLM dependencies |
-| Tier 2 | On-Demand Feature / Regression | 58 | Nightly shards / local dev server | Requires running app server or feature-specific fixtures |
+| Tier 2 | On-Demand Feature / Regression | 103 | Nightly shards / local dev server | Requires running app server or feature-specific fixtures |
 | Tier 3 | Legacy / Historical Acceptance | 0 | Retired | Retired in v1.22.0 (0 legacy specs remaining) |
 
 ## Tier 1 — Core CI (`npm run test:pw:core`)
@@ -45,14 +45,32 @@ Total classified specs: **85**
 | Spec | Runner | Classification Note |
 | :--- | :--- | :--- |
 | `ask-user-dismiss.pw.mjs` | `direct` | Requires local app server / HTTP harness |
+| `ask-user-latency.pw.mjs` | `direct` | On-demand feature/regression acceptance with isolated local fixture |
+| `batch-delete-cancel.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
 | `browser-tab-section.pw.mjs` | `direct` | Requires local app server / HTTP harness |
+| `browser-tab-title.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
+| `codex-archived-panel.pw.mjs` | `test` | Codex browser regression with isolated local fixture |
 | `codex-ask-user.pw.mjs` | `test` | Requires local app server / HTTP harness |
 | `codex-attention.pw.mjs` | `test` | Requires local app server / HTTP harness |
+| `codex-bulk-delete-progress.pw.mjs` | `test` | Codex browser regression with isolated local fixture |
+| `codex-capability-boundaries.pw.mjs` | `direct` | Codex browser regression with isolated local fixture |
+| `codex-first-model.pw.mjs` | `direct` | Codex browser regression with isolated local fixture |
+| `codex-menu-capabilities.pw.mjs` | `test` | Codex browser regression with isolated local fixture |
+| `codex-metadata-sync.pw.mjs` | `direct` | Codex browser regression with isolated local fixture |
+| `codex-pin-source-owner.pw.mjs` | `direct` | Codex browser regression with isolated local fixture |
+| `codex-pricing.pw.mjs` | `test` | Codex browser regression with isolated local fixture |
+| `codex-status-loading.pw.mjs` | `direct` | Codex browser regression with isolated local fixture |
 | `codex-subagents-panel.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `codex-user-message-fork.pw.mjs` | `direct` | Requires local app server / HTTP harness |
+| `codex-worktree-flow.pw.mjs` | `direct` | Codex browser regression with isolated local fixture |
 | `compiled-math.pw.mjs` | `direct` | Requires local app server / HTTP harness |
+| `composer-annotation-badge.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
 | `composer-image-owner-race.pw.mjs` | `test` | Requires local app server / HTTP harness |
+| `composer-mode-feedback.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
+| `composer-session-height.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
 | `directory-picker-hover.pw.mjs` | `direct` | Requires local app server / HTTP harness |
+| `enhancement-idle.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
+| `enhancement-settings-simplify.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
 | `file-engine-context.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `file-engine-page.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `file-explorer-visibility.pw.mjs` | `direct` | Requires local app server / HTTP harness |
@@ -62,11 +80,17 @@ Total classified specs: **85**
 | `hidden-projects-browser.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `history-image-add-flow.pw.mjs` | `test` | Requires local app server / HTTP harness |
 | `history-image-native-ownership.pw.mjs` | `test` | Requires local app server / HTTP harness |
+| `history-navigation.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
 | `image-editor-export.pw.mjs` | `test` | Requires local app server / HTTP harness |
 | `interaction-read-stability.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `interaction-resize.pw.mjs` | `direct` | Requires local app server / HTTP harness |
+| `latest-turn-refresh.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
 | `learning-settings-page.pw.mjs` | `direct` | Requires local app server / HTTP harness |
+| `markdown-lazy.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
 | `minimap-drag-stability.pw.mjs` | `direct` | Requires local app server / HTTP harness |
+| `mobile-navigation.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
+| `mobile-prompt-scroll.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
+| `model-thinking-switch.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
 | `native-composer-add-menu-component.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `native-composer-add-menu.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `native-composer-image-editor.pw.mjs` | `test` | Requires local app server / HTTP harness |
@@ -80,26 +104,47 @@ Total classified specs: **85**
 | `native-turn-usage-message.pw.mjs` | `test` | Requires local app server / HTTP harness |
 | `native-turn-usage-ui.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `native-user-image-alignment.pw.mjs` | `direct` | Requires local app server / HTTP harness |
+| `new-session-admission.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
+| `new-session-flash.diagnostic.pw.mjs` | `direct` | On-demand feature/regression acceptance with isolated local fixture |
+| `odoo-lan-waiting-badge.pw.mjs` | `test` | Feature/regression browser acceptance with isolated local fixture |
+| `performance-replay.pw.mjs` | `direct` | On-demand feature/regression acceptance with isolated local fixture |
 | `process-duration-inline.pw.mjs` | `test` | Requires local app server / HTTP harness |
+| `project-status-browser.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
 | `prompt-cross-client-recall.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `prompt-delivery-surface.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `prompt-durability.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `prompt-stop-admission-browser.pw.mjs` | `direct` | Requires local app server / HTTP harness |
+| `qa-v15162.pw.mjs` | `direct` | On-demand feature/regression acceptance with isolated local fixture |
+| `queue-drag-sort.pw.mjs` | `test` | Feature/regression browser acceptance with isolated local fixture |
+| `queue-edit-identity.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
 | `queue-native-token-binding.pw.mjs` | `direct` | Requires local app server / HTTP harness |
+| `queue-recall-recovery.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
+| `queue-receipt-recovery.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
 | `queue-resize-e2e-current.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `queue-resize-sort-recall-current.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `saved-prompt-top-display.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `send-arrow-style.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `session-batch-touch-focused.pw.mjs` | `direct` | Requires local app server / HTTP harness |
+| `session-freshness.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
+| `session-resilience.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
+| `session-row-actions.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
 | `session-search-stale.pw.mjs` | `direct` | Requires local app server / HTTP harness |
+| `settings-native-migration.pw.cjs` | `test` | Feature/regression browser acceptance with isolated local fixture |
 | `settings-shortcut-focus.pw.mjs` | `direct` | Requires local app server / HTTP harness |
+| `shared-queue-delivery.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
+| `sidebar-decoration-owner.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
+| `sidebar-engine-status.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
 | `sidebar-header-layout.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `sidebar-many-tags.pw.mjs` | `direct` | Requires local app server / HTTP harness |
+| `sidebar-request.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
 | `sidebar-running-error-markers.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `sidebar-status-recovery.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `staged-prompt-menu.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `svg-code-preview.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `title-naming-feedback.pw.mjs` | `test` | Requires local app server / HTTP harness |
+| `turn-number-page.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
+| `turn-number.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
+| `usage-prefetch-page.pw.mjs` | `direct` | Feature/regression browser acceptance with isolated local fixture |
 | `user-message-identity.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 | `workgroup-sidebar-component.pw.mjs` | `direct` | Requires local app server / HTTP harness |
 

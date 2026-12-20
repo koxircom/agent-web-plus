@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
@@ -10,7 +11,7 @@ const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const acceptanceDir = path.resolve(root, "../acceptance");
+const acceptanceDir = process.env.AWP_ACCEPTANCE_DIR || path.join(os.tmpdir(), "awp-codex-pricing");
 fs.mkdirSync(acceptanceDir, { recursive: true });
 
 function atBeijing(day, hour = 12) {

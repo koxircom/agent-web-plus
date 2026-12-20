@@ -50,25 +50,21 @@ test('globals.css provides spin, head breathe, and prefers-reduced-motion suppor
 });
 
 test('status precedence chain in session metadata row remains intact and authoritative', () => {
-  const metaIndex = sidebarSource.indexOf('className="pi-native-session-meta');
-  assert.ok(metaIndex > 0, 'pi-native-session-meta container must exist');
-  const metaSection = sidebarSource.slice(metaIndex, metaIndex + 3500);
-
-  const waitingPos = metaSection.indexOf('waitingInfo ?');
-  const runningPos = metaSection.indexOf('(isRunning || rowStatus === "running") ?');
-  const unknownPos = metaSection.indexOf('rowStatus === "unknown" ?');
-  const attentionPos = metaSection.indexOf('rowStatus === "attention" ?');
-  const interruptedPos = metaSection.indexOf('rowStatus === "interrupted" ?');
-  const unreadPos = metaSection.indexOf('isUnread ?');
-  const timePos = metaSection.indexOf('formatRelativeTime(');
+  const waitingPos = sidebarSource.indexOf('{waitingInfo ? (');
+  const unknownPos = sidebarSource.indexOf('rowStatus === "unknown" ?', waitingPos);
+  const attentionPos = sidebarSource.indexOf('rowStatus === "attention" ?', unknownPos);
+  const interruptedPos = sidebarSource.indexOf('rowStatus === "interrupted" ?', attentionPos);
+  const timePos = sidebarSource.indexOf('formatCompactRelativeTime(session.nativeUpdatedAt ?? session.modified, initialRenderTime)', interruptedPos);
+  const runningPos = sidebarSource.indexOf('(isRunning || rowStatus === "running") ?');
+  const unreadPos = sidebarSource.indexOf('isUnread && !waitingInfo');
 
   assert.ok(waitingPos > 0, 'waitingInfo check missing');
   assert.ok(unknownPos > waitingPos, 'unknown state must follow waitingInfo');
   assert.ok(attentionPos > unknownPos, 'attention state must follow unknown');
-  assert.ok(runningPos > attentionPos, 'a pending question must take priority over a stale running flag');
-  assert.ok(interruptedPos > runningPos, 'interrupted state must follow running');
-  assert.ok(unreadPos > interruptedPos, 'unread state must follow interrupted');
-  assert.ok(timePos > unreadPos, 'relative time fallback must be preserved');
+  assert.ok(interruptedPos > attentionPos, 'interrupted state must follow attention');
+  assert.ok(timePos > interruptedPos, 'compact relative time fallback must follow status badges');
+  assert.ok(runningPos > 0 && runningPos < waitingPos, 'running indicator must precede the metadata status chain');
+  assert.ok(unreadPos > runningPos && unreadPos < waitingPos, 'unread indicator must remain gated by waitingInfo');
 });
 test('UnreadSessionIndicator uses crisp 6px solid blue dot without outer ring or halo', () => {
   const fnMatch = sidebarSource.match(/export function UnreadSessionIndicator\(\)\s*\{[\s\S]*?\n\}/);

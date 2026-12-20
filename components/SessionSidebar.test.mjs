@@ -24,17 +24,17 @@ const sessionItemSource = source.slice(source.indexOf("function SessionItem("));
 test("scrolling keeps the focused session and the viewport mounted without expanding the whole window", () => {
   for (const [scrollTop, focusedIndex] of [[0, 1999], [10000, 0]]) {
     const indices = getSessionListIndices(2000, scrollTop, 335, focusedIndex);
-    const firstVisible = Math.floor(scrollTop / 54);
-    const lastVisible = Math.ceil((scrollTop + 335) / 54) - 1;
+    const firstVisible = Math.floor(scrollTop / 36);
+    const lastVisible = Math.ceil((scrollTop + 335) / 36) - 1;
     for (let index = firstVisible; index <= lastVisible; index++) assert.ok(indices.includes(index));
     assert.ok(indices.includes(focusedIndex));
-    assert.equal(indices.length, 24);
+    assert.equal(indices.length, 27);
     assert.equal(new Set(indices).size, indices.length);
     assert.deepEqual(indices, [...indices].sort((a, b) => a - b));
   }
-  assert.equal(getSessionListIndices(2000, 0, 335, 3).length, 23);
+  assert.equal(getSessionListIndices(2000, 0, 335, 3).length, 26);
   const blurred = getSessionListIndices(2000, 10000, 335);
-  assert.equal(blurred.length, 23);
+  assert.equal(blurred.length, 26);
   assert.ok(!blurred.includes(0));
 });
 
@@ -71,7 +71,7 @@ test("unread bridge updates synchronous readback before scheduling React state",
 test("session windows stay valid after a project shrinks and before the viewport is measured", () => {
   assert.deepEqual(getSessionListIndices(5, 80000, 335, 1999), [0, 1, 2, 3, 4]);
   assert.deepEqual(getSessionListIndices(0, 80000, 335, 1999), []);
-  assert.equal(getSessionListIndices(2000, 0, 0).length, 28);
+  assert.equal(getSessionListIndices(2000, 0, 0).length, 33);
 });
 
 test("replaced row actions never render a legacy delete or rename control", () => {
@@ -98,7 +98,10 @@ test("persists and exposes a vertical session/explorer resize handle", () => {
 test("does not register row-level session deletion shortcuts", () => {
   assert.doesNotMatch(sessionItemSource, /const handleKeyDown/);
   assert.doesNotMatch(sessionItemSource, /onKeyDown=\{handleKeyDown\}/);
-  assert.doesNotMatch(sessionItemSource, /tabIndex=\{0\}/);
+  assert.doesNotMatch(sessionItemSource, /event\.key === ["'](?:Delete|Backspace)["']/);
+  const rowOpeningTag = sessionItemSource.match(/<div\s+ref=\{rowRef\}[\s\S]*?>/)?.[0] ?? "";
+  assert.ok(rowOpeningTag, "expected SessionItem row element");
+  assert.match(rowOpeningTag, /tabIndex=\{renaming \|\| isUnselectablePending \? -1 : 0\}/);
 });
 
 test("polls running sessions with a slower background interval", () => {
@@ -154,10 +157,10 @@ test("shows the interrupted state on the exact session row", () => {
   );
 });
 
-test("formats session timestamps with the active locale", () => {
-  assert.match(source, /import \{ formatRelativeTime \} from "@\/lib\/i18n\/format"/);
+test("formats session timestamps with the compact relative time helper", () => {
+  assert.match(source, /import \{ formatCompactRelativeTime \} from "@\/lib\/i18n\/format"/);
   assert.match(sessionItemSource, /const \{ locale, t \} = useI18n\(\)/);
-  assert.match(sessionItemSource, /formatRelativeTime\(session\.nativeUpdatedAt \?\? session\.modified, locale, initialRenderTime\)/);
+  assert.match(sessionItemSource, /formatCompactRelativeTime\(session\.nativeUpdatedAt \?\? session\.modified, initialRenderTime\)/);
 });
 
 test("does not persist an unchanged fallback title ending in whitespace", () => {

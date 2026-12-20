@@ -8,7 +8,7 @@ const globalsCss = fs.readFileSync(path.join(root, "app/globals.css"), "utf8");
 const overridesCss = fs.readFileSync(path.join(root, "app/sidebar-tag-overrides.css"), "utf8");
 
 const browser = await chromium.launch({
-  executablePath: "/usr/bin/chromium",
+  ...(process.env.AWP_CHROMIUM_PATH ? { executablePath: process.env.AWP_CHROMIUM_PATH } : {}),
   headless: true,
   args: ["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
 });

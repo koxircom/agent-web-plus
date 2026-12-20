@@ -4,6 +4,7 @@
 // and text submit serialization preservation.
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import assert from 'node:assert/strict';
@@ -136,7 +137,7 @@ const VALID_GREEN_PNG = 'iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAYAAACM/rhtAAAARUlEQVR
 const VALID_BLUE_PNG = 'iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAYAAACM/rhtAAAAQklEQVR4nO3OsREAIAwAoczt8nEK7y0o6Jk5u1/LA4KCdUBQsA4ICtYBQcE6IChYBwQF64CgYB0QFKwDgoJ1QPCxCxoUbuIgc497AAAAAElFTkSuQmCC';
 
 // Screenshot directory
-const screenshotDir = '/workspace/work';
+const screenshotDir = process.env.AWP_SCREENSHOT_DIR || path.join(os.tmpdir(), 'awp-composer-annotation-badge');
 fs.mkdirSync(screenshotDir, { recursive: true });
 
 // 4. Test HTTP Server
