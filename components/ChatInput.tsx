@@ -25,6 +25,7 @@ import { isEnhancementPluginFastActive } from "@/lib/enhancement-settings.genera
 import { requestSwitchComposerMode } from "@/lib/native-composer-mode-store";
 import { getActiveQuickReplySnapshot, getNativeComposerSubmissionState, parseNativeQuickReply, validNativeQuickReply, type NativeQuickReply } from "@/lib/native-quick-reply";
 import { getNativeAnnotationCount, prepareNativeAnnotationSubmission } from "@/lib/native-quote-annotations-store";
+import { hasInlineQuoteTokens, parseInlineQuoteSegments } from "@/lib/inline-quote-token";
 import { applyQueueEditReinsert } from "@/lib/composer-queue-client";
 import { ComposerUndoStack, isMobileEnvironment } from "@/lib/native-composer-enhancements";
 import { useIsMobile, focusEditable } from "@/hooks/useIsMobile";
@@ -170,6 +171,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const [isFileDragActive, setIsFileDragActive] = useState(false);
   const [videoPreviewFile, setVideoPreviewFile] = useState<ChatDraftFile | null>(null);
   const trimmedValue = value.trimStart();
+  const hasInlineQuoteMirror = hasInlineQuoteTokens(value);
   const bashMode = isPiEngine && attachedImages.length === 0 && attachedReferences.length === 0 && trimmedValue.startsWith("!");
   const bashExcluded = bashMode && trimmedValue.startsWith("!!");
   const extensionUiOpen = Boolean(extensionPanel);
@@ -181,6 +183,34 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const [builtinCommandPending, setBuiltinCommandPending] = useState(false);
   const builtinCommandPendingRef = useRef(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const quoteMirrorRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!hasInlineQuoteMirror) return;
+    const ta = textareaRef.current;
+    const mirror = quoteMirrorRef.current;
+    if (!ta || !mirror) return;
+    const syncMirror = () => {
+      try {
+        const cs = window.getComputedStyle(ta);
+        const props = [
+          "font-family", "font-size", "font-weight", "font-style", "letter-spacing",
+          "line-height", "padding-top", "padding-right", "padding-bottom", "padding-left",
+          "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+          "text-transform", "text-indent", "white-space", "word-break", "overflow-wrap", "tab-size",
+        ];
+        for (const prop of props) mirror.style.setProperty(prop, cs.getPropertyValue(prop));
+        mirror.scrollTop = ta.scrollTop;
+      } catch { /* ignore */ }
+    };
+    syncMirror();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncMirror) : null;
+    ro?.observe(ta);
+    window.addEventListener("resize", syncMirror);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", syncMirror);
+    };
+  }, [value, hasInlineQuoteMirror, compact, isCodexEngine]);
   const imageFileInputRef = useRef<HTMLInputElement>(null);
   const documentFileInputRef = useRef<HTMLInputElement>(null);
   const documentPickerGenerationRef = useRef(0);
@@ -1464,9 +1494,31 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           {!compact && (
             <div data-pi-native-annotation-host="true" className="chat-composer-annotation-host" />
           )}
+          <div
+            className="chat-input-editor-field"
+            data-inline-quotes={hasInlineQuoteMirror ? "true" : undefined}
+            data-composing={suggestionComposing ? "true" : undefined}
+            style={{
+              position: "relative",
+              display: "flex",
+              alignItems: "center",
+              flex: compact ? "none" : 1,
+              minWidth: 0,
+              width: compact ? "100%" : undefined,
+            }}
+          >
+            {hasInlineQuoteMirror && (
+              <div ref={quoteMirrorRef} className="chat-input-quote-mirror" aria-hidden="true">
+                {parseInlineQuoteSegments(value).map((segment, index) => (
+                  segment.kind === "quote"
+                    ? <span key={index} className="awp-inline-quote-mirror-token">{`❝ ${segment.preview ?? ""}`}</span>
+                    : <React.Fragment key={index}>{segment.text}</React.Fragment>
+                ))}
+              </div>
+            )}
           <textarea
             ref={textareaRef}
-            className="chat-input-textarea"
+            className={hasInlineQuoteMirror ? "chat-input-textarea chat-input-textarea--mirrored" : "chat-input-textarea"}
             data-pi-inline-suggestion={visibleSuggestion ? suggestionKey : undefined}
             aria-description={visibleSuggestion ? "建议内容，按 Tab 或在手机上双击采纳；采纳后不会自动发送" : undefined}
             onTouchStart={startSuggestionTouch}
@@ -1516,6 +1568,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               updateHashQuery(el.value, el.selectionStart);
             }}
             onInput={handleInput}
+            onScroll={(e) => { if (quoteMirrorRef.current) quoteMirrorRef.current.scrollTop = e.currentTarget.scrollTop; }}
             onPaste={handlePaste}
             placeholder={visibleSuggestion?.text ?? (
               isStreaming && (onSteer || onFollowUp)
@@ -1536,7 +1589,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               border: "none",
               outline: "none",
               resize: "none",
-              color: "var(--text)",
+              color: hasInlineQuoteMirror && !suggestionComposing ? "transparent" : "var(--text)",
+              caretColor: "var(--text)",
+              position: "relative",
+              zIndex: 1,
               fontSize: "var(--chat-content-font-size, 14px)",
               lineHeight: 1.6,
               fontFamily: "inherit",
@@ -1545,6 +1601,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               overflow: "auto",
             }}
           />
+
+          </div>
 
           {isStreaming ? (
             <ChatInputSteerFollowUpButtons

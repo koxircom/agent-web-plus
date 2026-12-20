@@ -222,3 +222,65 @@ html:not(.dark):not([data-theme="dark"]):not([data-theme="black"]) .awp-inline-q
     max-width: min(240px, 82vw);
   }
 }
+
+/* ==========================================================================
+   v1.52.16 Inline quote text flow
+   Quotes are real text tokens in the textarea; a synchronized mirror below
+   the transparent textarea renders the blue quote styling in the same text
+   flow. No top rail, no text-indent/padding overlay.
+   ========================================================================== */
+.chat-input-editor-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.chat-composer-card .chat-input-editor-field {
+  grid-area: 3 / 1 / 4 / -1;
+  width: 100%;
+}
+
+.chat-input-quote-mirror {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  box-sizing: border-box;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: break-word;
+  color: var(--text);
+  background: transparent;
+}
+
+.chat-input-quote-mirror::-webkit-scrollbar {
+  display: none;
+}
+
+.awp-inline-quote-mirror-token {
+  color: #6ba5f9;
+  font-weight: 450;
+}
+
+html:not(.dark):not([data-theme="dark"]):not([data-theme="black"]) .awp-inline-quote-mirror-token {
+  color: #2563eb;
+}
+
+.chat-input-editor-field > textarea.chat-input-textarea {
+  position: relative;
+  z-index: 1;
+}
+
+.chat-input-editor-field[data-composing="true"] > textarea.chat-input-textarea--mirrored {
+  color: var(--text) !important;
+}
+
+.chat-input-editor-field[data-composing="true"] .chat-input-quote-mirror {
+  visibility: hidden;
+}

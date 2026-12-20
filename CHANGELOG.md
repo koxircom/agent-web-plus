@@ -3,6 +3,15 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.16] - 2026-12-20
+
+### Changed
+- **引用改为像文本一样插入输入框**：取消固定在输入框顶部的引用 rail 与 `text-indent`/`padding-top` 绕排；点击引用后在 textarea 光标处插入 `❝ 预览` 真实文本片段（未聚焦时追加到末尾），引用与正文自然换行、混排、可移动光标/撤销/删除；输入框内通过同步镜像层保留蓝色引用样式。
+- **发送时按正文位置序列化引用**：输入文本含内联引用 token 时，引用块在 token 原位置输出，不再全部提升到消息顶部；删除输入框引用文本后对应引用不再发送，不含 token 的旧引用仍保留顶部兼容格式。
+
+### Tests
+- 新增 `tests/v15216-inline-quote-flow.test.mjs`。
+
 ## [1.52.15] - 2026-12-20
 
 ### Fixed

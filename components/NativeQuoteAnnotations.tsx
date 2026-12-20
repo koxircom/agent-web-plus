@@ -11,6 +11,7 @@ import {
   subscribeSessionAnnotations,
 } from "@/lib/native-quote-annotations-store";
 import { InlineQuoteChip } from "./InlineQuoteChip";
+import { formatInlineQuoteToken, hasInlineQuoteTokens, serializeInlineQuoteAnnotations } from "@/lib/inline-quote-token";
 
 export const ANNOTATION_STORAGE_PREFIX = "pi-enh-annotations-v1:";
 
@@ -225,7 +226,9 @@ export function prepareAnnotationSubmission(
   const snapshot = items.map((item) => ({ ...item }));
   let committed = false;
   return {
-    text: serializeAnnotations(snapshot, body),
+    text: hasInlineQuoteTokens(body)
+      ? serializeInlineQuoteAnnotations(snapshot, body)
+      : serializeAnnotations(snapshot, body),
     commit() {
       if (committed) return;
       committed = true;
@@ -396,6 +399,60 @@ function focusComposerTextarea(): boolean {
     }
   }
   return false;
+}
+
+// Insert the quote token at the composer caret so the quote becomes part of the
+// textarea's real text flow (wrapping, cursor movement, undo, deletion) instead
+// of a fixed rail above the input.
+let lastInlineQuoteInsert: { quote: string; at: number } | null = null;
+function insertInlineQuoteTokenIntoComposer(quote: string): boolean {
+  if (typeof document === "undefined") return false;
+  const textarea = getComposerTextarea();
+  if (!textarea) return false;
+  const token = formatInlineQuoteToken(quote);
+  if (!token) return false;
+  const now = Date.now();
+  // Two NativeQuoteAnnotations hosts (sidebar + chat fallback) may both observe
+  // the same selection action; only one insertion per event is allowed.
+  if (lastInlineQuoteInsert && lastInlineQuoteInsert.quote === quote && now - lastInlineQuoteInsert.at < 180) {
+    return false;
+  }
+  lastInlineQuoteInsert = { quote, at: now };
+  const current = textarea.value || "";
+  const focused = document.activeElement === textarea;
+  let start = focused && typeof textarea.selectionStart === "number" ? textarea.selectionStart : current.length;
+  let end = focused && typeof textarea.selectionEnd === "number" ? textarea.selectionEnd : current.length;
+  if (!Number.isFinite(start) || start < 0) start = current.length;
+  if (!Number.isFinite(end) || end < 0) end = current.length;
+  if (start > current.length) start = current.length;
+  if (end > current.length) end = current.length;
+  if (end < start) end = start;
+  const before = current.slice(0, start);
+  const after = current.slice(end);
+  let insert = token;
+  if (before && !/[\s\n]$/.test(before)) insert = " " + insert;
+  if (after && !/^[\s\n]/.test(after)) insert = insert + " ";
+  const next = before + insert + after;
+  const caret = before.length + insert.length;
+  try {
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+    if (setter) setter.call(textarea, next); else textarea.value = next;
+  } catch {
+    textarea.value = next;
+  }
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  try {
+    textarea.focus({ preventScroll: true });
+    textarea.setSelectionRange(caret, caret);
+  } catch { /* ignore */ }
+  if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => {
+      try {
+        if (textarea.isConnected) textarea.setSelectionRange(caret, caret);
+      } catch { /* ignore */ }
+    });
+  }
+  return true;
 }
 
 function isSoftKeyboardOpen(): boolean {
@@ -688,67 +745,28 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
     }
   }, []);
 
+  // Legacy top quote rail is retired: quotes now live inline in the textarea
+  // text flow. Keep this helper to clean up any stale rail left by an older
+  // bundle and to clear the old text-indent/padding hack.
   const syncRailHost = useCallback((nextItems: readonly NativeAnnotationItem[], enabled: boolean) => {
     if (typeof document === "undefined") return;
     const textarea = getComposerTextarea();
-    const composerCard = getComposerCard(textarea);
-    if (!enabled || !textarea || !composerCard || !nextItems.length) {
-      if (textarea) {
-        textarea.style.textIndent = "";
-        textarea.style.paddingTop = "";
-      }
-      if (railHostRef.current) {
-        try { railHostRef.current.remove(); } catch { /* ignore */ }
-        railHostRef.current = null;
-      }
-      if (composerCard && (!enabled || !nextItems.length)) {
-        for (const orphan of Array.from(composerCard.querySelectorAll<HTMLElement>('.awp-inline-quote-rail[data-native-owner="true"], .pi-enh-annotation-rail[data-native-owner="true"]'))) {
-          if (!orphan.childElementCount) {
-            try { orphan.remove(); } catch { /* ignore */ }
-          }
-        }
-      }
-      setRailHost(null);
+    if (textarea) {
+      textarea.style.textIndent = "";
+      textarea.style.paddingTop = "";
+    }
+    if (railHostRef.current) {
+      try { railHostRef.current.remove(); } catch { /* ignore */ }
+      railHostRef.current = null;
+    }
+    for (const orphan of Array.from(document.querySelectorAll<HTMLElement>('.awp-inline-quote-rail[data-native-owner="true"], .pi-enh-annotation-rail[data-native-owner="true"]'))) {
+      try { orphan.remove(); } catch { /* ignore */ }
+    }
+    setRailHost((current) => (current === null ? current : null));
+    if (!enabled || !nextItems.length) {
       setListOpen(false);
       if (!nextItems.length) setBatchSelectChecked(false);
-      return;
     }
-
-    let host = railHostRef.current;
-    // Prevent duplicate quote rails if a sibling NativeQuoteAnnotations host
-    // has already claimed this composerCard for the same session.
-    const existingOther = composerCard.querySelector<HTMLElement>('.awp-inline-quote-rail[data-native-owner="true"]');
-    if (existingOther && existingOther !== host) {
-      if (host) {
-        try { host.remove(); } catch { /* ignore */ }
-        railHostRef.current = null;
-      }
-      setRailHost(null);
-      return;
-    }
-    if (!host || !host.isConnected || host.parentElement !== composerCard) {
-      if (host && host.parentElement && host.parentElement !== composerCard) {
-        try { host.remove(); } catch { /* ignore */ }
-      }
-      if (!host || !host.isConnected) {
-        host = document.createElement("div");
-        host.className = "awp-inline-quote-rail";
-        host.setAttribute("data-native-owner", "true");
-        host.setAttribute("data-testid", "composer-inline-quote-rail");
-        host.setAttribute("role", "group");
-        host.setAttribute("aria-label", "已引用内容");
-      }
-      const textareaParent = textarea.parentElement;
-      if (textareaParent === composerCard) {
-        composerCard.insertBefore(host, textarea);
-      } else if (textareaParent) {
-        textareaParent.insertBefore(host, textarea);
-      } else {
-        composerCard.appendChild(host);
-      }
-      railHostRef.current = host;
-    }
-    setRailHost((current) => (current === host ? current : host));
   }, []);
 
   // Keep session ID synchronized with prop and URL changes.
@@ -1084,13 +1102,16 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
           showNotice(copied ? "已复制选中文本" : "复制完成");
         });
       } else if (selection.action === "quote") {
-        // Antigravity-style: insert inline blue quote chip directly into the composer
-        // with zero floating pin badge and zero comment editor popup.
+        // Insert the quote as real inline text at the composer caret, then keep
+        // the annotation record for full-quote serialization on send.
         addAnnotation(selection.text, "");
+        const inserted = insertInlineQuoteTokenIntoComposer(selection.text);
         try { window.getSelection()?.removeAllRanges(); } catch { /* ignore */ }
-        requestAnimationFrame(() => {
-          focusComposerTextarea();
-        });
+        if (!inserted) {
+          requestAnimationFrame(() => {
+            focusComposerTextarea();
+          });
+        }
       }
     };
     window.addEventListener("pi-web:native-selection-change", onSelectionChange);
@@ -1101,76 +1122,53 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
     };
   }, [addAnnotation, showNotice]);
 
-  // Synchronize textarea text-indent / paddingTop so typed text flows seamlessly
-  // on the exact same line right after the inline blue quote chip(s).
+  // The retired rail used to inject textIndent/paddingTop; clear any leftovers
+  // so the textarea keeps a normal single text flow with inline quotes.
   useEffect(() => {
     if (typeof document === "undefined") return;
-    const applyIndent = () => {
-      const textarea = getComposerTextarea();
-      const host = railHostRef.current;
-      if (!textarea) return;
-      if (!quickQuoteEnabled || !items.length || !host || !host.isConnected) {
-        textarea.style.textIndent = "";
-        textarea.style.paddingTop = "";
-        return;
-      }
-      const chips = host.querySelectorAll<HTMLElement>("[data-awp-inline-quote-chip=\"true\"]");
-      if (!chips.length) {
-        textarea.style.textIndent = "";
-        textarea.style.paddingTop = "";
-        return;
-      }
-      const hostRect = host.getBoundingClientRect();
-      const lastRect = chips[chips.length - 1].getBoundingClientRect();
-      if (hostRect.width <= 0 || lastRect.width <= 0) return;
-
-      const availableWidth = textarea.getBoundingClientRect().width || hostRect.width;
-      const rawOffsetX = Math.max(0, Math.round(lastRect.right - hostRect.left + 6));
-      const rawOffsetY = Math.max(0, Math.round(lastRect.top - hostRect.top));
-
-      // If chips fill nearly the whole line, wrap typed text cleanly below them.
-      if (rawOffsetX > availableWidth - 48) {
-        textarea.style.textIndent = "0px";
-        textarea.style.paddingTop = `${Math.max(0, Math.round(lastRect.bottom - hostRect.top + 4))}px`;
-      } else {
-        textarea.style.textIndent = `${rawOffsetX}px`;
-        textarea.style.paddingTop = rawOffsetY > 4 ? `${rawOffsetY}px` : "";
-      }
-    };
-
-    const raf = requestAnimationFrame(applyIndent);
-    const host = railHostRef.current;
-    let observer: ResizeObserver | null = null;
-    if (host && typeof ResizeObserver !== "undefined") {
-      observer = new ResizeObserver(() => applyIndent());
-      observer.observe(host);
+    const textarea = getComposerTextarea();
+    if (textarea) {
+      textarea.style.textIndent = "";
+      textarea.style.paddingTop = "";
     }
-    window.addEventListener("resize", applyIndent);
-    return () => {
-      cancelAnimationFrame(raf);
-      observer?.disconnect();
-      window.removeEventListener("resize", applyIndent);
-    };
-  }, [railHost, items, quickQuoteEnabled]);
+  }, [items, quickQuoteEnabled]);
 
-  // Atomic Backspace right after the last inline quote chip removes the chip in one keypress.
+  // Atomic Backspace at the end of an inline quote token removes the whole
+  // quote (and its annotation record) in one keypress, mirroring a text chip.
   useEffect(() => {
     if (typeof document === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Backspace") return;
       if (event.isComposing || event.keyCode === 229) return;
       if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-      if (!quickQuoteRef.current || itemsRef.current.length === 0) return;
+      if (!quickQuoteRef.current) return;
       const target = event.target as HTMLElement | null;
       if (!target || target.tagName !== "TEXTAREA") return;
       if (!target.classList.contains("chat-input-textarea")) return;
       const textarea = target as HTMLTextAreaElement;
-      if (textarea.selectionStart !== 0 || textarea.selectionEnd !== 0) return;
-      const lastItem = itemsRef.current[itemsRef.current.length - 1];
-      if (!lastItem) return;
+      if (textarea.selectionStart !== textarea.selectionEnd) return;
+      const pos = textarea.selectionStart;
+      if (pos <= 0) return;
+      const value = textarea.value || "";
+      if (value[pos - 1] !== "\u2063") return;
+      const tokenStart = value.lastIndexOf("❝ ", pos - 1);
+      if (tokenStart < 0) return;
+      if (/\n/.test(value.slice(tokenStart, pos))) return;
       event.preventDefault();
       event.stopPropagation();
-      removeAnnotation(lastItem.id);
+      const next = value.slice(0, tokenStart) + value.slice(pos);
+      const caret = tokenStart;
+      try {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+        if (setter) setter.call(textarea, next); else textarea.value = next;
+      } catch {
+        textarea.value = next;
+      }
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      try { textarea.setSelectionRange(caret, caret); } catch { /* ignore */ }
+      const tokenIndex = (value.slice(0, tokenStart).match(/❝ [^\n\u2063]*\u2063/g) || []).length;
+      const item = itemsRef.current[tokenIndex];
+      if (item) removeAnnotation(item.id);
     };
     document.addEventListener("keydown", onKeyDown, true);
     return () => {
@@ -1278,7 +1276,7 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
       update: updateAnnotation,
       clear: clearAnnotations,
       label: () => `${itemsRef.current.length} 条注释`,
-      serialize: (body: string) => serializeAnnotations(itemsRef.current, body),
+      serialize: (body: string) => hasInlineQuoteTokens(body) ? serializeInlineQuoteAnnotations(itemsRef.current, body) : serializeAnnotations(itemsRef.current, body),
       sync: () => {
         const enabled = isEnhancementPluginEnabled("quick-quote");
         quickQuoteRef.current = enabled;
