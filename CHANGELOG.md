@@ -3,6 +3,14 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.13] - 2026-12-20
+
+### Fixed
+- **修复模型选择菜单加载瞬间闪现未启用模型**：`lib/engine-scoped-model-options.ts` 的 Pi 分支在 `/api/models` 返回前（`modelList` 为空）会回退到 `modelNames`（SSR `readBootstrapModelNames` 读取的 `models.json` 全量名称 + localStorage 缓存），导致点击模型菜单后的 1~2 秒先展示未开启开关的模型，随后才切换为 `enabledModels` 过滤后的启用模型。现删除该回退，仅以 `/api/models`（`resolveVisibleModels` 按 `enabledModels` scope 过滤）返回的 `modelList` 作为菜单选项来源；加载期间 `ModelSelector` 保持“加载模型…”状态，不再闪现未启用模型。
+
+### Tests
+- 更新 `lib/execution-engines/acp-model-isolation.test.mjs`，新增 `tests/v15213-model-selector-enabled-scope.test.mjs`。
+
 ## [1.52.12] - 2026-12-20
 
 ### Changed
