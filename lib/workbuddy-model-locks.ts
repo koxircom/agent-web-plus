@@ -3,7 +3,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ModelQuotaLockItem } from "./model-quota-locks";
 
-export const WORKBUDDY2API_DEFAULT_PANEL_URL = "http://10.0.0.2:7863";
+// Configure via WORKBUDDY2API_PANEL_URL (or explicit option); keep no private endpoint in source.
+export const WORKBUDDY2API_DEFAULT_PANEL_URL = "";
 export const WORKBUDDY_MODEL_LOCKS_TTL_MS = 20_000;
 export const WORKBUDDY_MODEL_LOCKS_MIN_REFRESH_INTERVAL_MS = 3_000;
 export const WORKBUDDY_MODEL_LOCKS_TIMEOUT_MS = 4_000;
