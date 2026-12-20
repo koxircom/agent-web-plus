@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Changed
 - **引用改为像文本一样插入输入框**：取消固定在输入框顶部的引用 rail 与 `text-indent`/`padding-top` 绕排；点击引用后在 textarea 光标处插入 `❝ 预览` 真实文本片段（未聚焦时追加到末尾），引用与正文自然换行、混排、可移动光标/撤销/删除；输入框内通过同步镜像层保留蓝色引用样式。
 - **发送时按正文位置序列化引用**：输入文本含内联引用 token 时，引用块在 token 原位置输出，不再全部提升到消息顶部；删除输入框引用文本后对应引用不再发送，不含 token 的旧引用仍保留顶部兼容格式。
+- **按上次输入光标位置插入**：记录 textarea 的用户光标/选区，选中消息文本导致实时选区归零时仍在上次光标处插入引用，多个引用按插入顺序自然混排换行。
 
 ### Tests
 - 新增 `tests/v15216-inline-quote-flow.test.mjs`。

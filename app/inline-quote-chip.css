@@ -284,3 +284,9 @@ html:not(.dark):not([data-theme="dark"]):not([data-theme="black"]) .awp-inline-q
 .chat-input-editor-field[data-composing="true"] .chat-input-quote-mirror {
   visibility: hidden;
 }
+
+.chat-input-editor-field > textarea.chat-input-textarea--mirrored::placeholder {
+  color: var(--text-dim);
+  -webkit-text-fill-color: var(--text-dim);
+  opacity: 1;
+}

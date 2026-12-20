@@ -405,6 +405,23 @@ function focusComposerTextarea(): boolean {
 // textarea's real text flow (wrapping, cursor movement, undo, deletion) instead
 // of a fixed rail above the input.
 let lastInlineQuoteInsert: { quote: string; at: number } | null = null;
+// Selecting message text can reset the focused textarea's live selection to 0.
+// Remember the last explicit composer caret/selection from real user events so
+// quote insertion stays at the user's caret and preserves insertion order.
+let composerSelectionMemory: { start: number; end: number; value: string } | null = null;
+function rememberComposerSelection(textarea: HTMLTextAreaElement | null): void {
+  if (!textarea) return;
+  const value = textarea.value || "";
+  let start = textarea.selectionStart;
+  let end = textarea.selectionEnd;
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return;
+  if (start < 0) start = 0;
+  if (end < 0) end = 0;
+  if (start > value.length) start = value.length;
+  if (end > value.length) end = value.length;
+  if (end < start) end = start;
+  composerSelectionMemory = { start, end, value };
+}
 function insertInlineQuoteTokenIntoComposer(quote: string): boolean {
   if (typeof document === "undefined") return false;
   const textarea = getComposerTextarea();
@@ -420,8 +437,17 @@ function insertInlineQuoteTokenIntoComposer(quote: string): boolean {
   lastInlineQuoteInsert = { quote, at: now };
   const current = textarea.value || "";
   const focused = document.activeElement === textarea;
-  let start = focused && typeof textarea.selectionStart === "number" ? textarea.selectionStart : current.length;
-  let end = focused && typeof textarea.selectionEnd === "number" ? textarea.selectionEnd : current.length;
+  const liveStart = typeof textarea.selectionStart === "number" ? textarea.selectionStart : current.length;
+  const liveEnd = typeof textarea.selectionEnd === "number" ? textarea.selectionEnd : current.length;
+  let start = current.length;
+  let end = current.length;
+  if (composerSelectionMemory && composerSelectionMemory.value === current) {
+    start = composerSelectionMemory.start;
+    end = composerSelectionMemory.end;
+  } else if (focused) {
+    start = liveStart;
+    end = liveEnd;
+  }
   if (!Number.isFinite(start) || start < 0) start = current.length;
   if (!Number.isFinite(end) || end < 0) end = current.length;
   if (start > current.length) start = current.length;
@@ -434,6 +460,7 @@ function insertInlineQuoteTokenIntoComposer(quote: string): boolean {
   if (after && !/^[\s\n]/.test(after)) insert = insert + " ";
   const next = before + insert + after;
   const caret = before.length + insert.length;
+  composerSelectionMemory = { start: caret, end: caret, value: next };
   try {
     const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
     if (setter) setter.call(textarea, next); else textarea.value = next;
@@ -1087,6 +1114,23 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
       window.removeEventListener("pi-enh-settings-changed", resync);
     };
   }, [notifySubmissionState, syncRailHost, hydratedSession]);
+
+  // Track explicit composer caret/selection events (never message-selection
+  // changes) so quote insertion lands at the user's last caret position.
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const remember = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      if (!target || target.tagName !== "TEXTAREA" || !target.classList.contains("chat-input-textarea")) return;
+      if (event.type !== "focusin" && document.activeElement !== target) return;
+      rememberComposerSelection(target as HTMLTextAreaElement);
+    };
+    const types = ["focusin", "keyup", "click", "mouseup", "input", "compositionend"];
+    for (const type of types) document.addEventListener(type, remember, true);
+    return () => {
+      for (const type of types) document.removeEventListener(type, remember, true);
+    };
+  }, []);
 
   // Listen to ChatWindow native selection events.
   useEffect(() => {

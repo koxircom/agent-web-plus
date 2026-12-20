@@ -81,6 +81,8 @@ test("composer renders an inline mirror and no top quote rail", () => {
   assert.equal(annotationSource.includes('host.className = "awp-inline-quote-rail"'), false, "top rail must not be created");
   assert.equal(annotationSource.includes("insertBefore(host, textarea)"), false, "top rail must not be inserted above the textarea");
   assert.ok(annotationSource.includes("insertInlineQuoteTokenIntoComposer"));
+  assert.ok(annotationSource.includes("composerSelectionMemory"));
+  assert.ok(annotationSource.includes("rememberComposerSelection"));
   assert.ok(annotationSource.includes("formatInlineQuoteToken"));
   assert.ok(cssSource.includes(".chat-input-editor-field"));
   assert.ok(cssSource.includes(".chat-input-quote-mirror"));
