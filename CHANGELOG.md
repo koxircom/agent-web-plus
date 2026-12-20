@@ -3,6 +3,14 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.10] - 2026-12-20
+
+### Fixed
+- **修复强制刷新后首次点击模型选择器按钮先消失再出现的闪烁**：`components/chat-input/ChatInputLazyControls.tsx` 的 `LazyToolbarModelSelector` 原先在首次点击时立刻卸载占位按钮并切换到无 `loading` 兜底的 `next/dynamic` `LazyModelSelector`，导致组件解析期间按钮消失（实测约 `330ms` `isConnected: false`）再重新挂载。改为模块级缓存 `loadModelSelectorComponent()` 并在挂载后静默预热；即便用户在预热完成前就抢点，也保持占位按钮留在原地直到模块就绪后无缝切换，彻底消除首次点击“先消失再出现”。
+
+### Tests
+- 新增 `tests/v15210-model-first-click-no-vanish.test.mjs`。
+
 ## [1.52.9] - 2026-12-20
 
 ### Fixed

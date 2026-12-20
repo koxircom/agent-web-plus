@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useCallback, useMemo } from "react";
+import React, { useState, useCallback, useMemo, useEffect, useRef, type ComponentType } from "react";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import dynamic from "next/dynamic";
 import { useI18n } from "@/hooks/useI18n";
@@ -144,6 +144,35 @@ interface ToolbarModelSelectorProps {
 }
 
 
+type ModelSelectorComponent = ComponentType<{
+  options: ModelSelectorOption[];
+  value?: { provider: string; modelId: string } | null;
+  onChange: (provider: string, modelId: string) => void;
+  loading?: boolean;
+  busy?: boolean;
+  isAutoSelection?: boolean;
+  title?: string;
+  defaultOpen?: boolean;
+  initialAnchorRect?: ModelSelectorAnchorRect | null;
+}>;
+
+let cachedModelSelector: ModelSelectorComponent | null = null;
+let modelSelectorPromise: Promise<ModelSelectorComponent> | null = null;
+
+function loadModelSelectorComponent(): Promise<ModelSelectorComponent> {
+  if (cachedModelSelector) return Promise.resolve(cachedModelSelector);
+  if (!modelSelectorPromise) {
+    modelSelectorPromise = import("../ModelSelector").then((mod) => {
+      cachedModelSelector = mod.ModelSelector as ModelSelectorComponent;
+      return cachedModelSelector;
+    }).catch((err) => {
+      modelSelectorPromise = null;
+      throw err;
+    });
+  }
+  return modelSelectorPromise;
+}
+
 export function LazyToolbarModelSelector({
   options,
   value,
@@ -159,10 +188,27 @@ export function LazyToolbarModelSelector({
   const selectedQuotaExhausted = isModelQuotaExhausted(selectedQuotaLock);
   const selectedQuotaHint = selectedQuotaExhausted && selectedQuotaLock ? formatQuotaLockHint(selectedQuotaLock) : null;
   const isMobile = useIsMobile();
-  const [activated, setActivated] = useState(false);
+  const [resolvedSelector, setResolvedSelector] = useState<ModelSelectorComponent | null>(() => cachedModelSelector);
   const [pendingOpen, setPendingOpen] = useState(false);
   const [pendingAnchorRect, setPendingAnchorRect] = useState<ModelSelectorAnchorRect | null>(null);
+  const mountedRef = useRef(true);
   const locked = busy;
+
+  // Warm the ModelSelector chunk immediately after hydration so the very first click
+  // opens directly on the live component without unmounting the trigger button.
+  useEffect(() => {
+    mountedRef.current = true;
+    if (!cachedModelSelector) {
+      void loadModelSelectorComponent()
+        .then((Comp) => {
+          if (mountedRef.current) setResolvedSelector(() => Comp);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const selectedOption = useMemo(
     () => (value ? options.find((opt) => opt.modelId === value.modelId && opt.provider === value.provider) : undefined),
@@ -180,12 +226,17 @@ export function LazyToolbarModelSelector({
   }, [value, rawName, options.length, loading, t]);
 
   const prefetch = () => {
-    void import("../ModelSelector");
+    void loadModelSelectorComponent()
+      .then((Comp) => {
+        if (mountedRef.current) setResolvedSelector(() => Comp);
+      })
+      .catch(() => {});
   };
 
-  if (activated) {
+  if (resolvedSelector) {
+    const LoadedSelector = resolvedSelector;
     return (
-      <LazyModelSelector
+      <LoadedSelector
         options={options}
         loading={loading}
         value={value}
@@ -240,7 +291,13 @@ export function LazyToolbarModelSelector({
           const rect = event.currentTarget.getBoundingClientRect();
           setPendingAnchorRect({ top: rect.top, right: rect.right, bottom: rect.bottom, left: rect.left, width: rect.width });
           setPendingOpen(true);
-          setActivated(true);
+          // Keep the placeholder button mounted until the dynamic module resolves so
+          // it never vanishes to null on the first click after a hard reload.
+          void loadModelSelectorComponent()
+            .then((Comp) => {
+              if (mountedRef.current) setResolvedSelector(() => Comp);
+            })
+            .catch(() => {});
         }}
         onMouseEnter={(event) => {
           prefetch();
