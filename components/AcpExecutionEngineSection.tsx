@@ -16,6 +16,8 @@ interface AcpProfile {
   permissionPolicy: AcpPermissionPolicy;
   sandbox: boolean;
   defaultModel: string;
+  defaultCwd?: string;
+  remote?: boolean;
 }
 
 interface AcpPublicSettings {
@@ -27,6 +29,8 @@ interface AcpPublicSettings {
   permissionPolicy: AcpPermissionPolicy;
   sandbox: boolean;
   defaultModel: string;
+  defaultCwd?: string;
+  remote?: boolean;
   hasApiKey: boolean;
 }
 
@@ -55,9 +59,17 @@ const INPUT_STYLE: CSSProperties = {
   fontSize: 12,
 };
 
-function notifySidebarAcpChanged(enabled: boolean) {
+function notifySidebarAcpChanged(settings: AcpPublicSettings, profileChanged = false) {
   if (typeof window !== "undefined") {
-    window.dispatchEvent(new CustomEvent("awp:acp-settings-updated", { detail: { enabled } }));
+    window.dispatchEvent(new CustomEvent("awp:acp-settings-updated", {
+      detail: {
+        enabled: settings.enabled,
+        activeProfileId: settings.activeProfileId ?? null,
+        defaultCwd: settings.defaultCwd ?? null,
+        remote: Boolean(settings.remote),
+        profileChanged,
+      },
+    }));
   }
 }
 
@@ -96,12 +108,17 @@ export function AcpExecutionEngineSection({
 
   const onStatusChangeRef = useRef(onStatusChange);
   onStatusChangeRef.current = onStatusChange;
+  const activeProfileIdRef = useRef<string | null>(null);
+  activeProfileIdRef.current = settings.activeProfileId ?? null;
 
   const applyPayload = useCallback((data: { settings?: AcpPublicSettings; status?: AcpEnvironmentStatus }) => {
     if (data.settings) {
       setSettings(data.settings);
       setBinaryInput(data.settings.binaryPath);
-      notifySidebarAcpChanged(data.settings.enabled);
+      const prevProfile = activeProfileIdRef.current;
+      const nextProfile = data.settings.activeProfileId ?? null;
+      activeProfileIdRef.current = nextProfile;
+      notifySidebarAcpChanged(data.settings, Boolean(prevProfile && nextProfile && prevProfile !== nextProfile));
     }
     if (data.status) {
       setStatus(data.status);

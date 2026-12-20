@@ -11,6 +11,8 @@ import { isCwdAllowedForUser, resolveRequestWebUser } from "@/lib/web-users";
 import { cwdMissingBody } from "@/lib/missing-cwd";
 import { projectIdentityKey } from "@/lib/project-identity";
 import { resolveProject } from "@/lib/worktree";
+import { isRemoteAcpSettings, isWindowsDrivePath } from "@/lib/cwd-os";
+import { readAcpSettings } from "@/lib/execution-engines/acp-settings";
 
 function normalizeCwd(cwd: string): string {
   if (cwd === "~") return homedir();
@@ -48,6 +50,12 @@ export async function POST(req: Request) {
 
     if (!cwd) {
       return NextResponse.json({ error: "Path is required" }, { status: 400 });
+    }
+    if (process.platform !== "win32" && isWindowsDrivePath(cwd)) {
+      if (engine === "acp" && isRemoteAcpSettings(await readAcpSettings())) {
+        return NextResponse.json({ success: true, cwd, projectRoot: cwd, projectKey: cwd, remote: true });
+      }
+      return NextResponse.json(cwdMissingBody(cwd), { status: 400 });
     }
 
     const normalizedCwd = normalizeCwd(cwd);

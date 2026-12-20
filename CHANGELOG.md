@@ -3,6 +3,16 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.22] - 2026-12-21
+
+### Fixed
+- **切换执行引擎/ACP Profile 时项目目录自动切换与隔离**：修复从 Windows ACP（如 `D:\antigravity`）切回 `Pi Agent` 或容器 ACP 时沿用旧目录导致侧栏「未找到会话」和「模型错误：Directory does not exist: /app/D:\antigravity」的缺陷。`useAppShellExecutionEngine` 现按 `pi` / `acp` / `acp:<profileId>` / `codex` 独立记忆工作目录（同步持久化 `localStorage`），并在切换引擎或 ACP Profile 时自动恢复各自目录（无记录时清空由侧栏自动选新引擎的首个项目）。
+- **修复多处跨系统路径污染**：新增 `lib/cwd-os.ts`，统一修复 `/api/cwd/validate`、`/api/agent/new`、`/api/models`、`/api/models/enabled`、`/api/worktrees` 在 Linux 容器下把 Windows 盘符路径 `path.resolve` 成 `/app/D:\...` 的问题；远程 Windows ACP Profile 下 `/api/cwd/validate` 与 `/api/agent/new` 放行 Windows 路径直达远端 `agy.exe`。
+- **侧栏同步修复**：`useSessionSidebarProjects` 在 `selectedCwdProp` 显式置 `null` 时正确清空 `selectedCwd`；`SessionSidebar` 切换引擎时同步刷新 `customPathValue` 并拦截跨系统残留路径。
+
+### Tests
+- 新增 `tests/v15222-engine-cwd-isolation.test.mjs`。
+
 ## [1.52.21] - 2026-12-20
 
 ### Added

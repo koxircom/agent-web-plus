@@ -398,6 +398,15 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   const [wtFilter, setWtFilter] = useState("");
   const [customPathOpen, setCustomPathOpen] = useState(false);
   const [customPathValue, setCustomPathValue] = useState(() => loadLastCustomCwd(executionEngine));
+  useEffect(() => {
+    setCustomPathValue(loadLastCustomCwd(executionEngine));
+    setCustomPathError(null);
+  }, [executionEngine]);
+  useEffect(() => {
+    if (executionEngine === "pi" && selectedCwd && /^[A-Za-z]:[\\/]/.test(selectedCwd.trim())) {
+      setSelectedCwd(null);
+    }
+  }, [executionEngine, selectedCwd]);
   const [customPathError, setCustomPathError] = useState<string | null>(null);
   const [customPathValidating, setCustomPathValidating] = useState(false);
   const [validatedProject, setValidatedProject] = useState<ValidatedProject | null>(null);

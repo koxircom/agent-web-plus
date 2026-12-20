@@ -15,6 +15,8 @@ export interface AcpProfile {
   permissionPolicy: AcpPermissionPolicy;
   sandbox: boolean;
   defaultModel: string;
+  defaultCwd?: string;
+  remote?: boolean;
 }
 
 export interface AcpSettings {
@@ -26,6 +28,8 @@ export interface AcpSettings {
   permissionPolicy: AcpPermissionPolicy;
   sandbox: boolean;
   defaultModel: string;
+  defaultCwd?: string;
+  remote?: boolean;
   apiKey: string;
 }
 
@@ -38,6 +42,8 @@ export interface PublicAcpSettings {
   permissionPolicy: AcpPermissionPolicy;
   sandbox: boolean;
   defaultModel: string;
+  defaultCwd?: string;
+  remote?: boolean;
   hasApiKey: boolean;
 }
 
@@ -109,6 +115,8 @@ function normalizeProfiles(raw: unknown, fallback: AcpSettings): AcpProfile[] {
     const homeDir = typeof item.homeDir === "string" && item.homeDir.trim() ? resolve(item.homeDir.trim()) : "";
     if (!id || !name || !binaryPath || !homeDir || seen.has(id)) continue;
     seen.add(id);
+    const defaultCwd = typeof item.defaultCwd === "string" && item.defaultCwd.trim() ? item.defaultCwd.trim().slice(0, 512) : undefined;
+    const remote = typeof item.remote === "boolean" ? item.remote : undefined;
     out.push({
       id,
       name,
@@ -117,6 +125,8 @@ function normalizeProfiles(raw: unknown, fallback: AcpSettings): AcpProfile[] {
       permissionPolicy: isPermissionPolicy(item.permissionPolicy) ? item.permissionPolicy : fallback.permissionPolicy,
       sandbox: typeof item.sandbox === "boolean" ? item.sandbox : fallback.sandbox,
       defaultModel: typeof item.defaultModel === "string" ? item.defaultModel.trim().slice(0, 160) : fallback.defaultModel,
+      ...(defaultCwd ? { defaultCwd } : {}),
+      ...(remote !== undefined ? { remote } : {}),
     });
   }
   return out;
@@ -147,6 +157,8 @@ function normalizeSettings(raw: unknown, agentDir?: string): AcpSettings {
     permissionPolicy: active.permissionPolicy,
     sandbox: active.sandbox,
     defaultModel: active.defaultModel,
+    defaultCwd: active.defaultCwd,
+    remote: active.remote,
   };
 }
 
@@ -301,6 +313,8 @@ export async function saveAcpSettings(
         permissionPolicy: target.permissionPolicy,
         sandbox: target.sandbox,
         defaultModel: target.defaultModel,
+        defaultCwd: target.defaultCwd,
+        remote: target.remote,
       };
       await writePrivateText(agentDir, JSON.stringify(next, null, 2) + "\n");
       return toPublicAcpSettings(next);
@@ -331,6 +345,8 @@ export async function saveAcpSettings(
         permissionPolicy: active.permissionPolicy,
         sandbox: active.sandbox,
         defaultModel: active.defaultModel,
+        defaultCwd: active.defaultCwd,
+        remote: active.remote,
       };
     } else if (patch.profiles !== undefined) {
       const { activeProfileId: _dropId, profiles: _dropProfiles, ...stripped } = baseNext;
