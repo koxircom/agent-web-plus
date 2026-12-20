@@ -7,6 +7,8 @@ import { useI18n } from "@/hooks/useI18n";
 import { composerModelLabel } from "@/lib/composer-model-label";
 import type { ModelSelectorAnchorRect, ModelSelectorOption } from "../ModelSelector";
 import { ModelLogo } from "../ModelLogo";
+import { useModelQuotaLocks } from "@/hooks/useModelQuotaLocks";
+import { findModelQuotaLock, formatQuotaLockHint, isModelQuotaExhausted } from "@/lib/model-quota-locks";
 
 export const LazyImagePreview = dynamic(
   () => import("../ImagePreview").then((mod) => mod.ImagePreview),
@@ -152,6 +154,10 @@ export function LazyToolbarModelSelector({
   title,
 }: ToolbarModelSelectorProps) {
   const { t } = useI18n();
+  const { locks: quotaLocks } = useModelQuotaLocks();
+  const selectedQuotaLock = findModelQuotaLock(quotaLocks, value?.provider, value?.modelId);
+  const selectedQuotaExhausted = isModelQuotaExhausted(selectedQuotaLock);
+  const selectedQuotaHint = selectedQuotaExhausted && selectedQuotaLock ? formatQuotaLockHint(selectedQuotaLock) : null;
   const isMobile = useIsMobile();
   const [activated, setActivated] = useState(false);
   const [pendingOpen, setPendingOpen] = useState(false);
@@ -206,7 +212,7 @@ export function LazyToolbarModelSelector({
         aria-expanded={false}
         aria-busy={busy || undefined}
         disabled={locked}
-        title={busy ? t("chat.switchingModel") : title ?? (locked ? rawName : value && rawName !== currentName ? rawName : options.length > 0 ? t("chat.changeModel") : t("chat.noAvailableModels"))}
+        title={busy ? t("chat.switchingModel") : selectedQuotaHint ?? (title ?? (locked ? rawName : value && rawName !== currentName ? rawName : options.length > 0 ? t("chat.changeModel") : t("chat.noAvailableModels")))}
         style={{
           display: "flex",
           alignItems: "center",
@@ -257,6 +263,7 @@ export function LazyToolbarModelSelector({
             modelId={value?.modelId}
             name={value ? selectedOption?.name ?? currentName : undefined}
             size={14}
+            exhausted={selectedQuotaExhausted}
           />
         )}
         <span style={{ flex: "var(--model-selector-label-flex, 1)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", lineHeight: 1.45 }}>{currentName}</span>

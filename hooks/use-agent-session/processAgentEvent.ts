@@ -123,6 +123,30 @@ const streamingFirstTokenByMessagesRef = new WeakMap<object, number>();
 
 export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandlerContext): void {
     if (!event || typeof (event as { type?: unknown }).type !== "string") return;
+    if (typeof window !== "undefined") {
+        const errorCandidates: unknown[] = [];
+        if (event.errorMessage !== undefined) errorCandidates.push(event.errorMessage);
+        if (event.error !== undefined) errorCandidates.push(event.error);
+        const eventMessage = event.message as { errorMessage?: unknown } | undefined;
+        if (eventMessage && typeof eventMessage === "object" && eventMessage.errorMessage !== undefined) {
+            errorCandidates.push(eventMessage.errorMessage);
+        }
+        if (errorCandidates.length > 0) {
+            const errorText = errorCandidates.map((value) => {
+                if (typeof value === "string") return value;
+                try { return JSON.stringify(value ?? ""); } catch { return String(value ?? ""); }
+            }).join(" ");
+            if (/\b429\b|rate[_\s-]?limit|upstream rate limit exceeded|too many requests/i.test(errorText)) {
+                const currentModel = ctx.displayModelSnapshotRef?.current?.model;
+                const currentOverride = ctx.currentModelOverrideRef?.current;
+                const provider = currentModel?.provider ?? currentOverride?.provider ?? null;
+                const modelId = currentModel?.modelId ?? currentOverride?.modelId ?? null;
+                try {
+                    window.dispatchEvent(new CustomEvent("awp:model-quota-429", { detail: { provider, modelId } }));
+                } catch {}
+            }
+        }
+    }
     const eventSessionId = ctx.sessionIdRef.current;
     const beforeClock = ctx.nativeTaskClockRef.current;
     const isCodexEvent = Boolean(eventSessionId?.startsWith("codex:"));

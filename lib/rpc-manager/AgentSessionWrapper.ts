@@ -116,7 +116,7 @@ import { findAskUserQuestion } from "../ask-user";
 import { getPinnedCredentialEntryId, markCredentialSuccess, rotateCredentialAfterFailure } from "../credential-pool";
 import { selectFallbackForFailedSession } from "../retry-fallback-chains";
 import type { TtsrInterruptPayload } from "../ttsr-extension";
-import { cancelUsageLimitRecovery, recordUsageLimitFailure, recordUsageLimitRunSucceeded } from "../usage-limit-recovery";
+import { cancelUsageLimitRecovery, recordUsageLimitFailureWithFallback, recordUsageLimitRunSucceeded } from "../usage-limit-recovery";
 import { cancelIdleCompactionSession, forgetIdleCompactionSession, noteIdleCompactionActivity, type IdleCompactionSessionHandle } from "../idle-compaction";
 
 import {
@@ -1482,15 +1482,15 @@ export class AgentSessionWrapper implements RpcCommandHost {
                       internalAutoResume: true,
                     });
                   })().catch(() => {
-                    try {
-                      recordUsageLimitFailure({
-                        sessionId: this.sessionId,
-                        sessionFile: this.sessionFile || null,
-                        runId: runIdSnapshot,
-                        error: errorText,
-                        runCompletedAt: agentEndNow,
-                      });
-                    } catch { /* ignore */ }
+                    void recordUsageLimitFailureWithFallback({
+                      sessionId: this.sessionId,
+                      sessionFile: this.sessionFile || null,
+                      runId: runIdSnapshot,
+                      error: errorText,
+                      runCompletedAt: agentEndNow,
+                      provider: activeModel?.provider ?? null,
+                      modelId: activeModel?.id ?? null,
+                    }).catch(() => {});
                   });
                 }
               }
@@ -1498,15 +1498,15 @@ export class AgentSessionWrapper implements RpcCommandHost {
           }
 
           if (!handledByResilience && !pendingTtsr) {
-            try {
-              recordUsageLimitFailure({
-                sessionId: this.sessionId,
-                sessionFile: this.sessionFile || null,
-                runId: this.activePiRunId ?? `agent-end-${agentEndNow}`,
-                error: last.errorMessage,
-                runCompletedAt: agentEndNow,
-              });
-            } catch { /* Usage-limit recovery bookkeeping must never disrupt agent_end. */ }
+            void recordUsageLimitFailureWithFallback({
+              sessionId: this.sessionId,
+              sessionFile: this.sessionFile || null,
+              runId: this.activePiRunId ?? `agent-end-${agentEndNow}`,
+              error: last.errorMessage,
+              runCompletedAt: agentEndNow,
+              provider: activeModel?.provider ?? null,
+              modelId: activeModel?.id ?? null,
+            }).catch(() => {});
           }
         } else if (stopReason === "stop") {
           this.turnPoolRotations = 0;

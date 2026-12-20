@@ -3,6 +3,21 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.0] - 2026-12-20
+
+### Added
+- WorkBuddy2API 额度锁自动读取：新增 `lib/workbuddy-model-locks.ts` 与只读接口 `GET /api/models/quota-status`，从 `/panel/api/overview` 的 `model_locks` 提取 `cn`/`global` realm 映射、`locked`/`partial` 状态、`unlock_at`/`reason.resetAt` 恢复时间，输出严格脱敏结构（不含账号 UID、昵称、Token、代理、requestId 或原始上游 reason 文本）；内置 20s TTL 缓存、并发 single-flight、强制刷新 3s 限频、4s 超时与未配置/失败静默降级。
+- `lib/usage-limit-recovery.ts` 新增异步兜底 `resolveWorkbuddyUsageLimitFallback` / `recordUsageLimitFailureWithFallback`：当 Sub2API 剥离上游 `6004` `resetAt` 仅返回泛化 `429` 时自动读取 WorkBuddy 锁恢复时间并驱动既有自动续跑调度，接入 `AgentSessionWrapper` 与 `rpc-command-handler` 错误路径。
+- `ModelLogo` 支持 `exhausted` 灰态（`filter: grayscale(1)`、`opacity: 0.48`、`data-model-logo-exhausted="true"`）；模型选择器与消息模型头对被锁模型显示灰色官方 Logo 及恢复时间提示，`partial` 冷却模型保持彩色并显示 `N/M 冷却 · HH:mm 恢复`；新增 `workbuddy` provider 品牌标识（面板无官方图形资源，不手写近似图标）。
+- 新增轻量客户端 hook `useModelQuotaLocks`：仅在挂载延迟、模型选择器打开、收到 `awp:model-quota-429` 事件及最早解锁时间单次定时器时刷新，页面隐藏时暂停，无空闲轮询。
+
+### Changed
+- 30140 测试容器固定 `PI_WEB_SWARM_AUTO_RESUME=0`（web 与 durable），并注入 WorkBuddy 面板环境变量（仅 compose，不写入源码）。
+
+### Fixed
+- 修复 `lib/native-session-search-engine.ts` 前缀收窄跨目录身份问题：当前目录已移除的会话不再从旧缓存复活，并用当前目录元数据替换结果。
+- 修复 3 条历史失配测试断言：`tests/v131-0-unified-tasks-and-swarm.test.mjs` 收紧为仅活跃 Codex/ACP 子代理刷新允许 5s 间隔且受 `parentCodexRunning` 与 `visibilityState` 守卫，并更新 topbar 任务弹层返回契约为现行 `onReturnToParent`/`onOpenSwarm`/`onOpenCodexSubagent`；`lib/session-search-cache.test.mjs` 与 `lib/session-search-coverage.test.mjs` 迁移到现行 `lib/native-session-search-engine.ts` / `lib/native-session-navigation-engine.ts` 原生模块，恢复缓存命中/失效、目录作用域、标签隔离、前缀收窄、覆盖率保留与 identity lookup 校验。
+
 ## [1.51.74] - 2026-12-20
 
 ### Fixed

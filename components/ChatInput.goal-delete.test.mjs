@@ -6,34 +6,73 @@ import ts from "typescript";
 
 // Execute the component's actual confirmation callback without a network or
 // production session; the browser regression covers the rendered controls.
-function createConfirmedDelete(handler) {
-  const source = ts.createSourceFile("ChatInput.tsx", readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+function createGoalDelete(options = {}) {
+  const source = ts.createSourceFile(
+    "NativeComposerModeControls.tsx",
+    readFileSync(new URL("./chat-input/NativeComposerModeControls.tsx", import.meta.url), "utf8"),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
   let callback;
   function visit(node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(source) === "handleGoalDelete" && ts.isCallExpression(node.initializer)) callback = node.initializer.arguments[0];
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === "handleGoalDelete" && ts.isCallExpression(node.initializer)) {
+      callback = node.initializer.arguments[0];
+    }
     ts.forEachChild(node, visit);
   }
   visit(source);
   assert.ok(callback, "goal delete callback exists");
-  let fallbackCalls = 0, resetCount = 0;
-  const context = { exports: {}, window: handler ? { __PI_ENH_HANDLE_COMPOSER_GOAL_ACTION__: handler } : {},
-    snapshot: { goal: { sessionId: "fixture" }, sessionId: "fixture" }, deleteConfirming: true,
-    deleteConfirmTimerRef: { current: null }, setDeleteConfirming(value) { assert.equal(value, false); resetCount++; },
-    exitMode() { fallbackCalls++; }, clearTimeout };
-  const script = ts.transpileModule(`exports.invoke = ${callback.getText(source)};`, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText;
+
+  const counts = { deletes: 0, confirmReset: 0, deletingTrue: 0, deletingFalse: 0 };
+  const context = {
+    exports: {},
+    snapshot: { goal: { sessionId: "fixture" }, sessionId: "fixture" },
+    draftKey: undefined,
+    deleteConfirming: options.deleteConfirming ?? true,
+    deletingGoalRef: { current: options.deleting ?? false },
+    setDeleteConfirming(value) {
+      if (value === false) counts.confirmReset += 1;
+    },
+    setDeletingGoal(value) {
+      if (value === true) counts.deletingTrue += 1;
+      if (value === false) counts.deletingFalse += 1;
+    },
+    executeComposerGoalAction: async (action, sessionId, actionOptions) => {
+      counts.deletes += 1;
+      assert.equal(action, "delete");
+      assert.equal(sessionId, "fixture");
+      assert.deepEqual(actionOptions, { draftKey: undefined });
+      if (options.outcome === "throw") throw new Error("fixture");
+      return options.outcome;
+    },
+  };
+  const script = ts.transpileModule(`exports.invoke = ${callback.getText(source)};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText;
   new Script(script).runInNewContext(context);
-  return { invoke: () => context.exports.invoke({ stopPropagation() {}, currentTarget: {} }), counts: () => ({ fallbackCalls, resetCount }) };
+  return {
+    invoke: () => context.exports.invoke({ stopPropagation() {} }),
+    counts: () => counts,
+    ref: context.deletingGoalRef,
+  };
 }
 
 test("goal deletion never automatically retries a rejected or failed operation", async () => {
   for (const outcome of [false, true, "throw"]) {
-    let calls = 0;
-    const fixture = createConfirmedDelete(async (action, sessionId) => { calls++; assert.equal(action, "delete"); assert.equal(sessionId, "fixture"); if (outcome === "throw") throw new Error("fixture"); return outcome; });
+    const fixture = createGoalDelete({ outcome, deleteConfirming: true });
     await fixture.invoke();
-    assert.equal(calls, 1);
-    assert.deepEqual(fixture.counts(), { fallbackCalls: 0, resetCount: 1 });
+    assert.equal(fixture.counts().deletes, 1);
+    assert.equal(fixture.counts().confirmReset, 1);
+    assert.equal(fixture.ref.current, false);
   }
-  const missing = createConfirmedDelete(null);
-  await missing.invoke();
-  assert.deepEqual(missing.counts(), { fallbackCalls: 1, resetCount: 1 });
+
+  const firstClick = createGoalDelete({ deleteConfirming: false });
+  await firstClick.invoke();
+  assert.equal(firstClick.counts().deletes, 0, "first click only arms confirmation");
+  assert.equal(firstClick.counts().confirmReset, 0);
+
+  const inFlight = createGoalDelete({ deleting: true });
+  await inFlight.invoke();
+  assert.equal(inFlight.counts().deletes, 0, "in-flight deletion guard blocks duplicate clicks");
 });

@@ -4,6 +4,8 @@ import { dirname, join, resolve } from "node:path";
 import { writePrivateFileAtomicSync } from "./atomic-file";
 
 import { resolveContextUsageMetrics, type ContextUsageLike } from "./context-compaction-threshold";
+import { findWorkbuddyModelLock, type ModelQuotaLockItem } from "./model-quota-locks";
+import { getWorkbuddyModelLocks } from "./workbuddy-model-locks";
 
 export const MAX_CONSECUTIVE_AUTO_RESUMES = 3;
 export const MAX_RECOVERY_WINDOW_MS = 24 * 60 * 60 * 1_000;
@@ -70,8 +72,9 @@ interface PersistedUsageLimitStore {
 
 export interface ParsedUsageLimitError {
   resetAtMs: number;
-  source: "structured" | "header" | "message_iso" | "message_epoch" | "message_retry_after" | "message_duration";
+  source: "structured" | "header" | "message_iso" | "message_epoch" | "message_retry_after" | "message_duration" | "workbuddy2api_model_lock";
   reason: string;
+  reasonCode?: number | null;
   limitKind?: UsageLimitKind;
   tpmLimitTokens?: number;
 }
@@ -521,6 +524,90 @@ export function parseUsageLimitError(
   }
 
   return null;
+}
+
+const WORKBUDDY_QUOTA_429_RE = /\b429\b|rate[_\s-]?limit|upstream rate limit exceeded|too many requests/i;
+
+export interface WorkbuddyUsageLimitFallbackInput {
+  provider?: string | null;
+  modelId?: string | null;
+  errorMessage?: unknown;
+  nowMs?: number;
+  maxWindowMs?: number;
+  getLocks?: (options: { forceRefresh: boolean; nowMs: number }) => Promise<{ locks: readonly ModelQuotaLockItem[] }>;
+}
+
+function errorTextForQuotaFallback(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (value === null || value === undefined) return "";
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const parts: string[] = [];
+    for (const field of ["message", "error", "type", "status", "statusCode"]) {
+      const fieldValue = record[field];
+      if (fieldValue === undefined || fieldValue === null) continue;
+      if (typeof fieldValue === "string") {
+        parts.push(fieldValue);
+      } else {
+        try {
+          parts.push(JSON.stringify(fieldValue));
+        } catch {
+          parts.push(String(fieldValue));
+        }
+      }
+    }
+    if (parts.length > 0) return parts.join(" ");
+  }
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+/**
+ * WorkBuddy2API's Sub2API gateway strips upstream 6004 resetAt values.
+ * When a generic 429 carries no explicit reset window, read the panel's
+ * model_locks (cn/global realm aware) and use its unlock time for recovery.
+ */
+export async function resolveWorkbuddyUsageLimitFallback(
+  input: WorkbuddyUsageLimitFallbackInput,
+): Promise<ParsedUsageLimitError | null> {
+  const provider = (input.provider ?? "").trim().toLowerCase();
+  if (provider !== "workbuddy2api") return null;
+  const text = errorTextForQuotaFallback(input.errorMessage);
+  if (!text || !WORKBUDDY_QUOTA_429_RE.test(text)) return null;
+
+  const nowMs = input.nowMs ?? Date.now();
+  const maxWindowMs = input.maxWindowMs ?? MAX_RECOVERY_WINDOW_MS;
+  if (parseUsageLimitError(input.errorMessage, nowMs, maxWindowMs)) return null;
+
+  const modelId = (input.modelId ?? "").trim();
+  if (!modelId) return null;
+
+  try {
+    const snapshot = input.getLocks
+      ? await input.getLocks({ forceRefresh: true, nowMs })
+      : await getWorkbuddyModelLocks({ forceRefresh: true, nowMs });
+    const lock = findWorkbuddyModelLock(snapshot.locks, modelId);
+    if (!lock) return null;
+    const unlockAt = lock.unlockAt !== null && lock.unlockAt > nowMs
+      ? lock.unlockAt
+      : lock.fullyUnlockAt !== null && lock.fullyUnlockAt > nowMs
+        ? lock.fullyUnlockAt
+        : null;
+    if (unlockAt === null || unlockAt <= nowMs) return null;
+    if (unlockAt - nowMs > maxWindowMs) return null;
+    return {
+      resetAtMs: Math.floor(unlockAt),
+      source: "workbuddy2api_model_lock",
+      reason: "workbuddy2api_model_lock",
+      reasonCode: lock.reasonCode ?? 6004,
+      limitKind: "quota",
+    };
+  } catch {
+    return null;
+  }
 }
 
 function emptyStore(): PersistedUsageLimitStore {
@@ -1085,6 +1172,37 @@ export function recordUsageLimitFailure(input: RecordUsageLimitFailureInput): Re
     return { action: "ignored", reason: "disabled" };
   }
   return getOrCreateGlobalManager().recordFailure(input);
+}
+
+export interface RecordUsageLimitFailureWithFallbackInput extends RecordUsageLimitFailureInput {
+  provider?: string | null;
+  modelId?: string | null;
+  getLocks?: WorkbuddyUsageLimitFallbackInput["getLocks"];
+}
+
+export async function recordUsageLimitFailureWithFallback(
+  input: RecordUsageLimitFailureWithFallbackInput,
+): Promise<RecordUsageLimitFailureOutcome> {
+  const syncOutcome = recordUsageLimitFailure(input);
+  if (syncOutcome.action !== "ignored" || syncOutcome.reason !== "no_explicit_reset_window") {
+    return syncOutcome;
+  }
+  const fallback = await resolveWorkbuddyUsageLimitFallback({
+    provider: input.provider,
+    modelId: input.modelId,
+    errorMessage: input.error,
+    nowMs: input.runCompletedAt ?? Date.now(),
+    getLocks: input.getLocks,
+  });
+  if (!fallback) return syncOutcome;
+  return recordUsageLimitFailure({
+    ...input,
+    error: {
+      status: 429,
+      resetAt: fallback.resetAtMs,
+      message: fallback.reason,
+    },
+  });
 }
 
 export function recordUsageLimitRunSucceeded(sessionId: string): void {

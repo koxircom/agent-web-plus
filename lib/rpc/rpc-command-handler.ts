@@ -121,7 +121,7 @@ import { findAskUserQuestion } from "../ask-user";
 import { readOmpFeaturesConfig } from "../omp-features-config";
 import { resolveMagicKeywordTurnPlan, setPendingMagicKeywordNotice } from "../magic-keywords";
 import { checkFallbackRevertTarget } from "../retry-fallback-chains";
-import { cancelUsageLimitRecovery, recordUsageLimitFailure, recordUsageLimitRunSucceeded } from "../usage-limit-recovery";
+import { cancelUsageLimitRecovery, recordUsageLimitFailureWithFallback, recordUsageLimitRunSucceeded } from "../usage-limit-recovery";
 import { cancelIdleCompactionSession, forgetIdleCompactionSession, noteIdleCompactionActivity, type IdleCompactionSessionHandle } from "../idle-compaction";
 
 import {
@@ -979,15 +979,15 @@ export async function executeRpcCommand(
           // A preflight rejection is returned by the POST itself. Only an
           // unexpected failure after acceptance needs the asynchronous event.
           if (preflightAccepted) {
-            try {
-              recordUsageLimitFailure({
-                sessionId: host.sessionId,
-                sessionFile: host.sessionFile || null,
-                runId: host.activePiRunId ?? requestId ?? `prompt-err-${Date.now()}`,
-                error,
-                runCompletedAt: Date.now(),
-              });
-            } catch { /* ignore */ }
+            void recordUsageLimitFailureWithFallback({
+              sessionId: host.sessionId,
+              sessionFile: host.sessionFile || null,
+              runId: host.activePiRunId ?? requestId ?? `prompt-err-${Date.now()}`,
+              error,
+              runCompletedAt: Date.now(),
+              provider: host.inner.model?.provider ?? null,
+              modelId: host.inner.model?.id ?? null,
+            }).catch(() => {});
             host.emit({
               type: "prompt_error",
               errorMessage: error instanceof Error ? error.message : String(error),
