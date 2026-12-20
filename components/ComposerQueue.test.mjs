@@ -61,7 +61,7 @@ test("composer adapters follow the semantic native host after refresh", () => {
  for(const name of ["03-session-cache-and-sync-engine", "04-sidebar-and-session-management", "05-composer-and-input-workflow", "06-chat-view-and-tool-cards", "07-kernel-scheduler-and-observers"]){
   const source=readFileSync(new URL(`../enhancements/modules/${name}.js`,import.meta.url),"utf8");
   assert.doesNotMatch(source,/closest\??\.?\(\??["']fieldset|querySelector\??\.?\(\??["']fieldset/);
-  assert.match(source,/data-pi-native-composer-host/);
+  assert.match(source,/Retired in v1\.22\.0|data-pi-native-composer-host/);
  }
 });
 

@@ -470,12 +470,17 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
    * recall/durable-draft handshake, never back to execute(). Flight and fsync
    * ownership cover admission and the gap before the native user receipt.
    * No age timeout: even an old live request retains its owner. */
+const PLAIN_ACCEPTED_STALE_MS = 10 * 60 * 1000;
+
   function recoverInterrupted(
     sid: string,
     isActive: (requestId: string) => boolean,
     fence?: {
       onlyDeadOrUnowned?: boolean;
       includeLegacyUnowned?: boolean;
+      includeStalePlainAccepted?: boolean;
+      stalePlainAcceptedMs?: number;
+      nowMs?: number;
       isOwnerAlive?: (owner: PromptRuntimeOwner) => boolean;
     },
   ): number {
@@ -483,13 +488,19 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
     // cross-process owner/Stop fence. An idle local wrapper is NOT that fence.
     // Serialize re-read, eligibility and recall with native commit/admission.
     // Pending/unconfirmed have no proof of non-consumption and remain intact.
+    const nowMs = fence?.nowMs ?? Date.now();
+    const staleMs = fence?.stalePlainAcceptedMs ?? PLAIN_ACCEPTED_STALE_MS;
     return withSessionLock(sid, () => {
       refreshSessionForRead(sid);
       let recovered = 0;
       for (const [requestId] of session(sid)) {
         const row = readFresh(sid, requestId);
-        if (!row || row.legacyUnverified || row.receipt.status !== "accepted"
-          || row.entryId || !["steer", "followUp"].includes(String(row.command?.streamingBehavior))) continue;
+        if (!row || row.legacyUnverified || row.receipt.status !== "accepted" || row.entryId) continue;
+        const isQueueItem = ["steer", "followUp"].includes(String(row.command?.streamingBehavior));
+        if (!isQueueItem) {
+          if (!fence?.includeStalePlainAccepted) continue;
+          if (typeof row.at !== "number" || nowMs - row.at < staleMs) continue;
+        }
         if (fence?.onlyDeadOrUnowned) {
           if (row.runtimeOwner) {
             if (row.runtimeOwner.epoch === proofOwner.epoch) continue;
@@ -822,6 +833,9 @@ export const recoverInterruptedPiPrompts = (
   fence?: {
     onlyDeadOrUnowned?: boolean;
     includeLegacyUnowned?: boolean;
+    includeStalePlainAccepted?: boolean;
+    stalePlainAcceptedMs?: number;
+    nowMs?: number;
     isOwnerAlive?: (owner: PromptRuntimeOwner) => boolean;
   },
 ) => store().recoverInterrupted(sid, isActive, fence);
@@ -844,6 +858,9 @@ export function recoverInterruptedPiPromptsOnBoot(options: {
   sessions: Array<{ id: string }>;
   isActive: (sessionId: string, requestId: string) => boolean;
   includeLegacyUnowned?: boolean;
+  includeStalePlainAccepted?: boolean;
+  stalePlainAcceptedMs?: number;
+  nowMs?: number;
   candidateHashes?: string[];
   isOwnerAlive?: (owner: PromptRuntimeOwner) => boolean;
 }): { scannedHashes: number; recoveredSessions: string[]; recoveredCount: number } {
@@ -864,6 +881,9 @@ export function recoverInterruptedPiPromptsOnBoot(options: {
         {
           onlyDeadOrUnowned: true,
           includeLegacyUnowned: options.includeLegacyUnowned ?? true,
+          includeStalePlainAccepted: options.includeStalePlainAccepted ?? false,
+          ...(options.stalePlainAcceptedMs !== undefined ? { stalePlainAcceptedMs: options.stalePlainAcceptedMs } : {}),
+          ...(options.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
           isOwnerAlive: options.isOwnerAlive ?? isSameHostPidAlive,
         },
       );

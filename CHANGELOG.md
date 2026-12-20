@@ -3,6 +3,17 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.4] - 2026-12-20
+
+### Fixed
+- P0 移除 app/error.tsx 自动 reload 与「应用版本已更新」全屏弹窗，改为极简内联重试/手动刷新兜底
+- public/sw.js activate 保留最近 2 代 pi-web-static-* 缓存，cacheFirst 仅缓存 HTTP 200 basic 响应
+- lib/prompt-delivery.ts 支持按需回收超时 (>10m) 且无存活 owner 的普通 accepted 历史回执（默认保守关闭）
+- lib/execution-engines/acp-engine.ts 在提前 end_turn 暂停 followUp 自动出队时向前端发送可见通知并刷新队列状态
+- 修复 5 条过期/失配历史单测，保持真实行为覆盖且不删测试
+- 为 acp-server-*.log 增加轻量节流轮转清理（保留活跃文件、7 天及最新 50 份上限）
+- 对齐 30140 与 30141 的 nas-command-guard.ts，并确认 ::highlight 查找高亮已保留在构建 CSS 中
+
 ## [1.52.3] - 2026-12-20
 
 ### Changed

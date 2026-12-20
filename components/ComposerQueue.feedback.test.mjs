@@ -17,12 +17,12 @@ test("real errors keep a single nonempty alert outside queue layout flow", () =>
   assert.match(source, /const errorMessage = \(reorderError \|\| bridge.errorMessage \|\| ""\)\.trim\(\)/);
   assert.match(source, /\{errorMessage && \([\s\S]*?role="alert" className="pi-enh-queue-feedback pi-enh-queue-error"/);
   assert.match(css, /\.pi-enh-queue-error\s*\{[^}]*position:\s*absolute/);
-  assert.match(css, /\.pi-enh-queue-list:empty\s*\{\s*display:\s*none/);
+  assert.match(css, /\.chat-composer-stack-list:empty\s*\{\s*display:\s*none/);
 });
 
 test("two-click deletion confirmation remains independent from removed feedback", () => {
   assert.match(source, /confirmation\?\.signature === signature && confirmation\.index === originalIdx/);
-  assert.match(source, /confirmTimer\.current = setTimeout\(\(\) => setConfirmation\(null\), 3500\)/);
+  assert.match(source, /confirmTimer\.current = setTimeout\(\(\) => setConfirmation\(null\), 4500\)/);
   assert.match(source, /confirming \? "再次点击确认删除" : "删除此排队消息"/);
 });
 

@@ -78,6 +78,59 @@ import { ensureAcpSharedEnvironment } from "./acp-shared-env";
 
 const execFileAsync = promisify(execFile);
 
+const ACP_LOG_PRUNE_INTERVAL_MS = 10 * 60 * 1000;
+const ACP_LOG_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const ACP_LOG_MAX_FILES = 50;
+let lastAcpLogPruneAt = 0;
+
+export async function pruneStaleAcpServerLogs(
+  logDir: string,
+  activeLogFile: string | null,
+  options?: { nowMs?: number; maxAgeMs?: number; maxFiles?: number; force?: boolean },
+): Promise<number> {
+  const nowMs = options?.nowMs ?? Date.now();
+  if (!options?.force && nowMs - lastAcpLogPruneAt < ACP_LOG_PRUNE_INTERVAL_MS) {
+    return 0;
+  }
+  lastAcpLogPruneAt = nowMs;
+  const maxAgeMs = options?.maxAgeMs ?? ACP_LOG_MAX_AGE_MS;
+  const maxFiles = options?.maxFiles ?? ACP_LOG_MAX_FILES;
+  let entries: string[];
+  try {
+    entries = (await readdir(logDir)).filter((name) => /^acp-server-.*\.log$/.test(name));
+  } catch {
+    return 0;
+  }
+  const activeResolved = activeLogFile ? resolve(activeLogFile) : null;
+  const files: Array<{ fullPath: string; mtimeMs: number }> = [];
+  for (const name of entries) {
+    const fullPath = join(logDir, name);
+    if (activeResolved && resolve(fullPath) === activeResolved) continue;
+    try {
+      const st = await stat(fullPath);
+      if (st.isFile()) files.push({ fullPath, mtimeMs: st.mtimeMs });
+    } catch {
+      // Skip vanished or unreadable files.
+    }
+  }
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  let removed = 0;
+  for (let i = 0; i < files.length; i += 1) {
+    const item = files[i];
+    const tooOld = nowMs - item.mtimeMs > maxAgeMs;
+    const overCap = i >= maxFiles;
+    if (!tooOld && !overCap) continue;
+    try {
+      await rm(item.fullPath, { force: true });
+      removed += 1;
+    } catch {
+      // Ignore files held open or concurrently removed.
+    }
+  }
+  return removed;
+}
+
+
 function normalizeAcpPromptText(text: string): string {
   return text.replace(/\s+/g, " ").trim();
 }
@@ -2413,7 +2466,13 @@ export class AcpRuntime {
             ? detectAcpPrematureBackgroundTurnEnd(this.assembler.messages, userEntryIndex)
             : { premature: false };
           if (prematureEndCheck.premature && this.followUpQueue.length > 0) {
-            console.warn("[acp-engine] " + this.id + ": held " + this.followUpQueue.length + " followUp(s) after premature end_turn (" + prematureEndCheck.reason + "). " + ACP_SYNC_EXECUTION_GUIDANCE);
+            const heldCount = this.followUpQueue.length;
+            console.warn("[acp-engine] " + this.id + ": held " + heldCount + " followUp(s) after premature end_turn (" + prematureEndCheck.reason + "). " + ACP_SYNC_EXECUTION_GUIDANCE);
+            this.emitQueueUpdate();
+            this.emit({
+              type: "error",
+              message: `检测到上一回合后台命令未结束，已暂停自动出队 ${heldCount} 条消息（可手动引导或发送）`,
+            });
           }
           const next = nativeSteerNext ?? this.steeringQueue.shift() ?? (prematureEndCheck.premature ? null : this.followUpQueue.shift()) ?? null;
           if (next) {
@@ -2556,6 +2615,7 @@ export class AcpRuntime {
       await mkdir(logDir, { recursive: true }).catch(() => {});
       logFile = join(logDir, `acp-server-awp-${randomUUID()}.log`);
       this.profileMcpLogFile = logFile;
+      void pruneStaleAcpServerLogs(logDir, logFile).catch(() => {});
     }
     const child = spawn(binaryPath, spawnArgsForSettings(settings, logFile), {
       env: buildAcpChildEnv(settings),

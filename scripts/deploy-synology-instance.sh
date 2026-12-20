@@ -245,6 +245,8 @@ elif command -v rsync >/dev/null 2>&1; then
   if [ -d "$TARGET/.next/cache" ]; then
     rm -rf "$TARGET/.next/cache"
   fi
+  # Keep rsync --delete clean on disk; previous static chunk generations are retained
+  # client-side by public/sw.js (RETAINED_PREVIOUS_STATIC_CACHES=2) to avoid unbounded chunk buildup.
   echo "SYNC_MODE: rsync -a --delete --checksum --human-readable --stats"
   RSYNC_OUT="$(rsync -a --delete --checksum --human-readable --stats \
     --exclude='/.git' \
