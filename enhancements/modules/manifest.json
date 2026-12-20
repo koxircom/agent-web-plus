@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "edition": "koxir-standalone-1.52.8",
-  "version": "1.52.8",
+  "edition": "koxir-standalone-1.52.9",
+  "version": "1.52.9",
   "retired": true,
   "runtimeMode": "native-ts",
   "optionalAssets": {

@@ -103,6 +103,28 @@ export function clearQueueRecalledIdentities(sessionId?: string): void {
   recalledQueueIdentities.clear();
 }
 
+/** Drop recalled text paragraphs that already exist verbatim in the target draft
+ * so repeated cross-device recall/edit loops never stack duplicate copies. */
+export function dedupeRecalledTextAgainstDraft(recalledText: string, existingDraft: string): string {
+  const trimmedRecalled = recalledText.trim();
+  if (!trimmedRecalled) return "";
+  const trimmedExisting = existingDraft.trim();
+  if (!trimmedExisting) return recalledText;
+  const existingBlocks = new Set(
+    trimmedExisting
+      .split(/\n{2,}/)
+      .map((block) => block.trim())
+      .filter(Boolean),
+  );
+  const kept = recalledText
+    .split(/\n{2,}/)
+    .filter((block) => {
+      const trimmed = block.trim();
+      return trimmed.length > 0 && !existingBlocks.has(trimmed);
+    });
+  return kept.join("\n\n");
+}
+
 /** Claim synchronously, merge only unclaimed entries, and acknowledge only
  * after draft persistence succeeds. A lost ACK remains retryable. */
 export async function restoreRecalledPrompts(
@@ -132,9 +154,15 @@ export async function restoreRecalledPrompts(
   });
   try {
     if (entries.length) {
-      const text = entries.map(entry => entry.text).filter(text => text.trim()).join("\n\n");
+      const existingDraft = getDraft(key);
+      const rawText = entries.map(entry => entry.text).filter(text => text.trim()).join("\n\n");
       const images = entries.flatMap(entry => (entry.images ?? []).map(toRecalledAttachedImage));
-      if (images.length + (getDraft(key)?.images.length ?? 0) > MAX_ATTACHED_IMAGES) throw new Error("召回图片超过上限，原消息仍已保留");
+      // Preserve text paired with distinct attachments, but skip duplicate text-only recalls
+      // so repeated cross-device edit/send/recall loops never stack identical paragraphs.
+      const text = images.length > 0
+        ? rawText
+        : dedupeRecalledTextAgainstDraft(rawText, existingDraft?.value ?? "");
+      if (images.length + (existingDraft?.images.length ?? 0) > MAX_ATTACHED_IMAGES) throw new Error("召回图片超过上限，原消息仍已保留");
       if (text.trim() || images.length) restore(text, images.length ? images : undefined, key);
       for (const entry of entries) {
         if (entry.requestId) markQueueIdentityRecalled(payload.sessionId, undefined, entry.requestId);

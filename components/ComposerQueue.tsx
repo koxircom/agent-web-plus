@@ -3,7 +3,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { queueBackupPresentation } from "@/lib/queue-backup-presentation";
-import type { PendingPromptSubmission } from "@/lib/prompt-submissions";
+import { discardPromptSubmission, releasePromptSubmission, type PendingPromptSubmission } from "@/lib/prompt-submissions";
 import type { QueuedMessages } from "@/hooks/useAgentSession";
 import { isQueueIdentityRecalled, type RecalledPromptRestoration } from "@/lib/queue-recall-client";
 import { isOptimisticSteerActive, subscribeOptimisticSteers } from "@/lib/optimistic-steer-store";
@@ -230,6 +230,37 @@ export function ComposerQueue({
   const signature = JSON.stringify([sessionId, entries, nativeIds]);
 
   const [reorderError, setReorderError] = useState<string | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const backupBusyRef = useRef(false);
+  const isRecoverableBackupRow = (backup?: PendingPromptSubmission): backup is PendingPromptSubmission =>
+    Boolean(backup && (backup.status === "recalled" || backup.status === "unconfirmed" || backup.status === "uncertain"));
+  const recallBackupEntry = async (backup: PendingPromptSubmission) => {
+    if (backupBusyRef.current) return;
+    backupBusyRef.current = true;
+    setBackupBusy(true);
+    setReorderError(null);
+    try {
+      if (!onRestoreRecall) throw new Error("草稿恢复入口暂不可用，原文已保留");
+      await onRestoreRecall({
+        sessionId: backup.sessionId,
+        targetDraftKey: backup.sessionId,
+        entries: [
+          {
+            requestId: backup.requestId,
+            ...(backup.clientAttemptId ? { clientAttemptId: backup.clientAttemptId } : {}),
+            text: backup.message,
+            images: backup.images,
+          },
+        ],
+      });
+      releasePromptSubmission(backup.requestId, backup.sessionId, backup.clientAttemptId);
+    } catch (err) {
+      setReorderError((err as Error)?.message || "回填草稿失败，原文已保留");
+    } finally {
+      backupBusyRef.current = false;
+      setBackupBusy(false);
+    }
+  };
 
   // Direct native queue bridge without DOM events
   const bridge = useComposerQueueBridge({
@@ -675,6 +706,23 @@ export function ComposerQueue({
   ));
 
   const remove = (originalIdx: number) => {
+    const targetRow = rows[originalIdx];
+    const recoverableBackup = isRecoverableBackupRow(targetRow?.backup) ? targetRow.backup : null;
+    if (recoverableBackup) {
+      if (backupBusyRef.current || bridge.busy || pendingReorder) return;
+      if (confirmTimer.current) clearTimeout(confirmTimer.current);
+      if (confirmation?.signature === signature && confirmation.index === originalIdx) {
+        setConfirmation(null);
+        const discarded = discardPromptSubmission(recoverableBackup.requestId, sessionId);
+        if (!discarded) {
+          releasePromptSubmission(recoverableBackup.requestId, sessionId, recoverableBackup.clientAttemptId);
+        }
+      } else {
+        setConfirmation({ signature, index: originalIdx });
+        confirmTimer.current = setTimeout(() => setConfirmation(null), 4500);
+      }
+      return;
+    }
     if (!actionsEnabled || !bridge.enabled || bridge.busy) return;
     if (confirmTimer.current) clearTimeout(confirmTimer.current);
     if (confirmation?.signature === signature && confirmation.index === originalIdx) {
@@ -741,18 +789,20 @@ export function ComposerQueue({
             entry.backup?.status === "recalled" ||
             entry.backup?.status === "unconfirmed" ||
             entry.backup?.status === "uncertain";
-          const isPendingAction = !!pendingReorder || bridge.busy;
+          const isPendingAction = !!pendingReorder || bridge.busy || backupBusy;
+          const recoverableBackup = isRecoverableBackupRow(entry.backup) ? entry.backup : null;
           const disabled =
             entry.pending ||
             delivery?.status === "unknown" ||
             !actionsEnabled ||
             !bridge.enabled ||
             isPendingAction;
-          const canDeleteOrRecall =
-            !entry.pending &&
-            actionsEnabled &&
-            bridge.enabled &&
-            !isPendingAction;
+          const canDeleteOrRecall = recoverableBackup
+            ? !isPendingAction
+            : !entry.pending &&
+              actionsEnabled &&
+              bridge.enabled &&
+              !isPendingAction;
           const isMenuOpen = menu !== null;
           const sortable =
             queueActionsAvailable &&
@@ -986,7 +1036,10 @@ export function ComposerQueue({
                   className="pi-enh-queue-text"
                   disabled={!canDeleteOrRecall}
                   title={`点击移回输入框编辑：${entry.text || "图片消息"}`}
-                  onClick={() => void bridge.action("recall", originalIndex)}
+                  onClick={() => {
+                    if (recoverableBackup) void recallBackupEntry(recoverableBackup);
+                    else void bridge.action("recall", originalIndex);
+                  }}
                 >
                   {entry.text || (images.length ? "" : "图片消息")}
                 </button>
@@ -1011,7 +1064,10 @@ export function ComposerQueue({
                       aria-label={`回填草稿第 ${renderIndex + 1} 条排队消息`}
                       title="移回输入框恢复编辑，不会自动重发"
                       disabled={!canDeleteOrRecall}
-                      onClick={() => void bridge.action("recall", originalIndex)}
+                      onClick={() => {
+                        if (recoverableBackup) void recallBackupEntry(recoverableBackup);
+                        else void bridge.action("recall", originalIndex);
+                      }}
                     >
                       <QueueIcon kind="edit" />
                       <span>回填草稿</span>

@@ -3,6 +3,16 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.9] - 2026-12-20
+
+### Fixed
+- **修复跨端反复编辑/召回排队消息导致输入框重复累加**：`lib/queue-recall-client.ts` 新增 `dedupeRecalledTextAgainstDraft()`，在 `restoreRecalledPrompts()` 回填前过滤已存在于当前会话草稿中的相同段落（保留 `mergeRestoredSubmissionText` 原有拼接语义不变），避免 Apple 端反复撤回重发后 Windows 输入框堆积多份相同文本。
+- **修复模型与思考档位胶囊双层焦点框**：`app/composer.css` 移除 `.chat-composer-control-capsule` 内层按钮的默认 `:focus-visible` 白色轮廓与阴影，仅保留外层单层细腻蓝框（`1.5px`，`outline-offset: 1px`），消除白+蓝双圈重叠。
+- **修复中断/重启后「发送待确认 / 重启未发出」备份队列项按钮永久禁用卡死**：`components/ComposerQueue.tsx` 将 `recalled` / `unconfirmed` / `uncertain` 备份行从硬编码 `pending: true` 锁死中解耦，允许直接点击「回填草稿」（调用 `onRestoreRecall` 去重回填并释放本地备份）或两段点击「删除」（调用 `discardPromptSubmission` / `releasePromptSubmission`），避免僵尸条目永远发送不出也删不掉。
+
+### Tests
+- 新增 `tests/v1529-queue-dedupe-focus-recovery.test.mjs`。
+
 ## [1.52.8] - 2026-12-20
 
 ### Changed
