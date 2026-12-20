@@ -3,6 +3,15 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.21] - 2026-12-20
+
+### Added
+- **Antigravity ACP 双 Profile 并存切换**：`acp-settings.json` 新增向后兼容的 `profiles[]` 与 `activeProfileId` 字段，每个 Profile 独立维护 `binaryPath`、`homeDir`、`permissionPolicy`、`sandbox`、`defaultModel`，切换时自动同步顶层运行字段、清空发现缓存并重启探测，避免「Antigravity 容器」与「Antigravity Windows 本机」会话库相互覆盖。
+- **极简环境切换按钮**：`设置 → 执行引擎 → Antigravity` 在配置多个 Profile 时内联展示切换按钮组，一键在容器与 Windows 本机官方 `agy.exe acp --stdio` 之间切换。
+
+### Tests
+- 扩充 `lib/execution-engines/acp-settings.test.mjs` 校验双 Profile 切换、独立参数保持与非法 ID 拒绝。
+
 ## [1.52.20] - 2026-12-20
 
 ### Fixed

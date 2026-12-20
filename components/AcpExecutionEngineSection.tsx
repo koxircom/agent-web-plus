@@ -8,8 +8,20 @@ import { splitCompositeAcpModelId } from "@/lib/execution-engines/acp-projection
 
 type AcpPermissionPolicy = "ask" | "accept-edits" | "bypass";
 
+interface AcpProfile {
+  id: string;
+  name: string;
+  binaryPath: string;
+  homeDir: string;
+  permissionPolicy: AcpPermissionPolicy;
+  sandbox: boolean;
+  defaultModel: string;
+}
+
 interface AcpPublicSettings {
   enabled: boolean;
+  activeProfileId?: string;
+  profiles?: AcpProfile[];
   binaryPath: string;
   homeDir: string;
   permissionPolicy: AcpPermissionPolicy;
@@ -246,6 +258,32 @@ export function AcpExecutionEngineSection({
           onChange={(enabled) => void savePatch({ enabled }, enabled ? "已启用 Antigravity" : "已停用 Antigravity")}
         />
       </div>
+
+      {settings.profiles && settings.profiles.length > 0 && (
+        <div
+          role="group"
+          aria-label="Antigravity 运行环境"
+          data-testid="acp-profile-switcher"
+          style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 6, marginBottom: 12 }}
+        >
+          {settings.profiles.map((profile) => {
+            const active = profile.id === settings.activeProfileId;
+            return (
+              <ConfigButton
+                key={profile.id}
+                size="small"
+                variant={active ? "primary" : "secondary"}
+                aria-pressed={active}
+                disabled={busy || loading || active}
+                title={`${profile.binaryPath} · ${profile.homeDir}`}
+                onClick={() => void savePatch({ activeProfileId: profile.id }, `已切换至「${profile.name}」`)}
+              >
+                {profile.name}
+              </ConfigButton>
+            );
+          })}
+        </div>
+      )}
 
       {error && <div role="alert" style={{ marginBottom: 10, fontSize: 12, color: "var(--settings-danger, #dc2626)", overflowWrap: "anywhere" }}>{error}</div>}
       {notice && <div role="status" style={{ marginBottom: 10, fontSize: 12, color: "var(--settings-success, #15803d)" }}>{notice}</div>}
