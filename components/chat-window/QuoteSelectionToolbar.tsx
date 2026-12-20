@@ -17,6 +17,51 @@ export interface QuotedSelectionState {
   sourceEntryId?: string;
 }
 
+export interface MessageSelectionSnapshot {
+  text: string;
+  range: Range;
+  rect: DOMRect;
+  sourceEntryId?: string;
+}
+
+/**
+ * Ctrl+L quotes the current message selection. It is handled in-page on capture
+ * so the browser default (focus address bar) is prevented where the host allows
+ * page shortcuts; no visible shortcut hint is rendered on the toolbar.
+ */
+export function isQuoteSelectionShortcut(event: Pick<KeyboardEvent, "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "isComposing" | "keyCode">): boolean {
+  if (event.isComposing || event.keyCode === 229) return false;
+  if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false;
+  return event.key?.toLowerCase() === "l" || event.code === "KeyL";
+}
+
+export function readMessageSelection(root: HTMLDivElement | null): MessageSelectionSnapshot | null {
+  if (!root) return null;
+  const selection = window.getSelection();
+  const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
+  if (!selection || selection.isCollapsed || !range || !root.contains(range.commonAncestorContainer)) return null;
+  const selectedElement = range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+    ? range.commonAncestorContainer as Element
+    : range.commonAncestorContainer.parentElement;
+  if (selectedElement?.closest("input, textarea, [contenteditable='true'], .pi-enh-annotation-editor, .pi-enh-annotation-list")) return null;
+  const text = selection.toString().trim();
+  const rect = range.getBoundingClientRect();
+  if (!text || (!rect.width && !rect.height)) return null;
+  const ancestor = range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
+    ? range.commonAncestorContainer as Element
+    : range.commonAncestorContainer.parentElement;
+  const start = range.startContainer.nodeType === Node.ELEMENT_NODE
+    ? range.startContainer as Element
+    : range.startContainer.parentElement;
+  const end = range.endContainer.nodeType === Node.ELEMENT_NODE
+    ? range.endContainer as Element
+    : range.endContainer.parentElement;
+  const sourceEntryId = [ancestor, start, end]
+    .map((element) => element?.closest<HTMLElement>("[data-message-role=\"assistant\"]")?.dataset.entryId)
+    .find((entryId): entryId is string => Boolean(entryId));
+  return { text, range: range.cloneRange(), rect, sourceEntryId };
+}
+
 export function useChatWindowMobileBlankTap({
   sessionId,
   newSessionDraftKey,
@@ -213,40 +258,13 @@ export function useChatWindowQuoteAndSelection({
       clearSelection();
       return;
     }
-    const selection = window.getSelection();
-    const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-    const root = messageContentRef.current;
-    if (!selection || selection.isCollapsed || !range || !root || !root.contains(range.commonAncestorContainer)) {
+    const snapshot = readMessageSelection(messageContentRef.current);
+    if (!snapshot) {
       clearSelection();
       return;
     }
-    const selectedElement = range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
-      ? range.commonAncestorContainer as Element
-      : range.commonAncestorContainer.parentElement;
-    if (selectedElement?.closest("input, textarea, [contenteditable='true'], .pi-enh-annotation-editor, .pi-enh-annotation-list")) {
-      clearSelection();
-      return;
-    }
-    const text = selection.toString().trim();
-    const rect = range.getBoundingClientRect();
-    if (!text || (!rect.width && !rect.height)) {
-      clearSelection();
-      return;
-    }
-    const clonedRange = range.cloneRange();
+    const { text, range: clonedRange, rect, sourceEntryId } = snapshot;
     quotedRangeRef.current = clonedRange;
-    const ancestor = range.commonAncestorContainer.nodeType === Node.ELEMENT_NODE
-      ? range.commonAncestorContainer as Element
-      : range.commonAncestorContainer.parentElement;
-    const start = range.startContainer.nodeType === Node.ELEMENT_NODE
-      ? range.startContainer as Element
-      : range.startContainer.parentElement;
-    const end = range.endContainer.nodeType === Node.ELEMENT_NODE
-      ? range.endContainer as Element
-      : range.endContainer.parentElement;
-    const sourceEntryId = [ancestor, start, end]
-      .map((element) => element?.closest<HTMLElement>("[data-message-role=\"assistant\"]")?.dataset.entryId)
-      .find((entryId): entryId is string => Boolean(entryId));
     const detail = { text, range: clonedRange, rect, sourceEntryId };
     window.dispatchEvent(new CustomEvent("pi-web:native-selection-change", { detail }));
     setQuotedSelection({
@@ -479,6 +497,45 @@ export function useChatWindowQuoteAndSelection({
     closeQuotedSelection();
   }, [quotedSelection, closeQuotedSelection]);
 
+  const quoteSelectionFromKeyboard = useCallback((event: KeyboardEvent) => {
+    if (!isQuoteSelectionShortcut(event) || quoteInputOpen) return false;
+    const quickQuote = isEnhancementPluginEnabled("quick-quote");
+    if (!quickQuote && !quoteSelectionEnabled) return false;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest?.("input, textarea, [contenteditable='true'], .pi-enh-annotation-editor, .pi-enh-annotation-list, dialog[open], .settings-dialog-backdrop, .pi-enh-modal-backdrop")) return false;
+    if (document.querySelector('dialog[open], .settings-dialog-backdrop, .pi-enh-modal-backdrop')) return false;
+    const snapshot = readMessageSelection(messageContentRef.current);
+    if (!snapshot) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation?.();
+    if (quickQuote) {
+      window.dispatchEvent(new CustomEvent("pi-web:native-selection-action", {
+        detail: { action: "quote", text: snapshot.text, range: snapshot.range, rect: snapshot.rect },
+      }));
+      closeQuotedSelection();
+    } else {
+      chatInputRef?.current?.insertText(buildQuotedSelection(
+        snapshot.text,
+        t("chat.quoteIntro"),
+        t("chat.quoteQuestion"),
+      ));
+      window.getSelection()?.removeAllRanges();
+      closeQuotedSelection();
+    }
+    return true;
+  }, [chatInputRef, closeQuotedSelection, messageContentRef, quoteInputOpen, quoteSelectionEnabled, t]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      quoteSelectionFromKeyboard(event);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [quoteSelectionFromKeyboard]);
+
   const askSelectionInNewChat = useCallback(async (prompt: string) => {
     const sourceSessionId = sessionIdRef.current ?? sessionId;
     if (quoteSubmitting || !prompt.trim() || !quotedSelection?.sourceEntryId || !sourceSessionId || !onAskInNewChat || isCodexSession || executionEngine === "acp" || sourceSessionId.startsWith("acp:")) return;
@@ -632,6 +689,7 @@ export function QuoteSelectionToolbar({
                   className="pi-enh-quote-btn"
                   title="打开引用注释编辑框"
                   aria-label="添加引用注释"
+                  aria-keyshortcuts="Control+L"
                   onPointerDown={(event) => event.preventDefault()}
                   onClick={() => runQuickQuoteAction("quote")}
                 >引用</button>
