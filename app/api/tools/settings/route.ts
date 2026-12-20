@@ -2,20 +2,25 @@ import { NextResponse } from "next/server";
 import type { McpErrorResponse, McpRefusalReason, ToolSettingsResponse } from "@/lib/api-types";
 import {
   CODEMODE_INLINE_BUDGET_MAX,
+  codemodeInlineBudgetOf,
+  codemodeModeOf,
+  codemodePreferenceOf,
   isCodemodeInlineBudget,
   isCodemodeMode,
   isCodemodePreference,
-  readCodemodePreference,
-  readCodemodeSettings,
   writeCodemodeInlineBudget,
   writeCodemodeMode,
   writeCodemodePreference,
 } from "@/lib/codemode-settings";
+import { defaultToolEntries, getGlobalSettingsPath, readGlobalSettings } from "@/lib/global-settings-file";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import {
-  readPowerShellToolEnabled,
+  builtinToolsOf,
+  isPowerShellToolEnabled,
+  writeBuiltinTools,
   writePowerShellToolEnabled,
 } from "@/lib/powershell-settings";
+import { SETTINGS_BUILTIN_TOOLS } from "@/lib/tool-presets";
 
 export const dynamic = "force-dynamic";
 
@@ -27,7 +32,7 @@ export const dynamic = "force-dynamic";
 // Every refusal carries a `reason` code the panel translates, beside the
 // English `error` it shows only as the diagnostic of an `internal` failure.
 
-const CHANGES = ["enabled", "codemode", "codemodeMode", "codemodeInlineBudget"] as const;
+const CHANGES = ["enabled", "builtinTools", "codemode", "codemodeMode", "codemodeInlineBudget"] as const;
 
 function refusal(status: number, reason: McpRefusalReason, error: string) {
   return NextResponse.json({ error, reason } satisfies McpErrorResponse, { status });
@@ -38,12 +43,18 @@ function errorResponse(error: unknown) {
 }
 
 async function readToolSettings(): Promise<ToolSettingsResponse> {
-  // One after the other: each takes the file lock, and a reader that finds it
-  // held backs off for about a second.
-  const powerShellEnabled = await readPowerShellToolEnabled();
-  const codemode = await readCodemodePreference();
-  const { mode: codemodeMode, inlineBudget: codemodeInlineBudget } = await readCodemodeSettings();
-  return { isWindows: process.platform === "win32", powerShellEnabled, codemode, codemodeMode, codemodeInlineBudget };
+  return readGlobalSettings(getGlobalSettingsPath(), (settings) => {
+    const rawEntries = defaultToolEntries(settings);
+    const shellPath = typeof settings.shellPath === "string" ? settings.shellPath : undefined;
+    return {
+      isWindows: process.platform === "win32",
+      powerShellEnabled: isPowerShellToolEnabled(rawEntries, { platform: process.platform, shellPath }),
+      builtinTools: builtinToolsOf(rawEntries, process.platform),
+      codemode: codemodePreferenceOf(rawEntries),
+      codemodeMode: codemodeModeOf(settings),
+      codemodeInlineBudget: codemodeInlineBudgetOf(settings),
+    };
+  });
 }
 
 export async function GET() {
@@ -71,9 +82,22 @@ export async function PUT(req: Request) {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     return refusal(400, "invalid-request", "Expected a JSON object");
   }
-  const changes = body as { enabled?: unknown; codemode?: unknown; codemodeMode?: unknown; codemodeInlineBudget?: unknown };
+  const changes = body as { enabled?: unknown; builtinTools?: unknown; codemode?: unknown; codemodeMode?: unknown; codemodeInlineBudget?: unknown };
   if (CHANGES.filter((key) => key in changes).length !== 1) {
-    return refusal(400, "invalid-request", "Send one of enabled (PowerShell), codemode, codemodeMode or codemodeInlineBudget");
+    return refusal(400, "invalid-request", "Send one of enabled (PowerShell), builtinTools, codemode, codemodeMode or codemodeInlineBudget");
+  }
+
+  if ("builtinTools" in changes) {
+    const tools = changes.builtinTools;
+    if (!Array.isArray(tools) || !tools.every((name) => SETTINGS_BUILTIN_TOOLS.includes(name))) {
+      return refusal(400, "invalid-request", `builtinTools must list names from ${SETTINGS_BUILTIN_TOOLS.join(", ")}`);
+    }
+    try {
+      await writeBuiltinTools(tools);
+      return NextResponse.json(await readToolSettings());
+    } catch (error) {
+      return errorResponse(error);
+    }
   }
 
   if ("codemodeMode" in changes) {

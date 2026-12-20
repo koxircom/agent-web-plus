@@ -1,16 +1,16 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
-const source = fs.readFileSync(path.join(__dirname, '../modules/03-session-cache-and-sync-engine.js'), 'utf8');
-const from = source.indexOf('  async function cachedSessionFetch(');
-const to = source.indexOf('  function navigateSessionWithoutRsc(', from);
-assert(from >= 0 && to > from);
+const { createJiti } = require('jiti');
+
+const jiti = createJiti(__filename, { tsconfigPaths: true });
+const { cachedSessionFetch } = jiti(path.join(__dirname, '../../lib/native-session-navigation-engine.ts'));
+
 function fixture() {
   const requests = [];
-  const ctx = {
+  const deps = {
+    window: { location: { href: 'http://localhost/' } },
     baseFetch: async (input, init) => { requests.push({ input, init }); return { live: true }; },
     isPluginEnabled: () => true,
     isPrimarySessionDetailUrl: () => false,
@@ -20,9 +20,7 @@ function fixture() {
     isChatSessionRunning: () => false,
     createCachedResponse: () => ({ cached: true }),
   };
-  vm.createContext(ctx);
-  vm.runInContext(source.slice(from, to) + '\nthis.read = cachedSessionFetch;', ctx);
-  return { read: ctx.read, requests };
+  return { read: (input, init) => cachedSessionFetch(input, init, deps), requests };
 }
 test('live interaction reads bypass an idle session cache and preserve cancellation options', async () => {
   const f = fixture(), controller = new AbortController();
@@ -35,12 +33,11 @@ test('live interaction reads bypass an idle session cache and preserve cancellat
   }
   assert.equal(f.requests.length, 2);
 });
-test('ordinary idle-state reads keep their existing cache contract', async () => {
+test('agent reads do not substitute unrelated idle state for the server response', async () => {
   const f = fixture();
-  for (const url of ['/api/agent/session', '/api/agent/session?interactions=0']) {
-    assert.equal((await f.read(url, { cache: 'no-store' })).cached, true);
-  }
-  assert.equal(f.requests.length, 0);
+  assert.equal((await f.read('/api/agent/session')).live, true);
+  assert.equal((await f.read('/api/agent/session?interactions=0')).live, true);
+  assert.equal(f.requests.length, 2);
 });
 
 test('prompt receipts bypass idle-state substitution and preserve the original request', async () => {

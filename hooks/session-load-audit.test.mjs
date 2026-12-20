@@ -3,10 +3,10 @@ import {createSessionLoadDeadline,SESSION_LOAD_TIMEOUT_ERROR,SESSION_LOAD_CHANGI
 import {preservePendingUserMessage,preserveLiveUserMessages,bindUserHistoryIdentities} from '../lib/prompt-recovery.ts';
 // Execute only the real loadSession callback, with controllable fetch/state.
 const source=readFileSync(new URL('./useAgentSession.ts',import.meta.url),'utf8');
-const code=stripTypeScriptTypes(source.slice(source.indexOf('  const loadSession = useCallback'),source.indexOf('  const loadContext = useCallback')))+'\nloadSession';
+const code=stripTypeScriptTypes(source.slice(source.indexOf('  const loadSession = useCallback'),source.indexOf('  loadSessionBridgeRef.current = loadSession;')))+'\nloadSession';
 const response=(sid,leaf)=>({ok:true,status:200,json:async()=>({sessionId:sid,leafId:leaf,context:{messages:[leaf],entryIds:[leaf],oldestEntryId:leaf,hasMore:false,thinkingLevel:'off'}})});
 function harness(){let epoch=0;const pending=[],state={loading:false,error:null,history:null,messages:[]},ref=current=>({current});
- const scope={executionEngine:'pi',historyNoticeViewRef:ref({generation:0}),setHistoryPageNotice:()=>{},loadFlightSignalsRef:ref(new WeakMap()),cancelBackgroundSessionPreload:()=>{},getSessionViewSnapshot:()=>null,queuedMessagesRef:ref({}),useCallback:f=>f,isSessionMemoryCacheEnabled:()=>false,getSessionEpoch:()=>epoch,bumpSessionEpoch:()=>++epoch,isEpochFresh:(_,e)=>e===epoch,
+  const scope={executionEngine:'pi',observeNativeTaskStart:()=>{},recordNativeTaskTiming:()=>{},NATIVE_STATE_HEADERS:{},agentRunningRef:ref(false),stopRequestedRef:ref(false),bashRunningRef:ref(false),sdkAgentActiveRef:ref(false),rpcPromptPendingRef:ref(false),eventStreamGraceTimerRef:ref(null),setAgentRunning:()=>{},setAgentPhase:()=>{},dispatch:()=>{},setContextUsageUnavailable:()=>{},setExtensionStatuses:()=>{},setExtensionWidgets:()=>{},setQueuedMessages:()=>{},normalizeQueuedMessages:q=>q,setAutoCompactionEnabled:()=>{},assistantRunIdentityFor:()=>null,historyNoticeViewRef:ref({generation:0}),setHistoryPageNotice:()=>{},loadFlightSignalsRef:ref(new WeakMap()),cancelBackgroundSessionPreload:()=>{},getSessionViewSnapshot:()=>null,queuedMessagesRef:ref({}),useCallback:f=>f,isSessionMemoryCacheEnabled:()=>false,getSessionEpoch:()=>epoch,bumpSessionEpoch:()=>++epoch,isEpochFresh:(_,e)=>e===epoch,
  sessionHookMountedRef:ref(true),sessionIdRef:ref('s'),latestLoadRequestRef:ref(null),loadFlightsRef:ref(new Map()),
  preservePendingUserMessage,preserveLiveUserMessages,bindUserHistoryIdentities,optimisticUserMessageRef:ref(null),getSessionWireBaseline:()=>null,dataRef:ref(null),messagesRef:ref([]),entryIdsRef:ref([]),historyCursorRef:ref(null),hasEarlierMessagesRef:ref(false),
  buildSessionSyncUrl:({sessionId})=>'/history/'+sessionId,fetch:(url,init)=>new Promise((resolve,reject)=>{pending.push({url,init,resolve,reject});if(init.signal.aborted)reject(init.signal.reason);else init.signal.addEventListener('abort',()=>reject(init.signal.reason),{once:true})}),
@@ -14,7 +14,7 @@ function harness(){let epoch=0;const pending=[],state={loading:false,error:null,
  sessionToolsPinnedRef:ref(false),CONFIGURED_TOOL_PRESET:'configured',setToolPresetState:()=>{},modelSwitchPendingRef:ref(false),setCurrentModelOverride:()=>{},setCurrentThinkingOverride:()=>{},setError:e=>state.error=e,syncLiveModel:()=>{},
  isAbortError:e=>e?.name==='AbortError',queueMicrotask,console,historySyncOwnerRef:ref(null),historyRecoveryTimerRef:ref(null),historyRecoveryPendingDirtySidRef:ref(null),setHistorySyncing:()=>{},beginConnectionAttempt:()=>({headers:{},success:()=>{},fail:()=>{}}),
  assistantRunIdentityRef:ref(null),activeLeafIdRef:ref(null),promptRunIdRef:ref(null),preserveLiveAssistantMessages:m=>m,currentModelOverrideRef:ref(null),getPresetFromToolNames:()=>'configured',eventConnectionRef:ref(null),asConcreteThinkingLevel:l=>l,setLiveThinkingLevel:()=>{},clearSessionViewCache:()=>{},setContextUsage:()=>{},setSessionViewSnapshot:()=>{},markSessionResidentFresh:()=>{},waitForSessionPreload:async()=>{},isSessionResidentFresh:()=>false,readSessionWireDisk:async()=>null,setSessionWireBaseline:()=>{},deleteSessionWireBaseline:()=>{},viewMatchesBaseline:()=>true,setQueueSyncStatus:()=>{},agentStateRevisionRef:ref(0),
- createSessionLoadDeadline:signal=>createSessionLoadDeadline(signal,50),SESSION_LOAD_TIMEOUT_ERROR,SESSION_LOAD_CHANGING_ERROR,clearTimeout,setTimeout,AbortController,AbortSignal,DOMException};
+ createSessionLoadDeadline:signal=>createSessionLoadDeadline(signal,50),SESSION_LOAD_TIMEOUT_ERROR,SESSION_LOAD_CHANGING_ERROR,clearTimeout,setTimeout,AbortController,AbortSignal,DOMException,TextDecoder};
  return{load:vm.runInNewContext(code,scope),pending,state,scope,invalidate:()=>epoch++};}
 
 test('hanging real load callback times out with supplied caller signal, exposes error, then manual retry succeeds',async()=>{
@@ -87,4 +87,25 @@ test('a state fetch that ignores abort cannot update state after its independent
  await new Promise(r=>setTimeout(r,70));await request;assert.equal(h.state.history.leafId,'history');
  h.pending[1].resolve({ok:true,status:200,json:async()=>({running:true,state:{extensionStatuses:['late']}})});await new Promise(r=>setImmediate(r));
  assert.equal(h.state.history.leafId,'history');assert.equal(h.state.error,null);
+});
+
+test('a repeated history conflict displays the server reason without losing the retry', async()=>{
+ const h=harness(),request=h.load('s',true,false,{force:true});
+ h.pending[0].resolve({ok:false,status:409,json:async()=>({error:'snapshot changed'})});
+ await new Promise(r=>setImmediate(r));
+ h.pending[1].resolve(new Response(JSON.stringify({error:'找不到会话历史文件，请检查原始记录或备份'}),{status:409}));
+ await request;
+ assert.equal(h.pending.length,2);assert.match(h.state.error,/找不到会话历史文件，请检查原始记录或备份$/);
+});
+
+test('a non-JSON error response falls back to its HTTP status', async()=>{
+ const h=harness(),request=h.load('s',true,false,{force:true});
+ h.pending[0].resolve(new Response('not json',{status:502}));
+ await request;assert.match(h.state.error,/HTTP 502$/);
+});
+
+test('an oversized error response falls back without displaying its contents', async()=>{
+ const h=harness(),request=h.load('s',true,false,{force:true});
+ h.pending[0].resolve(new Response(JSON.stringify({error:'x'.repeat(10000)}),{status:502}));
+ await request;assert.match(h.state.error,/HTTP 502$/);
 });

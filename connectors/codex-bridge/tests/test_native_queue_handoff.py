@@ -11,6 +11,7 @@ from bridge.features.sessions.side_chat import SideChatError
 
 SID='01901234-5678-7000-8000-000000000001'
 SUB='01901234-5678-7000-8000-000000000002'
+NEW_SID='01901234-5678-7000-8000-000000000004'
 class NativeHandoffTests(unittest.TestCase):
     def setUp(self):
         from test_shared_bridge import SharedBridgeTests
@@ -108,8 +109,28 @@ class NativeHandoffTests(unittest.TestCase):
         bridge.records['creations']={};bridge._history_backend=lambda:self.backend;self.backend.start=lambda:None
         bridge.runtime=Mock();bridge._validated_rollout_path=lambda *_:None;bridge._start_queue=lambda _:None
         original=self.backend.request
-        self.backend.request=lambda method,params,timeout=30:({'thread':{'id':SID,'cwd':self.temp.name},'model':'model'} if method=='thread/start' else original(method,params,timeout))
+        self.backend.request=lambda method,params,timeout=30:({'thread':{'id':NEW_SID,'cwd':self.temp.name},'model':'model'} if method=='thread/start' else original(method,params,timeout))
         result=bridge.create_chat('p','共享新会话','01901234-5678-7000-8000-000000000003')
-        self.assertEqual(result['id'],SID);self.assertEqual(bridge.records['threads'][SID]['runtime'],'history');bridge.runtime.start.assert_not_called()
+        self.assertEqual(result['id'],NEW_SID);self.assertEqual(bridge.records['threads'][NEW_SID]['runtime'],'history');bridge.runtime.start.assert_not_called()
+
+    def test_new_chat_rejects_existing_thread_id_without_overwriting_owner_record(self):
+        bridge=self.bridge;bridge.history_socket='/isolated/socket';bridge.history_home=Path(self.temp.name);bridge.store=Mock(home=Path(self.temp.name));bridge.workspace_by_key={'p':{'path':Path(self.temp.name)}}
+        bridge.records['creations']={};bridge._history_backend=lambda:self.backend;self.backend.start=lambda:None
+        bridge.runtime=Mock();bridge._validated_rollout_path=lambda *_:None
+        original_entry=copy.deepcopy(bridge.records['threads'][SID])
+        bridge.live.pop(SID)
+        original=self.backend.request
+        starts=[]
+        def request(method,params,timeout=30):
+            if method=='thread/start':
+                starts.append((method,params))
+                return {'thread':{'id':SID,'cwd':self.temp.name},'model':'model'}
+            return original(method,params,timeout)
+        self.backend.request=request
+        with self.assertRaisesRegex(ValueError,'已登记给其他会话'):
+            bridge.create_chat('p','冲突会话','01901234-5678-7000-8000-000000000005')
+        self.assertEqual(bridge.records['threads'][SID],original_entry)
+        self.assertNotIn('id',bridge.records['creations']['01901234-5678-7000-8000-000000000005'])
+        self.assertEqual(len(starts),1)
 
 if __name__=='__main__':unittest.main()

@@ -21,7 +21,7 @@ const render = (props = {}) => renderToStaticMarkup(React.createElement(
 ));
 
 test('Codex shows installed and running versions separately with official links', () => {
-  const html = render({ executionEngine: 'codex', codexStatus: {
+  const html = render({ executionEngine: 'codex', connectionId: 'cc_bridge', codexStatus: {
     currentVersion: '0.163.0',
     installedVersion: '0.163.0',
     runningVersion: '0.162.0',
@@ -33,15 +33,10 @@ test('Codex shows installed and running versions separately with official links'
     releaseUrl: 'https://github.com/openai/codex/releases/tag/rust-v0.164.0',
   } });
 
-  assert.match(html, /Agent Web Plus/);
-  assert.match(html, /data-pi-brand-engine="codex"/);
-  const wordmark = html.match(/<text\b[^>]*data-pi-brand-part="wordmark"[^>]*>.*?<\/text>/s)[0];
-  assert.equal(wordmark.replace(/<[^>]+>/g, ''), 'Agent Web Plus');
-  assert.doesNotMatch(wordmark, /<tspan[^>]* [xy]=/);
-  assert.match(wordmark, /letter-spacing="normal"/);
-  assert.match(html, /data-pi-brand-part="codex-symbol"/);
-  assert.match(html, /#4F5AE8/);
-  assert.match(html, /#7850E8/);
+  assert.match(html, /data-pi-element="hero-ambient-watermark"/);
+  const wordmark = html.match(/<span\b[^>]*data-pi-element="hero-ambient-wordmark"[^>]*>.*?<\/span><\/div>/s)[0];
+  assert.equal(wordmark.replace(/<[^>]+>/g, ''), 'AgentWebPlus');
+  assert.doesNotMatch(html, /#4F5AE8|#7850E8/);
   assert.match(html, /CLI 已安装/);
   assert.match(html, /data-pi-element="codex-cli-running-version-row"/);
   assert.match(html, /运行中 v0\.162\.0/);
@@ -54,7 +49,7 @@ test('Codex shows installed and running versions separately with official links'
 });
 
 test('unknown Codex versions and runtime states are explicit without a fake Pi version', () => {
-  const html = render({ executionEngine: 'codex', codexStatus: {
+  const html = render({ executionEngine: 'codex', connectionId: 'cc_bridge', codexStatus: {
     currentVersion: null,
     installedVersion: null,
     runningVersion: null,
@@ -75,44 +70,55 @@ test('unknown Codex versions and runtime states are explicit without a fake Pi v
   assert.doesNotMatch(html, /等待当前任务空闲后切换/);
 });
 
-test('Pi keeps its engine symbol and installed Agent version under the Agent Web Plus brand', () => {
-  const html = render();
-  assert.match(html, /Agent Web Plus/);
-  assert.match(html, /data-pi-brand-engine="pi"/);
-  assert.match(html, /id="symbol-pi"/);
-  assert.doesNotMatch(html, /codex-symbol/);
+test('Pi keeps its engine symbol, installed Agent version, and optional Durable version + update link', () => {
+  const html = render({
+    durableVersion: '1.7.0',
+    durableReleaseStatus: {
+      installedVersion: '1.7.0',
+      sidecarVersion: '1.6.9',
+      latestVersion: '1.8.0',
+      updateAvailable: true,
+      releaseUrl: 'https://www.npmjs.com/package/@earendil-works/pi-durable/v/1.8.0',
+    },
+  });
+  assert.match(html, /data-pi-element="hero-ambient-watermark"/);
+  assert.match(html, />Agent<\/span><span[^>]*>Web<\/span><span[^>]*>Plus<\/span>/);
+  assert.doesNotMatch(html, /codex-cli-version-row/);
   assert.match(html, /v1\.3\.0/);
+  assert.match(html, /data-pi-element="durable-version-row"/);
+  assert.match(html, /durable .*v1\.7\.0/);
+  assert.match(html, /data-pi-element="durable-latest-release"/);
+  assert.match(html, /v1\.8\.0/);
   assert.doesNotMatch(html, /Codex CLI/);
 });
 
 test('the native welcome version subtree rejects old enhancement ownership', () => {
-  const source = fs.readFileSync(new URL('../enhancements/modules/06-chat-view-and-tool-cards.js', import.meta.url), 'utf8');
-  assert.equal((source.match(/el\.closest\?\.\("\[data-pi-native-version-header\]"\)/g) || []).length, 2);
+  const mod06Url = new URL('../enhancements/modules/06-chat-view-and-tool-cards.js', import.meta.url);
+  const source = fs.existsSync(mod06Url) ? fs.readFileSync(mod06Url, 'utf8') : '';
+  assert.doesNotMatch(source, /syncStandaloneVersionDom|syncPiAgentUpdateBadge/);
 });
 
-test('both engines share a bottom-aligned two-column header with a shrinking SVG', () => {
-  for (const executionEngine of ['pi', 'codex']) {
+test('both engines share the unified ambient watermark hero header bottom-aligned with versions', () => {
+  for (const executionEngine of ['pi', 'codex', 'acp']) {
     const html = render({ executionEngine });
-    assert.match(html, /display:grid;grid-template-columns:minmax\(0, 1fr\) auto;align-items:end/);
-    assert.match(html, /width:100%/);
-    assert.match(html, /height:auto/);
-    assert.match(html, /width:clamp\(215px, 42cqw, 300px\)/);
-    assert.match(html, /viewBox="0 0 1080 186"/);
-    assert.match(html, /font-size="94"/);
-    assert.doesNotMatch(html, /1 1 200px/);
+    assert.match(html, /data-pi-element="hero-ambient-watermark"/);
+    assert.match(html, /data-pi-element="hero-ambient-wordmark"/);
+    assert.match(html, /data-pi-element="hero-bottom-bar"[^>]*align-items:flex-end;justify-content:space-between/);
+    assert.match(html, /display:flex;flex-direction:column;align-items:flex-start/);
+    assert.doesNotMatch(html, /#4F5AE8|#7850E8/);
   }
 });
 
 test('Codex status polling refreshes visibly and shares one effect-owned request controller', () => {
   assert.match(componentSource, /if \(!active \|\| document\.visibilityState === "hidden" \|\| inFlight\) return/);
-  assert.match(componentSource, /setInterval\(\(\) => \{ void refreshCodexStatus\(\); \}, 30_000\)/);
+  assert.match(componentSource, /setInterval\(\(\) => \{\s*if \(document\.visibilityState === "visible"\) void refreshCodexStatus\(\);\s*\}, 30_000\)/);
   assert.match(componentSource, /addEventListener\("visibilitychange", refreshWhenVisible\)/);
   assert.match(componentSource, /removeEventListener\("visibilitychange", refreshWhenVisible\)/);
   assert.match(componentSource, /controller\.abort\(\)/);
 });
 
 test('initial pending state without injected status displays loading indicator instead of unavailable', () => {
-  const html = render({ executionEngine: 'codex' });
+  const html = render({ executionEngine: 'codex', connectionId: 'cc_bridge' });
   assert.match(html, /CLI 已安装 <span[^>]*>正在读取<\/span>/);
   assert.match(html, /data-pi-element="codex-cli-running-version"[^>]*>正在读取<\/span>/);
   assert.doesNotMatch(html, /版本暂不可用/);
@@ -120,15 +126,15 @@ test('initial pending state without injected status displays loading indicator i
 });
 
 test('fast local-only update query is sent first and preserves real status on subsequent check failure', () => {
-  assert.match(componentSource, /fetch\("\/api\/codex-update\?localOnly=1"/);
-  assert.match(componentSource, /fetch\("\/api\/codex-update"/);
+  assert.match(componentSource, /fetch\(["`\x27]\/api\/codex-update\?localOnly=1/);
+  assert.match(componentSource, /fetch\(["`\x27]\/api\/codex-update(?:\$\{|["`\x27])/);
   assert.match(componentSource, /roundFreshLocal/);
   assert.match(componentSource, /prevInstalled/);
   assert.match(componentSource, /状态读取失败/);
 });
 
 test('stale version snapshot on read failure shows last-known version with failure note and never claims running', () => {
-  const html = render({ executionEngine: 'codex', codexStatus: {
+  const html = render({ executionEngine: 'codex', connectionId: 'cc_bridge', codexStatus: {
     currentVersion: '0.163.0',
     installedVersion: '0.163.0',
     runningVersion: null,
@@ -151,7 +157,155 @@ test('stale version snapshot on read failure shows last-known version with failu
 
 
 test('Desktop-managed mode is compact and does not fabricate installed CLI or running state', () => {
-  const html = render({ executionEngine: 'codex', codexStatus: { runtimeKind: 'windows-desktop', installedVersion:null, runningVersion:null, currentVersion:null, runtimeStatus:'unknown', activationState:'manual', activationMessage:'', latestVersion:null, updateAvailable:false, releaseUrl:'' } });
+  const html = render({ executionEngine: 'codex', connectionId: 'cc_bridge', codexStatus: { runtimeKind: 'windows-desktop', installedVersion:null, runningVersion:null, currentVersion:null, runtimeStatus:'unknown', activationState:'manual', activationMessage:'', latestVersion:null, updateAvailable:false, releaseUrl:'' } });
   assert.match(html, /Codex 桌面托管/);
   assert.doesNotMatch(html, /CLI 已安装|版本暂不可用|运行状态暂不可用/);
+});
+
+test('self-reported running-only Codex shows running version with update link and hides unavailable installed row', () => {
+  const html = render({
+    executionEngine: 'codex',
+    connectionId: 'cc_bridge',
+    codexStatus: {
+      currentVersion: null,
+      installedVersion: null,
+      runningVersion: '0.171.0',
+      runningVersionSource: 'server-initialize',
+      runtimeStatus: 'running',
+      activationState: 'manual',
+      activationMessage: '运行状态暂不可用',
+      latestVersion: '0.172.0',
+      updateAvailable: true,
+      releaseUrl: 'https://github.com/openai/codex/releases/tag/rust-v0.172.0',
+      versionError: 'Codex CLI 版本暂不可用',
+    },
+  });
+  assert.match(html, /运行端自报/);
+  assert.match(html, /v0\.171\.0/);
+  assert.match(html, /href="https:\/\/github\.com\/openai\/codex"/);
+  assert.match(html, /href="https:\/\/github\.com\/openai\/codex\/releases\/tag\/rust-v0\.172\.0"/);
+  assert.doesNotMatch(html, /版本暂不可用/);
+  assert.doesNotMatch(html, /连接端 CLI 已安装/);
+});
+
+test('renders one-click Codex upgrade button when canUpgrade is true and hides it when false', () => {
+  const switchHtml = render({
+    executionEngine: 'codex',
+    connectionId: 'cc_bridge',
+    codexStatus: {
+      currentVersion: '0.172.0',
+      installedVersion: '0.172.0',
+      runningVersion: '0.171.0',
+      runtimeStatus: 'running',
+      activationState: 'waiting_for_idle',
+      activationMessage: '等待当前任务空闲后切换',
+      latestVersion: '0.172.0',
+      updateAvailable: false,
+      releaseUrl: 'https://github.com/openai/codex/releases/tag/rust-v0.172.0',
+      canUpgrade: true,
+    },
+  });
+  assert.match(switchHtml, /data-pi-element="codex-cli-upgrade-button"/);
+  assert.match(switchHtml, /切换至 v0\.172\.0/);
+
+  const downloadHtml = render({
+    executionEngine: 'codex',
+    connectionId: 'cc_bridge',
+    codexStatus: {
+      currentVersion: '0.172.0',
+      installedVersion: '0.172.0',
+      runningVersion: '0.172.0',
+      runtimeStatus: 'running',
+      activationState: 'current',
+      activationMessage: '已安装版本与运行中版本一致',
+      latestVersion: '0.173.0',
+      updateAvailable: true,
+      releaseUrl: 'https://github.com/openai/codex/releases/tag/rust-v0.173.0',
+      canUpgrade: true,
+    },
+  });
+  assert.match(downloadHtml, /data-pi-element="codex-cli-upgrade-button"/);
+  assert.match(downloadHtml, /升级到 v0\.173\.0/);
+
+  const readonlyHtml = render({
+    executionEngine: 'codex',
+    connectionId: 'cc_bridge',
+    codexStatus: {
+      currentVersion: '0.171.0',
+      installedVersion: '0.171.0',
+      runningVersion: '0.171.0',
+      runtimeStatus: 'running',
+      activationState: 'current',
+      activationMessage: '当前 CLI 版本已生效',
+      latestVersion: '0.172.0',
+      updateAvailable: true,
+      releaseUrl: 'https://github.com/openai/codex/releases/tag/rust-v0.172.0',
+      canUpgrade: false,
+    },
+  });
+  assert.doesNotMatch(readonlyHtml, /codex-cli-upgrade-button/);
+});
+
+test('Antigravity (acp) shows agy CLI version without Pi/Durable and aligns versions vertically bottom-right', () => {
+  const html = render({
+    executionEngine: 'acp',
+    acpStatus: { installed: true, version: '1.5.30', enabled: true },
+  });
+  assert.match(html, /data-pi-element="version-info-col"[^>]*flex-direction:column;align-items:flex-end/);
+  assert.match(html, /data-pi-element="web-version-row"/);
+  assert.match(html, /data-pi-element="agy-cli-version-row"/);
+  assert.match(html, /agy .*v1\.5\.30/);
+  assert.doesNotMatch(html, /data-pi-element="pi-version"/);
+  assert.doesNotMatch(html, /data-pi-element="durable-version"/);
+  assert.doesNotMatch(html, /codex-cli-version/);
+
+  const missingHtml = render({
+    executionEngine: 'acp',
+    acpStatus: { installed: false, version: null, enabled: true },
+  });
+  assert.match(missingHtml, /agy .*未安装/);
+
+  const loadingHtml = render({ executionEngine: 'acp' });
+  assert.match(loadingHtml, /agy .*正在读取/);
+});
+
+
+test('missing Codex or agy CLI surfaces one-click install button cleanly', () => {
+  const codexMissingHtml = render({
+    executionEngine: 'codex',
+    connectionId: 'cc_bridge',
+    codexStatus: {
+      currentVersion: null,
+      installedVersion: null,
+      runningVersion: null,
+      runtimeStatus: 'stopped',
+      activationState: 'manual',
+      activationMessage: '运行状态暂不可用',
+      canUpgrade: true,
+      latestVersion: '0.177.4',
+      updateAvailable: true,
+      releaseUrl: 'https://github.com/openai/codex/releases/tag/rust-v0.177.4',
+    },
+  });
+  assert.match(codexMissingHtml, /连接端 CLI .*未安装/);
+  assert.match(codexMissingHtml, /data-pi-element="codex-cli-install-button"/);
+  assert.match(codexMissingHtml, /一键安装/);
+
+  const acpMissingHtml = render({
+    executionEngine: 'acp',
+    acpStatus: {
+      installed: false,
+      binaryPath: '/root/.pi/agent/bin/agy',
+      installedVersion: null,
+      latestVersion: '1.5.30',
+      updateAvailable: false,
+      releaseUrl: 'https://antigravity.google/docs/get-started',
+      platformSupported: true,
+      platform: 'linux_amd64',
+      canManage: true,
+    },
+  });
+  assert.match(acpMissingHtml, /agy .*未安装/);
+  assert.match(acpMissingHtml, /data-pi-element="agy-cli-install-button"/);
+  assert.match(acpMissingHtml, /一键安装/);
 });

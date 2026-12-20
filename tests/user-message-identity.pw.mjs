@@ -389,7 +389,57 @@ async function sendPrompt(page, scenarioState, sequence = 0) {
 
 async function waitForHistoryAfter(page, scenarioState, previousReads, label) {
   await waitFor(() => scenarioState.historyReads.length > previousReads, `${label} history GET`);
-  await page.getByText(historyText, { exact: true }).first().waitFor({ state: "visible", timeout: 5000 });
+  try {
+    await page.getByText(historyText, { exact: true }).first().waitFor({ state: "visible", timeout: 5000 });
+  } catch (error) {
+    const diagnostic = await page.evaluate((needle) => {
+      const describe = (element) => {
+        const rect = element.getBoundingClientRect();
+        const style = getComputedStyle(element);
+        const ancestors = [];
+        for (let node = element; node instanceof HTMLElement; node = node.parentElement) {
+          const currentRect = node.getBoundingClientRect();
+          const currentStyle = getComputedStyle(node);
+          ancestors.push({
+            tag: node.tagName,
+            id: node.id || undefined,
+            className: typeof node.className === "string" ? node.className : undefined,
+            hidden: node.hidden,
+            display: currentStyle.display,
+            visibility: currentStyle.visibility,
+            opacity: currentStyle.opacity,
+            rect: { x: currentRect.x, y: currentRect.y, width: currentRect.width, height: currentRect.height },
+          });
+          if (node === document.body) break;
+        }
+        return {
+          textContent: element.textContent,
+          innerText: element.innerText,
+          display: style.display,
+          visibility: style.visibility,
+          opacity: style.opacity,
+          rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+          ancestors,
+        };
+      };
+      return {
+        href: location.href,
+        readyState: document.readyState,
+        viewport: { innerWidth, innerHeight, devicePixelRatio, scrollX, scrollY },
+        body: {
+          innerText: document.body.innerText.slice(0, 1000),
+          textContent: document.body.textContent.slice(0, 1500),
+          scrollWidth: document.body.scrollWidth,
+          scrollHeight: document.body.scrollHeight,
+        },
+        matchingUserBubbles: Array.from(document.querySelectorAll('[data-user-bubble="true"]'))
+          .filter((element) => element.textContent?.includes(needle))
+          .map(describe),
+      };
+    }, historyText).catch((diagnosticError) => ({ diagnosticError: String(diagnosticError) }));
+    console.error("HISTORY_MESSAGE_VISIBILITY_DIAGNOSTIC", JSON.stringify({ label, diagnostic }));
+    throw error;
+  }
 }
 
 async function userBubbleCount(page) {

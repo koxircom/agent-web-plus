@@ -28,7 +28,7 @@ for(const engine of ['pi','codex'])for(const [name,visible,overlay,minimapHovere
  });
 }
 test('closing an automatic navigation load lets the current page finish without starting another',async()=>{
- let reads=0;const visible={current:true},messages={current:[{role:'user'}]},context={window:{__PI_ENH_LOAD_EARLIER__:async()=>{reads++;messages.current.push({role:'assistant'});visible.current=false;return true}},initialLoadVisibleRef:visible,isLoadingEarlierRef:{current:false},setIsLoadingEarlier(){},setLoadError(){},preservePreviewScroll(){},sessionGenerationRef:{current:1},allMessagesRef:messages,readMinimapHistoryState:()=>({sessionId:'codex:fixture',hasEarlierMessages:true,oldestEntryId:'cursor-'+reads}),waitForCommitFrames:async()=>{},useCallback:fn=>fn};
+ let reads=0;const visible={current:true},messages={current:[{role:'user'}]},context={loadEarlierNativeHistory:async()=>{reads++;messages.current.push({role:'assistant'});visible.current=false;return true},initialLoadVisibleRef:visible,isLoadingEarlierRef:{current:false},setIsLoadingEarlier(){},setLoadError(){},preservePreviewScroll(){},sessionGenerationRef:{current:1},allMessagesRef:messages,readMinimapHistoryState:()=>({sessionId:'codex:fixture',hasEarlierMessages:true,oldestEntryId:'cursor-'+reads}),waitForCommitFrames:async()=>{},useCallback:fn=>fn};
  vm.runInNewContext(js(loader)+';this.startLoad=runContinuousLoad;',context);context.startLoad(5,'initial');
  for(let i=0;i<5;i++)await new Promise(resolve=>setImmediate(resolve));
  assert.equal(reads,1);assert.equal(context.isLoadingEarlierRef.current,false);

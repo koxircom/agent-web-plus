@@ -1,9 +1,11 @@
 export const LEGACY_CONNECTION_ID = "legacy";
+export const NATIVE_CODEX_CONNECTION_ID = "native";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const NATIVE_THREAD_ID_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._-]{3,127}$/;
 const CONNECTION_ID_PATTERN = /^cc_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-export type CodexSessionIdFormat = "legacy" | "connection";
+export type CodexSessionIdFormat = "legacy" | "connection" | "native";
 
 export interface DecodedCodexSessionId {
   kind: "codex";
@@ -40,6 +42,18 @@ export function encodeLegacyCodexSessionId(threadId: string): string {
   return "codex:" + threadId;
 }
 
+/** Native built-in Codex session ID (no HTTP bridge connection). */
+export function encodeNativeCodexSessionId(threadId: string): string {
+  if (typeof threadId !== "string" || !NATIVE_THREAD_ID_PATTERN.test(threadId)) invalidSessionId();
+  return `codex:${NATIVE_CODEX_CONNECTION_ID}:${threadId}`;
+}
+
+export function isNativeCodexSessionId(value: unknown): value is string {
+  if (typeof value !== "string" || !value.startsWith(`codex:${NATIVE_CODEX_CONNECTION_ID}:`)) return false;
+  const threadId = value.slice(`codex:${NATIVE_CODEX_CONNECTION_ID}:`.length);
+  return NATIVE_THREAD_ID_PATTERN.test(threadId);
+}
+
 /** New session IDs always carry their immutable cc_<uuid> source. */
 export function encodeCodexSessionId(connectionId: string, threadId: string): string {
   if (
@@ -65,6 +79,19 @@ export function decodeCodexSessionId(sessionId: string): DecodedCodexSessionId {
       format: "legacy",
       connectionId: LEGACY_CONNECTION_ID,
       threadId: parts[1],
+    };
+  }
+
+  if (
+    parts.length === 3
+    && parts[1] === NATIVE_CODEX_CONNECTION_ID
+    && NATIVE_THREAD_ID_PATTERN.test(parts[2])
+  ) {
+    return {
+      kind: "codex",
+      format: "native",
+      connectionId: NATIVE_CODEX_CONNECTION_ID,
+      threadId: parts[2],
     };
   }
 

@@ -2,7 +2,7 @@ export type SessionCompletionView = { turnIds: string[]; sourceRevision?: number
 const STATUS_TTL_MS = 12_000;
 
 /** Only the current, engine-scoped, fresh native status may authorize a view action. */
-export function sessionCompletionView(envelope: unknown, engine: "pi" | "codex", sessionId: string, now: number): SessionCompletionView | null {
+export function sessionCompletionView(envelope: unknown, engine: "pi" | "codex" | "acp", sessionId: string, now: number): SessionCompletionView | null {
   if (!envelope || typeof envelope !== "object" || !sessionId || !Number.isFinite(now)) return null;
   const e = envelope as { engine?: unknown; observedAt?: unknown; payload?: unknown };
   if (e.engine !== engine || typeof e.observedAt !== "number" || !Number.isFinite(e.observedAt) || now < e.observedAt || now - e.observedAt >= STATUS_TTL_MS || !e.payload || typeof e.payload !== "object") return null;

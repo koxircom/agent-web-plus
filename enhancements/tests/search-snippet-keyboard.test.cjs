@@ -1,21 +1,28 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
+const { createJiti } = require('jiti');
 
-const source = fs.readFileSync(path.join(__dirname, '../modules/03-session-cache-and-sync-engine.js'), 'utf8');
-const start = source.indexOf('  addManagedListener(window, "keydown", (e) => {\n    const target = e.target;');
-const end = source.indexOf('\n  function syncSessionSearchTagFilterBar()', start);
-assert.ok(start >= 0 && end > start);
+const jiti = createJiti(__filename, { tsconfigPaths: true });
+const { handleSearchSnippetKeydown } = jiti(
+  path.join(__dirname, '../../lib/native-session-search-engine.ts')
+);
 
 function fixture(hovered) {
   const actions = [];
-  const context = { window: {}, activeSearchFocusedCard: hovered, navigateCardSnippets: (card, direction) => actions.push([card, direction]), addManagedListener: (_window, _event, callback) => { context.keydown = callback; } };
-  vm.createContext(context);
-  vm.runInContext(source.slice(start, end), context);
-  return { actions, run(target, key = 'ArrowDown') { const event = { target, key, preventDefault() { this.prevented = true; }, stopPropagation() {} }; context.keydown(event); return event; } };
+  const deps = {
+    getActiveFocusedCard: () => hovered,
+    navigateCardSnippets: (card, direction) => actions.push([card, direction]),
+  };
+  return {
+    actions,
+    run(target, key = 'ArrowDown') {
+      const event = { target, key, preventDefault() { this.prevented = true; }, stopPropagation() {} };
+      handleSearchSnippetKeydown(event, deps);
+      return event;
+    },
+  };
 }
 const card = () => ({ querySelectorAll: () => [{}, {}] });
 test('arrow keys navigate the focused result without mouse hover', () => {

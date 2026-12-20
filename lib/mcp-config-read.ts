@@ -281,12 +281,13 @@ function readProjectFile(cwd: string, allowedRoots: Set<string>): { info: McpCon
 
 /** The file's `mcpServers` entries, parsed as the SDK's `loadMcpConfig()` parses them. */
 function parseConfigText(info: McpConfigFileInfo, text: string): [name: string, value: unknown][] {
+  // A leading byte-order mark is dropped, as the SDK's loadMcpConfig() drops it.
+  const source = text.replace(/^\uFEFF/, "");
   let parsed: unknown;
   try {
-    // No byte-order mark is stripped: the SDK does not strip one either.
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(source);
   } catch (error) {
-    problem(info, "unparsable", jsonErrorMessage(error, text));
+    problem(info, "unparsable", jsonErrorMessage(error, source));
     return [];
   }
   if (!isRecord(parsed) || (parsed.mcpServers !== undefined && !isRecord(parsed.mcpServers))) {

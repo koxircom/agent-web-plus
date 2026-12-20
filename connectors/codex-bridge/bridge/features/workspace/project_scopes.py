@@ -114,6 +114,65 @@ def run_git_command(cwd, args, timeout=10, limit=2 * 1024 * 1024, pass_fds=()):
                 pass
 
 
+def resolve_managed_worktree(candidate_path, managed_root, workspaces):
+    """Identify a registered linked worktree without broadening workspace access.
+
+    This read-only lookup is not an authorization for later file operations.
+    """
+    try:
+        root = Path(managed_root).resolve(strict=True)
+        cwd = Path(candidate_path).resolve(strict=True)
+    except (OSError, RuntimeError, TypeError) as exc:
+        raise PermissionError("无法确认 Codex 工作树路径") from exc
+    if not cwd.is_dir() or cwd == root or not cwd.is_relative_to(root):
+        raise PermissionError("目录不在 Codex 工作树范围内")
+
+    def git_path(directory, argument):
+        code, output, _ = run_git_command(directory, ["rev-parse", argument], timeout=10)
+        if code or not output.strip():
+            raise PermissionError("无法确认 Git 工作树身份")
+        path = Path(os.fsdecode(output.strip()))
+        try:
+            return (directory / path).resolve(strict=True) if not path.is_absolute() else path.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise PermissionError("Git 工作树路径无效") from exc
+
+    top = git_path(cwd, "--show-toplevel")
+    common = git_path(cwd, "--git-common-dir")
+    if top == root or not top.is_relative_to(root) or not cwd.is_relative_to(top):
+        raise PermissionError("工作树根路径超出授权范围")
+    allowed = []
+    for workspace in workspaces:
+        ws_root = Path(workspace["path"]).resolve(strict=True)
+        if common.is_relative_to(ws_root):
+            allowed.append((workspace, ws_root))
+    if not allowed:
+        raise PermissionError("Git 公共目录超出项目范围")
+
+    # The list is read again from the main worktree, rather than trusting a
+    # copied .git pointer in the candidate directory as registration proof.
+    code, listing, _ = run_git_command(cwd, ["worktree", "list", "--porcelain", "-z"], timeout=10)
+    entries = [os.fsdecode(x[9:]) for x in listing.split(b"\0") if x.startswith(b"worktree ")]
+    if code or not entries:
+        raise PermissionError("无法确认 Git 工作树登记")
+    try:
+        main = Path(entries[0]).resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise PermissionError("Git 主仓库路径无效") from exc
+    allowed = [(ws, ws_root) for ws, ws_root in allowed if main == ws_root or main.is_relative_to(ws_root)]
+    if not allowed or git_path(main, "--git-common-dir") != common or git_path(main, "--show-toplevel") != main:
+        raise PermissionError("Git 主仓库不属于授权项目")
+    code, trusted_listing, _ = run_git_command(main, ["worktree", "list", "--porcelain", "-z"], timeout=10)
+    try:
+        registered = [Path(os.fsdecode(x[9:])).resolve(strict=True) for x in trusted_listing.split(b"\0") if x.startswith(b"worktree ")]
+    except (OSError, RuntimeError) as exc:
+        raise PermissionError("Git 工作树登记路径无效") from exc
+    if code or registered.count(top) != 1 or registered[0] != main or top == main:
+        raise PermissionError("当前目录不是已登记的 Codex 工作树")
+    workspace, _ = max(allowed, key=lambda pair: len(pair[1].parts))
+    return {"workspace": workspace, "cwd": cwd, "worktree": top, "projectRoot": main}
+
+
 def resolve_scoped_cwd(candidate_path, workspaces, must_exist=True):
     """Validate that candidate_path resolves strictly within one of the configured workspaces.
 
@@ -187,7 +246,7 @@ def browse_scoped_directories(canonical_cwd, workspace):
     }
 
 
-def get_scoped_worktree_info(canonical_cwd, workspace):
+def get_scoped_worktree_info(canonical_cwd, workspace, managed_root=None):
     """Inspect git repository and worktrees for canonical_cwd.
 
     If not a git repository, returns { isGit: False, ... } gracefully without raising.
@@ -287,10 +346,19 @@ def get_scoped_worktree_info(canonical_cwd, workspace):
         try:
             wt_resolved = Path(wt_path_str).resolve(strict=True)
         except OSError as e:
+            if managed_root:
+                continue
             raise PermissionError(f"工作树路径无法解析或符号链接损坏: {wt_path_str} ({e})") from None
 
         if not (wt_resolved == ws_path or wt_resolved.is_relative_to(ws_path)):
-            raise PermissionError(f"工作树路径超出项目授权根: {wt_path_str}")
+            if not managed_root:
+                raise PermissionError(f"工作树路径超出项目授权根: {wt_path_str}")
+            try:
+                managed = resolve_managed_worktree(str(wt_resolved), str(managed_root), [workspace])
+            except (PermissionError, ValueError, OSError):
+                continue
+            if managed['projectRoot'] != main_root:
+                continue
 
         is_main = (wt_resolved == main_root)
         branch_name = rec.get("branch") or (
@@ -308,6 +376,18 @@ def get_scoped_worktree_info(canonical_cwd, workspace):
             current_worktree_path is None or len(str(wt_resolved)) > len(current_worktree_path)
         ):
             current_worktree_path = str(wt_resolved)
+
+    # A copied .git pointer can report the same common directory without the
+    # candidate being a registered worktree of that repository.
+    if current_worktree_path is None:
+        raise PermissionError("当前目录不是 Git 已登记的工作树")
+    code, top_bytes, _ = run_git_command(canonical_cwd, ["rev-parse", "--show-toplevel"], timeout=10)
+    try:
+        top = Path(os.fsdecode(top_bytes.strip())).resolve(strict=True) if code == 0 and top_bytes.strip() else None
+    except OSError:
+        top = None
+    if top != Path(current_worktree_path):
+        raise PermissionError("Git 工作树根与登记记录不一致")
 
     is_top_level = any(canonical_cwd == Path(wt["path"]) for wt in worktrees)
     return {

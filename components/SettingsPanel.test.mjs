@@ -1,15 +1,32 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { Script } from "node:vm";
+import ts from "typescript";
 
 const tabSettingsSource = await readFile(new URL("./BrowserTabSettings.tsx", import.meta.url), "utf8");
 const panelSource = await readFile(new URL("./SettingsPanel.tsx", import.meta.url), "utf8");
-const isolatedHostSource = await readFile(new URL("./IsolatedSettingsHost.tsx", import.meta.url), "utf8");
+const ompSectionSource = await readFile(new URL("./settings/OmpCapabilitiesSection.tsx", import.meta.url), "utf8");
+const changePasswordSource = await readFile(new URL("./settings/ChangePasswordForm.tsx", import.meta.url), "utf8");
+const usersPanelSource = await readFile(new URL("./settings/UsersSettingsPanel.tsx", import.meta.url), "utf8");
+const myAccountTabSource = await readFile(new URL("./account-permissions/MyAccountTab.tsx", import.meta.url), "utf8");
+const sectionMetaSource = await readFile(new URL("./SettingsSectionMeta.tsx", import.meta.url), "utf8");
+const maintenanceSource = await readFile(new URL("./settings/GeneralMaintenanceSection.tsx", import.meta.url), "utf8");
 const cssSource = await readFile(new URL("../app/settings.css", import.meta.url), "utf8");
 const globalCssSource = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
-const shellSource = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
+const shellSource = (
+  await Promise.all([
+    readFile(new URL("./AppShell.tsx", import.meta.url), "utf8"),
+    readFile(new URL("./app-shell/AppShellSidebar.tsx", import.meta.url), "utf8"),
+    readFile(new URL("./app-shell/AppShellModals.tsx", import.meta.url), "utf8"),
+    readFile(new URL("./app-shell/AppShellToolbar.tsx", import.meta.url), "utf8"),
+    readFile(new URL("./app-shell/useAppShellLayoutAndPanels.ts", import.meta.url), "utf8"),
+    readFile(new URL("./app-shell/useAppShellFileAndTrustOps.ts", import.meta.url), "utf8"),
+  ])
+).join("\n");
 const shortcutSource = await readFile(new URL("./SettingsShortcuts.tsx", import.meta.url), "utf8");
 const sidebarSource = await readFile(new URL("./SessionSidebar.tsx", import.meta.url), "utf8");
+const agentSessionPanelSource = await readFile(new URL("./AgentSessionPanel.tsx", import.meta.url), "utf8");
 const themeSource = await readFile(new URL("../hooks/useTheme.ts", import.meta.url), "utf8");
 const themeOptionsSource = await readFile(new URL("../lib/theme.ts", import.meta.url), "utf8");
 const enSource = await readFile(new URL("../lib/i18n/messages/en.ts", import.meta.url), "utf8");
@@ -53,7 +70,8 @@ test("Settings › MCP works without a project, and only project sections fall b
   assert.match(shortcutSource, /const disabled = settingsSectionRequiresProject\(id\) && !cwd;/);
   assert.doesNotMatch(shellSource, /section !== "models"/);
   // Its own glyph, not the Plugins fallback.
-  assert.match(panelSource, /if \(section === "mcp"\) return <svg \{\.\.\.common\}>/);
+  assert.match(sectionMetaSource, /if \(section === "mcp"\) return <svg \{\.\.\.common\}>/);
+  assert.doesNotMatch(shortcutSource, /from "\.\/SettingsPanel"/);
   for (const source of [enSource, zhSource]) assert.match(source, /"settings\.mcp": "MCP"/);
 });
 
@@ -70,7 +88,13 @@ test("restores the settings section and each list detail selection", async () =>
 });
 
 test("keeps visited settings sections mounted and contains nested Escape handling", async () => {
-  const modelsSource = await readFile(new URL("./ModelsConfig.tsx", import.meta.url), "utf8");
+  const modelsSource = (
+    await Promise.all([
+      readFile(new URL("./ModelsConfig.tsx", import.meta.url), "utf8"),
+      readFile(new URL("./models-config/AddProviderPicker.tsx", import.meta.url), "utf8"),
+      readFile(new URL("./models-config/ProviderAuthDetails.tsx", import.meta.url), "utf8"),
+    ])
+  ).join("\n");
   assert.match(panelSource, /mountedSections\.has\(id\)/);
   assert.match(panelSource, /hidden=\{section !== id\}/);
   // Settings closes on an Escape nothing nearer handled (lib/stacked-dialog.test.mjs pins the phases).
@@ -213,39 +237,39 @@ test("labels agent profiles as sub-agents", () => {
 
 test("uses the child-session robot glyph for the sub-agents tab", () => {
   const robotGlyph = /<rect x="5" y="7" width="14" height="11" rx="2" \/>\s*<path d="M9 11h\.01M15 11h\.01M9 15h6M12 7V4M10 4h4" \/>/;
-  assert.match(panelSource, robotGlyph);
-  assert.match(sidebarSource, robotGlyph);
-  assert.match(panelSource, /section === "agents"[\s\S]*?className="settings-section-icon is-agent"/);
+  assert.match(sectionMetaSource, robotGlyph);
+  assert.match(agentSessionPanelSource, robotGlyph);
+  assert.match(sectionMetaSource, /section === "agents"[\s\S]*?className="settings-section-icon is-agent"/);
   assert.match(cssSource, /\.settings-section-icon\.is-agent \{[\s\S]*?transform: scale\(1\.25\)/);
 });
 
 test("uses the compact controls glyph for General", () => {
-  assert.match(panelSource, /section === "general"[\s\S]*?<path d="M20 7h-9M14 17H5" \/>[\s\S]*?<circle cx="7" cy="7" r="3" \/>[\s\S]*?<circle cx="17" cy="17" r="3" \/>/);
+  assert.match(sectionMetaSource, /section === "general"[\s\S]*?<path d="M20 7h-9M14 17H5" \/>[\s\S]*?<circle cx="7" cy="7" r="3" \/>[\s\S]*?<circle cx="17" cy="17" r="3" \/>/);
 });
 
 test("keeps password authentication to one login field and one settings action", () => {
-  assert.equal((loginSource.match(/type="password"/g) ?? []).length, 1);
-  assert.doesNotMatch(loginSource, /type="(?:text|email)"/);
+  assert.match(loginSource, /multiUserEnabled && \(/);
+  assert.equal((loginSource.match(/<input\b/g) ?? []).length, 2);
+  assert.match(loginSource, /type=\{showPassword \? "text" : "password"\}/);
+  assert.doesNotMatch(loginSource, /type="email"/);
   assert.match(loginSource, /autoComplete="current-password"/);
   assert.match(loginSource, /safeLoginDestination\(destination, window\.location\.origin\)/);
   assert.match(panelSource, /fetch\("\/api\/web-auth", \{ method: "DELETE" \}\)/);
   assert.match(panelSource, /t\("auth\.logOut"\)/);
-  assert.match(loginSource, /className="web-login-composer"[\s\S]*?type="password"[\s\S]*?<button type="submit"/);
+  assert.match(loginSource, /className="web-login-composer"[\s\S]*?type=\{showPassword \? "text" : "password"\}[\s\S]*?<button type="submit"/);
   assert.match(globalCssSource, /\.web-login-composer \{[\s\S]*?display: flex;[\s\S]*?border-radius: 14px/);
 });
 
-test("provides React-owned childless isolated hosts for extension sections and maintenance", () => {
-  // One shared lifecycle, with React's loading node outside the childless host.
-  assert.equal((panelSource.match(/<IsolatedSettingsHost/g) ?? []).length, 2);
-  assert.match(isolatedHostSource, /useSyncExternalStore\(subscribe, getRenderer, noServerRenderer\)/);
-  assert.match(isolatedHostSource, /className="settings-extension-loading" role=\{mountFailed \? "alert" : "status"\}/);
-  assert.match(isolatedHostSource, /ref=\{hostRef\}[\s\S]*?data-host-id=\{id\}[\s\S]*?\/\>/);
-  assert.match(isolatedHostSource, /useLayoutEffect\(/);
-  assert.match(isolatedHostSource, /\[id, renderer, sectionId, mountAttempt(?:, active)?\]/);
-  assert.doesNotMatch(panelSource, /cleanupRef|subscribeRenderer\(/);
+test("mounts enhancements, archived, usage, and maintenance natively without IsolatedSettingsHost or __PI_WEB_SETTINGS_NATIVE__", () => {
+  assert.doesNotMatch(panelSource, /IsolatedSettingsHost|ExtensionSectionHost|__PI_WEB_SETTINGS_NATIVE__|setModalRuntime/);
+  assert.match(panelSource, /<EnhancementsSettingsTab/);
+  assert.match(panelSource, /<PiArchivedSessionsTab/);
+  assert.match(panelSource, /<UsageDashboardTab/);
 
-  assert.match(panelSource, /id="maintenance" sectionId="general"/);
+  assert.match(panelSource, /<GeneralMaintenanceSection\s*\/>/);
   assert.match(panelSource, /<MaintenanceHost/);
+  assert.match(maintenanceSource, /from "@\/lib\/native-app-maintenance"/);
+  assert.doesNotMatch(maintenanceSource, /__PI_ENH_FORCE_HARD_RELOAD__|__PI_ENH_MANUAL_RESTART_PI_WEB__/);
   assert.match(panelSource, /className="settings-section-tab-row"/);
   assert.doesNotMatch(panelSource, /TabActionHost|settings-tab-action-host/);
   assert.match(panelSource, /onDoubleClick=\{\(\) => settingsExtensionRegistry\.invokeTabAction\(item\.id\)\}/);
@@ -316,11 +340,12 @@ test("general styles enforce full main width, 276px themes, switch row sizing an
 });
 
 test("collaboration relay settings tab is registered natively with lazy loading and requires no project", () => {
-  assert.match(panelSource, /\{ id: "collaboration", label: "协作接力", requiresProject: false \}/);
-  assert.match(panelSource, /const loadCollaborationSettings = \(\) => import\("\.\/CollaborationSettings"\)\.then\(\(module\) => module\.CollaborationSettings\);/);
+  assert.match(panelSource, /\{ id: "collaboration", label: t\("settings\.collaboration"\), requiresProject: false \}/);
+  assert.match(zhSource, /"settings\.collaboration": "协作接力"/);
+  assert.match(sectionMetaSource, /export const loadCollaborationSettings = \(\) => import\("\.\/CollaborationSettings"\)\.then\(\(module\) => module\.CollaborationSettings\);/);
   assert.match(panelSource, /const CollaborationSettings = dynamic\(loadCollaborationSettings, \{ loading: \(props\) => <SettingsSectionLoading section="collaboration"/);
   assert.match(panelSource, /\{sectionHost\("collaboration", <CollaborationSettings \/>\)\}/);
-  assert.match(panelSource, /if \(section === "collaboration"\) return <svg/);
+  assert.match(sectionMetaSource, /if \(section === "collaboration"\) return <svg/);
   assert.match(cssSource, /\.settings-collaboration-panel/);
   assert.match(cssSource, /\.settings-collaboration-card/);
 });
@@ -331,4 +356,60 @@ test("Browser tab settings has a dedicated native section with the shared editor
   assert.match(tabSettingsSource, /id="settings-browser-tab-title"/);
   assert.match(tabSettingsSource, /id="settings-browser-tab-template"/);
   for(const label of ["Logo 颜色","标签页主题色","恢复默认","保存标签页设置"]) assert.ok(tabSettingsSource.includes(label));
+});
+
+test("General settings hosts the shared account-security and change-password card without duplicating in UsersSettingsPanel", () => {
+  assert.match(panelSource, /data-settings-area="account-security"/);
+  assert.match(panelSource, /data-settings-area="change-password"/);
+  assert.match(panelSource, /t\("settings\.accountSecurity"\)/);
+  assert.match(panelSource, /<ChangePasswordForm \/>/);
+  assert.match(changePasswordSource, /data-web-user-change-password-form="true"/);
+  assert.match(changePasswordSource, /action:\s*"change_password"/);
+  assert.doesNotMatch(usersPanelSource, /action:\s*"change_password"|data-web-user-change-password-form/);
+
+  // MyAccountTab reuses ChangePasswordForm for all users (including legacy pi admin) and aligns update_personal_rules
+  assert.match(myAccountTabSource, /<ChangePasswordForm \/>/);
+  assert.doesNotMatch(myAccountTabSource, /!currentUser\.isLegacyAdmin/);
+  assert.match(myAccountTabSource, /action:\s*"update_personal_rules"/);
+  assert.doesNotMatch(myAccountTabSource, /change_self_password|update_self_rules/);
+});
+
+test("enforces fail-closed capability gating for privileged panels and responsive self-protection in UsersSettingsPanel", () => {
+  assert.match(panelSource, /const canManage = webUserCaps\.loaded && webUserCaps\.canManage;/);
+  assert.match(panelSource, /\{showAdminSettings && <UsersSettingsPanel \/>\}/);
+  assert.match(panelSource, /if \(!canManage\) return;/);
+  assert.match(panelSource, /mountedSections\.has\(id\) && \(canManage \|\| MEMBER_ALLOWED_SETTINGS_SECTIONS\.has\(id\)\)/);
+  assert.match(usersPanelSource, /const isCurrentUser = Boolean\(data\.currentUser\?\.id && data\.currentUser\.id === user\.id\);/);
+  assert.match(usersPanelSource, /disabled=\{busy \|\| isCurrentUser\}/);
+  assert.match(usersPanelSource, /disabled=\{busy \|\| isDeleting \|\| isCurrentUser\}/);
+  assert.match(cssSource, /@container settings-main \(max-width: 580px\)[\s\S]*?\.users-settings-grid-3/);
+});
+
+test("OmpCapabilitiesSection validates /api/omp-features payloads so partial mock objects cannot crash SettingsPanel", () => {
+  const sourceFile = ts.createSourceFile("OmpCapabilitiesSection.tsx", ompSectionSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const helpers = sourceFile.statements
+    .filter((node) => ts.isFunctionDeclaration(node) && (node.name?.text === "isPlainObject" || node.name?.text === "isRedactedOmpFeaturesConfig"))
+    .map((node) => ts.transpileModule(node.getText(sourceFile).replace(/^export\s+/, ""), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText)
+    .join("\n");
+  const isRedactedOmpFeaturesConfig = new Script(`${helpers}\nisRedactedOmpFeaturesConfig;`).runInNewContext({});
+
+  assert.equal(isRedactedOmpFeaturesConfig(null), false);
+  assert.equal(isRedactedOmpFeaturesConfig({}), false);
+  assert.equal(isRedactedOmpFeaturesConfig({ magicKeywords: {}, resilience: {} }), false);
+  assert.equal(
+    isRedactedOmpFeaturesConfig({
+      magicKeywords: { enabled: true },
+      gitSplitCommit: { enabled: true },
+      resilience: { fallbackChains: {}, credentialPools: {} },
+      hashlineEdit: { enabled: true },
+      subagentSchema: { enabled: true },
+      ttsr: { enabled: true, customRules: [] },
+      watchdog: { enabled: false },
+      stagedEdits: { enabled: false },
+      virtualUris: { enabled: true },
+    }),
+    true,
+  );
+  assert.match(ompSectionSource, /if \(!isRedactedOmpFeaturesConfig\(data\?\.config\)\) return;/);
+  assert.match(ompSectionSource, /if \(!res\.ok \|\| !isRedactedOmpFeaturesConfig\(data\?\.config\)\)/);
 });

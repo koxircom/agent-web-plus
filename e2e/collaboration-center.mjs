@@ -23,7 +23,7 @@ try{
   const page=await ctx.newPage();page.setDefaultTimeout(25000);page.on('pageerror',e=>errors.push(e.message));await page.goto(origin,{waitUntil:'domcontentloaded'});
   // The enhancement runtime is mounted by the native AppShell effect, so this
   // also proves hydration has attached the settings button's React handler.
-  await page.waitForFunction(()=>Boolean(window.__PI_WEB_ENHANCEMENTS_LOADED__),{},{timeout:25000});
+  await page.waitForFunction(()=>Boolean(window.__PI_WEB_STANDALONE_VERSION__),{},{timeout:25000});
   const opener=page.locator('button[data-shortcut-id="general"]');
   const revealSidebar=page.getByRole('button',{name:'显示侧边栏',exact:true});
   if(await revealSidebar.isVisible())await revealSidebar.click();

@@ -258,19 +258,35 @@ export async function codexBridgeRequest(path: string, body?: unknown, options?:
   };
   const authenticate = async () => {
     if (target.csrf) return;
-    if (!target.flight) target.flight = (async () => {
-      {
-        const response = await request("/api/login", { username: config.username, password: config.password }, undefined, null, 10000);
-        if (!response.ok) throw new CodexBridgeError("Codex 服务登录失败，请检查连接配置", response.status, "codex_connection_required");
-        target.cookie = response.headers.getSetCookie().map(v => v.split(";", 1)[0]).join("; ");
-      }
-      const response = await request("/api/auth", undefined, undefined, null, 10000);
-      if (!response.ok) throw new CodexBridgeError("无法核对 Codex 服务认证", response.status, "codex_connection_required");
-      const auth = await response.json();
-      if (auth.authenticated === false) throw new CodexBridgeError("Codex 服务需要有效认证", 401, "codex_connection_required");
-      target.csrf = auth.csrf || "anonymous";
-      target.generation++;
-    })().finally(() => { target.flight = undefined; });
+    if (options?.signal?.aborted) {
+      throw options.signal.reason ?? new DOMException("The operation was aborted", "AbortError");
+    }
+    if (!target.flight) {
+      const flightPromise = (async () => {
+        let nextCookie = "";
+        {
+          const response = await request("/api/login", { username: config.username, password: config.password }, undefined, null, 10000);
+          if (!response.ok) throw new CodexBridgeError("Codex 服务登录失败，请检查连接配置", response.status, "codex_connection_required");
+          nextCookie = response.headers.getSetCookie().map(v => v.split(";", 1)[0]).join("; ");
+        }
+        const prevCookie = target.cookie;
+        target.cookie = nextCookie;
+        try {
+          const response = await request("/api/auth", undefined, undefined, null, 10000);
+          if (!response.ok) throw new CodexBridgeError("无法核对 Codex 服务认证", response.status, "codex_connection_required");
+          const auth = await response.json();
+          if (auth.authenticated === false) throw new CodexBridgeError("Codex 服务需要有效认证", 401, "codex_connection_required");
+          target.csrf = auth.csrf || "anonymous";
+          target.generation++;
+        } catch (authError) {
+          if (target.cookie === nextCookie) target.cookie = prevCookie;
+          throw authError;
+        }
+      })().finally(() => { target.flight = undefined; });
+      // Prevent unhandled rejection when the only waiter aborts before rejection settles.
+      void flightPromise.catch(() => {});
+      target.flight = flightPromise;
+    }
     await waitForSharedFlight(target.flight, options?.signal);
   };
   await authenticate();

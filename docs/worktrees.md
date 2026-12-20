@@ -2,13 +2,22 @@
 
 Agent Web Plus can show all Git worktrees for one project in the sidebar. Use this when you want to keep separate checkouts for different branches, while keeping the project's sessions grouped together.
 
+## Parallel Development: Git Worktrees vs Short-Lease Cooperative Locks
+
+For multi-session parallel work on the same repository, use **Git Worktree parallel development + short-lease auto-reclaiming locks only during shared-environment deployment windows**:
+
+- **Parallel coding**: Create an isolated worktree (`<repo>-worktrees/<branch>`) per branch or task so sessions never step on each other's working tree or index without locking the whole repository.
+- **Shared deployment windows**: Reserve cooperative locks (`resource_lock` / `odoo_addon_lock`) for windows where multiple sessions target a shared test environment (such as a shared Odoo container) or an exclusive external resource.
+- **Short-lease self-healing**: Locks default to a 15-minute TTL with active-session heartbeat renewal and automatic release after idle grace (~2 minutes) or lease expiration. Operators can also inspect, reap expired leases, or force-release stale locks safely via two-step confirmation in **Settings → 协作接力**.
+
 ## When the Worktree Control Appears
 
 The worktree switcher appears below the project picker when the selected directory is a Git repository root.
 
 It is hidden when:
 
-- The selected directory is not a Git repository.
+- `git` is not installed in the runtime environment (`/api/worktrees` returns `isGit: false`, `gitAvailable: false`, `unavailableReason: "git-not-installed"`, and a user-friendly `unavailableMessage`).
+- The selected directory is not a Git repository (`gitAvailable: true`, `unavailableReason: "not-git-repo"`).
 - The selected directory is inside a repository, but not the repository root.
 - Git cannot read the repository's worktree list.
 
@@ -75,7 +84,7 @@ Each session still remembers the working directory it was created with. That mea
 ## Troubleshooting
 
 **I do not see the worktree switcher.**
-Select a Git repository root. Non-Git directories and repo subdirectories show a small hint instead of the switcher.
+Select a Git repository root and ensure `git` is installed. Non-Git directories, missing `git` binaries (`unavailableReason: "git-not-installed"`), and repo subdirectories expose structured diagnostics instead of the switcher.
 
 **A branch cannot be added as a worktree.**
 Git allows a branch to be checked out in only one worktree at a time. Switch to the existing worktree for that branch, or remove it first.

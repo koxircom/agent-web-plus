@@ -6,14 +6,16 @@ const source = await readFile(new URL("./ChatWindow.tsx", import.meta.url), "utf
 const shelfSource = await readFile(new URL("./NoticeShelf.tsx", import.meta.url), "utf8");
 const hookSource = await readFile(new URL("../hooks/useAgentSession.ts", import.meta.url), "utf8");
 
-test("renders temporary notices once at the top right of the chat column", () => {
+test("renders temporary notices once and reserves space for active interactions", () => {
   const noticeShelfUsages = source.match(/<NoticeShelf notices=\{notices\}/g) ?? [];
 
   assert.equal(noticeShelfUsages.length, 1);
   assert.match(
     source,
-    /position: "absolute",\s*top: 12,\s*left: 0,\s*right: isMobile \? 0 : CHAT_MINIMAP_WIDTH,[\s\S]*?justifyContent: "flex-end",[\s\S]*?<NoticeShelf notices=\{notices\} floating onPauseChange=\{setNoticePaused\}[^\n]*\/>/,
+    /reserveNoticeSpace = notices\.length > 0 && Boolean\(extensionDialog \|\| extensionCustomUi\)/,
   );
+  assert.match(source, /position: reserveNoticeSpace \? "relative" : "absolute"/);
+  assert.match(source, /<NoticeShelf notices=\{notices\} floating onPauseChange=\{setNoticePaused\}[^\n]*\/>/);
 });
 
 test("pauses only for a visible notice", () => {

@@ -29,7 +29,7 @@ interface StorageLike {
 
 export type TabOpen =
   | { kind: "session"; sessionId: string }
-  | { kind: "new"; cwd: string; engine?: "pi" | "codex" };
+  | { kind: "new"; cwd: string; engine?: "pi" | "codex" | "acp" };
 
 function getBrowserStorage(): StorageLike | null {
   if (typeof window === "undefined") return null;
@@ -51,7 +51,7 @@ function parseTabOpen(raw: string | null): TabOpen | null {
         return { kind: "session", sessionId: record.sessionId };
       }
       if (record.kind === "new" && typeof record.cwd === "string" && record.cwd.trim()) {
-        return { kind: "new", cwd: record.cwd, ...((record.engine === "pi" || record.engine === "codex") ? { engine: record.engine } : {}) };
+        return { kind: "new", cwd: record.cwd, ...((record.engine === "pi" || record.engine === "codex" || record.engine === "acp") ? { engine: record.engine } : {}) };
       }
       return null;
     } catch {
@@ -92,12 +92,28 @@ export function setTabOpenSession(
 export function setTabOpenNewSession(
   cwd: string,
   storage: StorageLike | null = getBrowserStorage(),
-  engine?: "pi" | "codex",
+  engine?: "pi" | "codex" | "acp",
 ): void {
   const trimmed = cwd.trim();
   if (!storage || !trimmed) return;
   try {
     writeTabOpen({ kind: "new", cwd: trimmed, ...(engine ? { engine } : {}) }, storage);
+  } catch {
+    // storage unavailable — memory is best-effort
+  }
+}
+
+/** Forget this tab's new-session composer when it points at `cwd` (#1879). */
+export function clearTabOpenNewSession(
+  cwd: string,
+  storage: StorageLike | null = getBrowserStorage(),
+): void {
+  const trimmed = cwd.trim();
+  if (!storage || !trimmed) return;
+  try {
+    const current = parseTabOpen(storage.getItem(STORAGE_KEY));
+    if (current?.kind !== "new" || current.cwd !== trimmed) return;
+    storage.removeItem(STORAGE_KEY);
   } catch {
     // storage unavailable — memory is best-effort
   }

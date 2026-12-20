@@ -1,13 +1,14 @@
 import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
+import { invalidateAuthProvidersCache } from "@/lib/auth-providers-cache";
 import { invalidateModelsCache } from "@/lib/models-cache";
-import { createLoginOptions, createModelRuntimeWithExtensions } from "@/lib/model-runtime";
+import { createLoginOptions, createModelRuntimeWithExtensions, invalidateModelRuntimeCache } from "@/lib/model-runtime";
 
 export const dynamic = "force-dynamic";
 
 // In-memory registry: loginToken -> resolve/reject for the manualCodeInput promise
 declare global {
-  var __piLoginCallbacks: Map<string, { resolve: (v: string) => void; reject: (e: Error) => void }> | undefined;
+  var __piLoginCallbacks: Map<string, { provider: string; resolve: (v: string) => void; reject: (e: Error) => void }> | undefined;
 }
 
 function getCallbackRegistry() {
@@ -32,8 +33,8 @@ export async function POST(
   if (!callbacks) {
     return Response.json({ error: "No pending login for token" }, { status: 404 });
   }
-  // Verify token belongs to this provider (token format: "<provider>-<uuid>")
-  if (!token.startsWith(`${provider}-`)) {
+  // Verify token belongs to this exact provider (avoid prefix collisions like openai vs openai-codex)
+  if (callbacks.provider !== provider) {
     return Response.json({ error: "Token does not match provider" }, { status: 400 });
   }
 
@@ -50,20 +51,50 @@ export async function GET(
   const { provider } = await params;
 
   const encoder = new TextEncoder();
+  let streamClosed = false;
   const send = (controller: ReadableStreamDefaultController, data: unknown) => {
-    controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+    if (streamClosed) return;
+    try {
+      controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+    } catch {
+      streamClosed = true;
+    }
+  };
+  const closeStream = (controller: ReadableStreamDefaultController) => {
+    if (streamClosed) return;
+    streamClosed = true;
+    try {
+      controller.close();
+    } catch {
+      // Already closed/cancelled.
+    }
   };
 
   // AbortController propagates client disconnect into ModelRuntime.login().
   const abort = new AbortController();
-  req.signal.addEventListener("abort", () => abort.abort());
+  if (req.signal.aborted) {
+    abort.abort();
+  } else {
+    req.signal.addEventListener("abort", () => abort.abort(), { once: true });
+  }
 
   const stream = new ReadableStream({
     async start(controller) {
-      const modelRuntime = await createModelRuntimeWithExtensions();
+      let modelRuntime;
+      try {
+        modelRuntime = await createModelRuntimeWithExtensions();
+      } catch (err) {
+        send(controller, { type: "error", message: err instanceof Error ? err.message : String(err) });
+        closeStream(controller);
+        return;
+      }
+      if (abort.signal.aborted) {
+        closeStream(controller);
+        return;
+      }
       if (!modelRuntime.getProvider(provider)?.auth.oauth) {
         send(controller, { type: "error", message: `Unknown provider: ${provider}` });
-        controller.close();
+        closeStream(controller);
         return;
       }
 
@@ -79,6 +110,7 @@ export async function GET(
 
         const promise = new Promise<string>((resolve, reject) => {
           registry.set(token, {
+            provider,
             resolve: (value) => {
               activeTokens.delete(token);
               registry.delete(token);
@@ -120,6 +152,7 @@ export async function GET(
       abort.signal.addEventListener("abort", cleanup);
 
       const loginOptions = createLoginOptions();
+      let flushed = false;
       try {
         await modelRuntime.login(provider, "oauth", {
           prompt: async (prompt: AuthPrompt) => {
@@ -160,6 +193,12 @@ export async function GET(
                 intervalSeconds: event.intervalSeconds ?? null,
                 expiresInSeconds: event.expiresInSeconds ?? null,
               });
+            } else if (event.type === "info") {
+              send(controller, {
+                type: "info",
+                message: event.message,
+                links: Array.isArray(event.links) ? event.links : [],
+              });
             } else {
               send(controller, { type: "progress", message: event.message });
             }
@@ -167,7 +206,11 @@ export async function GET(
           signal: abort.signal,
         }, loginOptions.options);
 
+        await loginOptions.flush();
+        flushed = true;
         invalidateModelsCache();
+        invalidateModelRuntimeCache();
+        invalidateAuthProvidersCache();
         send(controller, { type: "success" });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -178,11 +221,12 @@ export async function GET(
         }
       } finally {
         cleanup();
-        await loginOptions.flush();
-        controller.close();
+        if (!flushed) await loginOptions.flush();
+        closeStream(controller);
       }
     },
     cancel() {
+      streamClosed = true;
       abort.abort();
     },
   });

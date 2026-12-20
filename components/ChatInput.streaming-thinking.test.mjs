@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-const source = await readFile(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+const source = [
+  await readFile(new URL("./ChatInput.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./chat-input/ChatInputComposerActionsBar.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./chat-input/useChatInputUndoAndEffects.ts", import.meta.url), "utf8"),
+].join("\n");
 const selectorSource = await readFile(new URL("./ThinkingSelector.tsx", import.meta.url), "utf8");
 const session = await readFile(new URL("../hooks/useAgentSession.ts", import.meta.url), "utf8");
 const thinkingControl = source.slice(source.indexOf("{onThinkingLevelChange && ("));

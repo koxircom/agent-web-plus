@@ -117,3 +117,14 @@ python3 scripts/publish-release.py \
 ## Windows 触控验收
 
 影响共享触控或右侧面板的版本，实例切换前必须完成[Windows 触控发布门禁](windows-release-gate.md)。部署须验证当前候选的 Windows 回执，不得以手势结束后的关闭状态、旧构建回执或 Linux contract 检查替代。
+
+## 切换时保留旧浏览器静态资源
+
+在独立暂存目录完成新版本构建、且启动 Next 服务之前，可使用以下命令保留仍需支持的旧版本静态文件：
+
+```sh
+node scripts/preserve-legacy-next-static.cjs prepare-many "$AWP_STAGED_APP/.next/static" "$AWP_STATIC_MANIFEST" "$AWP_OLD_APP/.next/static"
+node scripts/preserve-legacy-next-static.cjs verify-many "$AWP_STAGED_APP/.next/static" "$AWP_STATIC_MANIFEST" "$AWP_OLD_APP/.next/static"
+```
+
+可以在末尾继续指定其他旧版本目录。工具仅复制新构建中缺少的文件；同路径内容不同、存在符号链接或目录重叠时拒绝。清单放在静态目录之外并纳入恢复资料。失败后检查并丢弃不完整的暂存目录，再重新构建；不要修改运行中的构建目录。保留静态文件不能保证旧页面与新服务端接口兼容，升级仍须验证实际流程并保留旧版本。

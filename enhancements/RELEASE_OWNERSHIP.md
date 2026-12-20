@@ -12,7 +12,7 @@ node enhancements/check-release-ownership.cjs --source-dir .
 
 - `ChatInput` 只保留一个受控的 `textarea.chat-input-textarea`，隐藏文件选择器仍是唯一 `input`，并保留原生布局 ownership 标记；module05 的适配器首先定位这块 React textarea。
 - module05 不能重新创建第二个 textarea、`contentEditable` 或 `textbox`。普通附件、快捷操作、图片、模型/思考控制等既有业务增强不受影响；检查器不禁止 `document.createElement` 或一般 DOM 增强。
-- `SettingsPanel` 的五个原生区与启用的 legacy 扩展沿同一导航列表渲染，面板只有一个对话框根节点。
+- `SettingsPanel` 的原生区（含已内化的 `notifications`、`tags`、`maintenance`）与剩余启用的 legacy 扩展（`enhancements`、`archived`、`usage`）沿同一导航列表渲染，面板只有一个对话框根节点；禁止 `module08` 重新接管已内化区。
 - `ChatMinimap` 隐藏占位和可见轨道都立即标记 `data-minimap-native-owner`。module06仅保留偏好事件与原生接口适配；旧渲染、手势、移动导航和样式实现已经删除，门禁禁止它们重新进入主包。
 - module07 的编辑区变更过滤以原生 textarea 为目标，并保留菜单和对话框自己的同步处理。
 - `PiWebBrand` 保留 inline SVG `Agent Web Plus` 字标，不把旧图片叠回品牌组件。

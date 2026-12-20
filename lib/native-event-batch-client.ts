@@ -1,4 +1,5 @@
 import { beginConnectionAttempt } from "./connection-diagnostics-client.ts";
+import { classifySessionEngine } from "./execution-engine-capabilities.ts";
 import type { AgentEventSourceLike } from "./agent-event-connection";
 import type { AgentEventLike } from "./agent-event-wire";
 import type { SessionBatchResponsePayload } from "./native-event-batch";
@@ -150,7 +151,7 @@ export class BatchEventSource implements AgentEventSourceLike {
     const cursorParam = this.cursor ? `&cursor=${encodeURIComponent(this.cursor)}` : "";
     const url = `/api/agent/${encodeURIComponent(this.sessionId)}/events?format=batch${cursorParam}`;
     const diagnostic = beginConnectionAttempt({ operation: "session_events", url, sessionId: this.sessionId,
-      engine: this.sessionId.startsWith("codex:") ? "codex" : "pi", timeoutMs: this.requestTimeoutMs });
+      engine: classifySessionEngine(this.sessionId), timeoutMs: this.requestTimeoutMs });
     let responseStatus: number | undefined;
 
     try {

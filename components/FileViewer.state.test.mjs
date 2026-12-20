@@ -8,7 +8,10 @@ import { createJiti } from "jiti";
 const jiti = createJiti(import.meta.url);
 const { default: SyntaxHighlighter } = await jiti.import("react-syntax-highlighter/dist/esm/prism-async-light");
 
-const source = await readFile(new URL("./FileViewer.tsx", import.meta.url), "utf8");
+const source = [
+  await readFile(new URL("./file-viewer/MediaAndDocViewers.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./FileViewer.tsx", import.meta.url), "utf8"),
+].join("\n");
 const cssSource = await readFile(new URL("../app/globals.css", import.meta.url), "utf8");
 const watchClientSource = await readFile(new URL("../lib/file-watch-client.ts", import.meta.url), "utf8");
 const watchClientAst = ts.createSourceFile("file-watch-client.ts", watchClientSource, ts.ScriptTarget.Latest, true);

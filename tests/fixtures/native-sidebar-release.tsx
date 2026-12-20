@@ -10,7 +10,7 @@ declare global {
   interface Window {
     __NATIVE_SIDEBAR_CONFIG__?: {
       bootstrap: any;
-      executionEngine?: "pi" | "codex";
+      executionEngine?: "pi" | "codex" | "acp";
       codexEnabled?: boolean;
       selectedSessionId?: string | null;
       selectedCwd?: string;
@@ -19,7 +19,7 @@ declare global {
       onSelectSessionLog?: string[];
     };
     __FIXTURE_API__?: {
-      setExecutionEngine: (engine: "pi" | "codex") => void;
+      setExecutionEngine: (engine: "pi" | "codex" | "acp") => void;
       setSelectedSessionId: (id: string | null) => void;
       setBootstrap: (bs: any) => void;
       togglePin?: (id: string) => Promise<boolean>;
@@ -47,7 +47,7 @@ function FixtureSidebarApp() {
     selectedCwd: "/fixture/workspace",
   };
 
-  const [engine, setEngine] = useState<"pi" | "codex">(config.executionEngine || "codex");
+  const [engine, setEngine] = useState<"pi" | "codex" | "acp">(config.executionEngine || "codex");
   const [bootstrap, setBootstrap] = useState(config.bootstrap);
   const [selectedId, setSelectedId] = useState<string | null>(config.selectedSessionId ?? null);
   const [cwd, setCwd] = useState(config.selectedCwd || "/fixture/workspace");
@@ -60,7 +60,7 @@ function FixtureSidebarApp() {
     }
   }, [config]);
 
-  const handleNewSession = useCallback((_tempId: string, effectiveCwd: string, _targetEngine: "pi" | "codex") => {
+  const handleNewSession = useCallback((_tempId: string, effectiveCwd: string, _targetEngine: "pi" | "codex" | "acp") => {
     setSelectedId(null);
     setCwd(effectiveCwd);
   }, []);

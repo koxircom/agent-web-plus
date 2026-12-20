@@ -343,6 +343,13 @@ async function scanSession(file, state, source, audit, options = {}) {
     }
   }
 
+  function emitEvent(event) {
+    putEvent(state, event);
+    if (options.touchedSessionIds instanceof Set && event && event.sessionId) {
+      options.touchedSessionIds.add(event.sessionId);
+    }
+  }
+
   function flushDeferredEmits() {
     while (deferredEmits.length > 0) {
       const emit = deferredEmits.shift();
@@ -382,6 +389,9 @@ async function scanSession(file, state, source, audit, options = {}) {
         sources: [...new Set([...(old.sources || []), source])],
         availableOn: [...new Set([...(old.availableOn || []), source])],
       };
+      if (options.touchedSessionIds instanceof Set && sessionId) {
+        options.touchedSessionIds.add(sessionId);
+      }
       return;
     }
     if (!hasSessionHeader || !sessionId) throw new Error("Missing session header");
@@ -445,7 +455,7 @@ async function scanSession(file, state, source, audit, options = {}) {
           msgUsage,
         ]);
 
-        putEvent(state, {
+        emitEvent({
           ...targetBase,
           ...assistantModel,
           ...usageValues(msgUsage),
@@ -528,7 +538,7 @@ async function scanSession(file, state, source, audit, options = {}) {
                     : child.timestamp
                       ? Date.parse(child.timestamp)
                       : null) || eTs;
-                putEvent(state, {
+                emitEvent({
                   ...targetBase,
                   ...modelOf(child, fallback),
                   controllerModel: ctrlModel,
@@ -545,7 +555,7 @@ async function scanSession(file, state, source, audit, options = {}) {
                 });
               }
             } else {
-              putEvent(state, {
+              emitEvent({
                 ...targetBase,
                 ...fallback,
                 controllerModel: ctrlModel,
@@ -563,7 +573,7 @@ async function scanSession(file, state, source, audit, options = {}) {
               if (declared.totalTokens && !isInherited) audit.aggregateOnlyTasks++;
             }
             const actual = messages[0] ? modelOf(messages[0], fallback) : fallback;
-            putEvent(state, {
+            emitEvent({
               ...targetBase,
               ...actual,
               controllerModel: ctrlModel,
@@ -603,7 +613,7 @@ async function scanSession(file, state, source, audit, options = {}) {
           const targetSid = origin?.sessionId || sessionId;
           const targetBase = { sessionId: targetSid, source, day: core.day(eTs || entryTs) };
 
-          putEvent(state, {
+          emitEvent({
             ...targetBase,
             ...sysModel,
             ...usageValues(toolResultUsage),
@@ -635,7 +645,7 @@ async function scanSession(file, state, source, audit, options = {}) {
         const targetSid = origin?.sessionId || sessionId;
         const targetBase = { sessionId: targetSid, source, day: core.day(eTs || entryTs) };
 
-        putEvent(state, {
+        emitEvent({
           ...targetBase,
           ...sysModel,
           ...usageValues(compUsage),
@@ -747,9 +757,11 @@ function mergeStates(states) {
   return out;
 }
 
-function buildLedger(state, legacy = null) {
+const DEFAULT_COST_BASIS = "SDK记录值优先，非实际账单；SDK 零费率按 Pi SDK 模型目录基准精确补价，未知模型保持未定价";
+
+function buildBucketsFromEvents(eventsList) {
   const bucketsMap = new Map();
-  for (const rawE of Object.values(state.events)) {
+  for (const rawE of eventsList) {
     let e = rawE;
     if ((e.costNano || 0) === 0 && (e.totalTokens || 0) > 0) {
       const c = core.canonicalModel(e.model, e.provider, e.role);
@@ -802,8 +814,59 @@ function buildLedger(state, legacy = null) {
     });
     buckets.push(b);
   }
+  return buckets;
+}
+
+function isLedgerSnapshotValid(ledger) {
+  if (!ledger || typeof ledger !== "object") return false;
+  if (ledger.version !== 2) return false;
+  if (!ledger.sessions || typeof ledger.sessions !== "object") return false;
+  if (!ledger.sources || typeof ledger.sources !== "object") return false;
+  if (!Array.isArray(ledger.buckets)) return false;
+  try {
+    core.validate(ledger);
+    const expectedSnapshotId = hash([ledger.sources, ledger.sessions, ledger.buckets]).slice(0, 16);
+    return ledger.snapshotId === expectedSnapshotId;
+  } catch (_) {
+    return false;
+  }
+}
+
+function patchLedgerForSessions(existingLedger, state, touchedSessionIds) {
+  if (!isLedgerSnapshotValid(existingLedger)) {
+    throw new Error("Existing ledger snapshot is invalid or incomplete");
+  }
+  const touched = touchedSessionIds instanceof Set ? touchedSessionIds : new Set(touchedSessionIds || []);
+  const keptBuckets = existingLedger.buckets.filter(b => !touched.has(b.sessionId));
+  const touchedEvents = [];
+  for (const e of Object.values(state.events)) {
+    if (touched.has(e.sessionId)) touchedEvents.push(e);
+  }
+  const updatedBuckets = buildBucketsFromEvents(touchedEvents);
+  const unverifiedLegacy = Array.isArray(existingLedger.unverifiedLegacy)
+    ? existingLedger.unverifiedLegacy.filter(s => s && !state.sessions[s.id])
+    : [];
+  const ledger = {
+    version: 2,
+    generatedAt: new Date().toISOString(),
+    timezone: existingLedger.timezone || "Asia/Shanghai",
+    costBasis: existingLedger.costBasis || DEFAULT_COST_BASIS,
+    sources: state.sources,
+    sessions: state.sessions,
+    buckets: [...keptBuckets, ...updatedBuckets],
+    unverifiedLegacy,
+  };
+  const a = core.aggregate(ledger);
+  ledger.totals = Object.fromEntries(core.fields.map(k => [k, a[k]]));
+  ledger.snapshotId = hash([ledger.sources, ledger.sessions, ledger.buckets]).slice(0, 16);
+  core.validate(ledger);
+  return ledger;
+}
+
+function buildLedger(state, legacy = null) {
+  const buckets = buildBucketsFromEvents(Object.values(state.events));
   const unverifiedLegacy = Object.values(legacy?.unverifiedLegacy || legacy?.sessions || {}).filter(s => !state.sessions[s.id]).map(s => ({ id: s.id, title: s.title, totalTokens: s.totalTokens || 0, reason: "旧账本汇总无原始记录；未并入可核验总计" }));
-  const ledger = { version: 2, generatedAt: new Date().toISOString(), timezone: "Asia/Shanghai", costBasis: "SDK记录值优先，非实际账单；SDK 零费率按 Pi SDK 模型目录基准精确补价，未知模型保持未定价", sources: state.sources, sessions: state.sessions, buckets, unverifiedLegacy };
+  const ledger = { version: 2, generatedAt: new Date().toISOString(), timezone: "Asia/Shanghai", costBasis: DEFAULT_COST_BASIS, sources: state.sources, sessions: state.sessions, buckets, unverifiedLegacy };
   const a = core.aggregate(ledger);
   ledger.totals = Object.fromEntries(core.fields.map(k => [k, a[k]]));
   ledger.snapshotId = hash([ledger.sources, ledger.sessions, ledger.buckets]).slice(0, 16);
@@ -1048,6 +1111,9 @@ module.exports = {
   scanSession,
   mergeStates,
   buildLedger,
+  buildBucketsFromEvents,
+  patchLedgerForSessions,
+  isLedgerSnapshotValid,
   usageValues,
   messageKey,
   atomicWrite,

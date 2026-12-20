@@ -1,39 +1,71 @@
-import { decodeCodexSessionId } from "@/lib/codex-connection-session-id";
+import { hasExactPersistedUserEvidence } from "@/lib/codex-persisted-delivery";
+import { decodeCodexSessionId, isNativeCodexSessionId } from "@/lib/codex-connection-session-id";
 import { CodexBridgeError } from "@/lib/execution-engines/codex-bridge-client";
 import { withConnectionDiagnostics } from "@/lib/connection-diagnostics-server";
 import { noticeRecoveryFromError } from "@/lib/notice-recovery";
 import { isCodexSessionId } from "@/lib/execution-engine-settings";
+import { isAcpSessionId } from "@/lib/execution-engines/acp-session-id";
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { resolveSessionPath } from "@/lib/session-reader";
+import { findSessionDeletionTombstone } from "@/lib/session-deletion-audit";
+import {
+  READ_ONLY_AGENT_TOOLS,
+  WRITE_AGENT_TOOLS,
+} from "@/lib/web-permissions";
+import { authorizeRpcCommand } from "@/lib/rpc/rpc-command-policy";
+import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
+import { resolveEffectiveUserPermissionsForUser, resolveRequestWebUser, type ResolvedWebUser } from "@/lib/web-users";
 import { startRpcSession, getRpcSession, setRpcSessionTools } from "@/lib/rpc-manager";
-import { acknowledgeRecalledPromptDelivery, getPromptReceipt, getUncommittedPromptSubmissions, isPromptCoordinationUncertain, isPromptDeliveryCommitting, runPromptDelivery, stagePromptDelivery, recallStagedPromptDelivery, validPromptRequestId } from "@/lib/prompt-delivery";
+import { acknowledgeRecalledPromptDelivery, commitPromptDelivery, matchesDurablePromptOriginal, getNativePromptAttempt, getClientPromptAttempt, isLegacyPromptAttempt, validClientPromptAttempt, getPromptReceipt, getUncommittedPromptSubmissions, isPromptCoordinationUncertain, isPromptDeliveryCommitting, runPromptDelivery, stagePromptDelivery, recallStagedPromptDelivery, validPromptRequestId } from "@/lib/prompt-delivery";
 
-async function executeCommand(id: string, body: Record<string, unknown>): Promise<unknown> {
+async function executeCommand(
+  id: string,
+  body: Record<string, unknown>,
+  forceReadOnlyTools = false,
+  webUser: ResolvedWebUser | null = null,
+): Promise<unknown> {
 
   if (body.type === "acknowledge_recalled_prompts") {
-    if (!Array.isArray(body.requestIds) || body.requestIds.length > 512 || !body.requestIds.every(validPromptRequestId)) throw new Error("Invalid recalled prompt IDs");
-    for (const requestId of body.requestIds) acknowledgeRecalledPromptDelivery(id, requestId);
-    return { cancelledPromptRequestIds: body.requestIds.filter(requestId => getPromptReceipt(id, requestId).status === "cancelled") };
+    const requestIds = body.requestIds;
+    if (!Array.isArray(requestIds) || requestIds.length > 512 || !requestIds.every(validPromptRequestId)) throw new Error("Invalid recalled prompt IDs");
+    if (isCodexSessionId(id) && !isNativeCodexSessionId(id)) {
+      if (!Array.isArray(body.clientAttempts) || body.clientAttempts.length !== requestIds.length
+          || body.clientAttempts.some((attempt, index) => !attempt || typeof attempt !== "object" || Array.isArray(attempt)
+            || (attempt as Record<string, unknown>).requestId !== requestIds[index]
+            || !validClientPromptAttempt((attempt as Record<string, unknown>).clientAttemptId)))
+        throw new Error("Codex 恢复确认缺少对应的发送身份");
+      const attempts = body.clientAttempts as Array<{ requestId: string; clientAttemptId: string }>;
+      const acknowledgedClientAttempts = attempts.filter(attempt => acknowledgeRecalledPromptDelivery(id, attempt.requestId, attempt.clientAttemptId));
+      return { acknowledgedClientAttempts, cancelledPromptRequestIds: acknowledgedClientAttempts.map(attempt => attempt.requestId) };
+    }
+    for (const requestId of requestIds) acknowledgeRecalledPromptDelivery(id, requestId);
+    return { cancelledPromptRequestIds: requestIds.filter(requestId => getPromptReceipt(id, requestId).status === "cancelled") };
   }
   // Proxy authentication/origin checks and POST command validation still apply.
   // Retired statistics must not restore a cold Codex runtime just to refuse them.
-  if (isCodexSessionId(id) && body.type === "get_session_stats") {
+  if (isCodexSessionId(id) && !isNativeCodexSessionId(id) && body.type === "get_session_stats") {
     decodeCodexSessionId(id); // Pure validation retained from runtime acquisition; no config or network.
     return { disabled: true, reason: "codex_statistics_retired", message: "Codex 统计已停用，请使用官方账号统计" };
   }
   if (isCodexSessionId(id)) return (await (await import("@/lib/execution-engines/codex-engine")).getCodexRuntime(id)).send(body);
+  if (isAcpSessionId(id)) return (await (await import("@/lib/execution-engines/acp-engine")).getAcpRuntime(id)).send(body);
   const requestedToolNames = body.toolNames;
   if (requestedToolNames !== undefined
     && (!Array.isArray(requestedToolNames) || requestedToolNames.some((name) => typeof name !== "string"))) {
     throw new Error("toolNames must be an array of strings");
   }
-  const toolNames = requestedToolNames as string[] | undefined;
+  let toolNames = requestedToolNames as string[] | undefined;
+  if (forceReadOnlyTools) {
+    toolNames = Array.isArray(toolNames)
+      ? toolNames.filter((name) => !WRITE_AGENT_TOOLS.has(name))
+      : [...READ_ONLY_AGENT_TOOLS];
+  }
   const existing = getRpcSession(id);
   if (body.type === "set_tools") {
     const filePath = existing?.sessionFile || await resolveSessionPath(id) || undefined;
     if (!existing?.isAlive() && !filePath) throw new Error("Session not found");
-    const changed = await setRpcSessionTools(id, filePath, toolNames);
+    const changed = await setRpcSessionTools(id, filePath, toolNames, { webUser });
     return { sessionId: changed.sessionId, recreated: changed.recreated };
   }
   if (existing?.isAlive()) return await existing.send(body);
@@ -41,6 +73,7 @@ async function executeCommand(id: string, body: Record<string, unknown>): Promis
   if (!filePath) throw new Error("Session not found");
   const { session } = await startRpcSession(id, filePath, undefined, {
     ...(toolNames !== undefined ? { toolNames } : {}),
+    ...(webUser ? { webUser } : {}),
   });
   return await session.send(body);
 }
@@ -48,14 +81,63 @@ async function executeCommand(id: string, body: Record<string, unknown>): Promis
 // A request ID identifies one submission, not the text (identical messages are valid).
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const { denied } = await authorizeRequestSessionAccess(req, id);
+  if (denied) {
+    return NextResponse.json({ error: "当前账号无权操作该会话" }, { status: 403 });
+  }
   let commandType: string | undefined;
   let requestId: string | undefined;
   try {
     const body = await req.json() as Record<string, unknown>;
     commandType = typeof body.type === "string" ? body.type : undefined;
+    const webUser = resolveRequestWebUser(req);
+    const effectivePermissions = webUser?.role === "member" ? resolveEffectiveUserPermissionsForUser(webUser) : null;
+    const authDecision = authorizeRpcCommand(body, {
+      role: webUser?.role ?? null,
+      effectivePermissions,
+    });
+    if (!authDecision.allowed) {
+      return NextResponse.json({ error: authDecision.error }, { status: authDecision.status });
+    }
+    const forceReadOnlyTools = authDecision.forceReadOnlyTools;
+    if (body.type === "verify_delivered_original") {
+      if (!validPromptRequestId(body.requestId) || !body.original || typeof body.original !== "object" || Array.isArray(body.original)) {
+        return NextResponse.json({ verified: false }, { status: 400 });
+      }
+      const original = body.original as Record<string, unknown>;
+      if (typeof original.message !== "string"
+          || (original.images !== undefined && (!Array.isArray(original.images) || original.images.some((image) =>
+            !image || typeof image !== "object" || typeof image.data !== "string" || typeof image.mimeType !== "string")))
+          || (original.streamingBehavior !== undefined && original.streamingBehavior !== "steer" && original.streamingBehavior !== "followUp")
+          || (original.toolNames !== undefined && (!Array.isArray(original.toolNames) || original.toolNames.some((name) => typeof name !== "string")))) {
+        return NextResponse.json({ verified: false }, { status: 400 });
+      }
+      const requestId = body.requestId;
+      const before = matchesDurablePromptOriginal(id, requestId, original);
+      let proof = false;
+      if (before) {
+        if (isCodexSessionId(id)) {
+          proof = await (await import("@/lib/execution-engines/codex-engine")).hasCodexPersistedOriginal(id, requestId, original).catch(() => false);
+        } else if (isAcpSessionId(id)) {
+          const text = typeof original.message === "string" ? original.message : "";
+          proof = await (await import("@/lib/execution-engines/acp-engine"))
+            .hasAcpPersistedRequest(id, requestId, text)
+            .catch(() => false);
+        } else {
+          const { verifyPiPersistedOriginal } = await import("@/lib/pi-delivery-proof");
+          for (let attempt = 0; attempt < 3; attempt++) {
+            proof = await verifyPiPersistedOriginal(id, requestId, original).catch(() => false);
+            if (proof || attempt === 2) break;
+            await new Promise((resolve) => setTimeout(resolve, 120));
+          }
+        }
+      }
+      const verified = proof && matchesDurablePromptOriginal(id, requestId, original);
+      return NextResponse.json({ verified }, { headers: { "Cache-Control": "no-store" } });
+    }
     if (body.type === "recall_staged_prompt") {
       if (!validPromptRequestId(body.requestId)) return NextResponse.json({ error: "Invalid staged prompt" }, { status: 400 });
-      return NextResponse.json({ success: true, data: recallStagedPromptDelivery(id, body.requestId) });
+      return NextResponse.json({ success: true, data: recallStagedPromptDelivery(id, body.requestId, typeof body.clientAttemptId === "string" ? body.clientAttemptId : undefined) });
     }
     if (body.type === "stage_prompt") {
       if (!validPromptRequestId(body.requestId) || !body.command || typeof body.command !== "object" || Array.isArray(body.command)) {
@@ -69,29 +151,36 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           || (command.toolNames !== undefined && (!Array.isArray(command.toolNames) || command.toolNames.some((name) => typeof name !== "string")))) {
         return NextResponse.json({ error: "Invalid staged prompt" }, { status: 400 });
       }
-      if (!isCodexSessionId(id)) {
+      if (!isCodexSessionId(id) && !isAcpSessionId(id)) {
         const existing = getRpcSession(id);
         if (existing?.isAlive()) existing.persistPromptRecoverySession();
         else if (!await resolveSessionPath(id)) throw new Error("Session not found");
       }
+      if (isCodexSessionId(id) && !isNativeCodexSessionId(id) && !validClientPromptAttempt(command.clientAttemptId))
+        return NextResponse.json({ error: "页面版本已过期，请刷新后重新发送", code: "prompt_refresh_required", accepted: false }, { status: 409 });
       const staged = stagePromptDelivery(id, body.requestId, { ...command, requestId: body.requestId });
-      return NextResponse.json({ success: true, requestId: body.requestId, receipt: staged });
-    }
-    // Internal handoff primitives require a durable coordinator transaction.
-    // Never let a raw browser command bypass that source/target ownership gate.
-    if (body.type === "get_queue_handoff_candidates" || body.type === "recall_queued_for_handoff") {
-      return NextResponse.json({ error: "Internal handoff command requires a coordinator" }, { status: 403 });
+      const clientAttemptId = getClientPromptAttempt(id, body.requestId);
+      return NextResponse.json({ success: true, requestId: body.requestId, receipt: { ...staged, ...(clientAttemptId ? { clientAttemptId } : {}) } });
     }
     if (body.type === "prompt" && body.requestId !== undefined && !validPromptRequestId(body.requestId)) {
       throw new Error("Invalid prompt request ID");
     }
     if (body.type === "prompt" && body.requestId === undefined) body.requestId = randomUUID();
+    if (body.type === "prompt" && isCodexSessionId(id) && !validClientPromptAttempt(body.clientAttemptId))
+      return NextResponse.json({ error: "页面版本已过期，请刷新后重新发送", code: "prompt_refresh_required", accepted: false }, { status: 409 });
     requestId = validPromptRequestId(body.requestId) ? body.requestId : undefined;
-    const execute = () => executeCommand(id, body);
+    const execute = (nativeAttemptId?: string) => {
+      if (body.type === "prompt" && isCodexSessionId(id)) {
+        if (!nativeAttemptId) throw Object.assign(new Error("Native prompt attempt is unavailable"), { deliveryUncertain: true });
+        return executeCommand(id, { ...body, nativeAttemptId }, forceReadOnlyTools, webUser);
+      }
+      return executeCommand(id, body, forceReadOnlyTools, webUser);
+    };
     const result = body.type === "prompt" && validPromptRequestId(body.requestId)
       ? await runPromptDelivery(id, body.requestId, body, execute)
       : await execute();
-    return NextResponse.json({ success: true, data: result, ...(commandType === "prompt" && requestId ? { requestId, receipt: getPromptReceipt(id, requestId) } : {}) });
+    const clientAttemptId = commandType === "prompt" && requestId ? getClientPromptAttempt(id, requestId) : null;
+    return NextResponse.json({ success: true, data: result, ...(commandType === "prompt" && requestId ? { requestId, receipt: { ...getPromptReceipt(id, requestId), ...(clientAttemptId ? { clientAttemptId } : {}) } } : {}) });
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "codex_safety_paused") {
       return NextResponse.json({ error: error.message, code: "codex_safety_paused", dispatched: false, retryable: false }, { status: 409 });
@@ -111,9 +200,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 // Receipt reads neither create a wrapper nor start a model request.
 async function handleGet(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const { denied } = await authorizeRequestSessionAccess(req, id);
+  if (denied) {
+    return NextResponse.json({ error: "当前账号无权读取该会话" }, { status: 403, headers: { "Cache-Control": "no-store" } });
+  }
   const query = new URL(req.url).searchParams;
   if (query.get("handoffReview") === "1") {
-    if (isCodexSessionId(id)) return NextResponse.json({ handoffs: [] }, { headers: { "Cache-Control": "no-store" } });
+    if (isCodexSessionId(id) || isAcpSessionId(id)) return NextResponse.json({ handoffs: [] }, { headers: { "Cache-Control": "no-store" } });
     // The current handoff store is Linux-only. Report capability, not an
     // empty successful review or a misleading path/connection failure.
     if (process.platform === "win32") return NextResponse.json({
@@ -147,19 +240,79 @@ async function handleGet(req: Request, { params }: { params: Promise<{ id: strin
   // stopped owning the queue. Reads must not turn an admitted record into a
   // recall until a cross-process owner/Stop fence proves it is safe.
   // This durable queue read must not wait for a runtime/history/SSE connection.
+  const tombstone = findSessionDeletionTombstone(id);
+  if (tombstone) {
+    const liveOrDisk = !isCodexSessionId(id) && !isAcpSessionId(id) && (Boolean(getRpcSession(id)?.isAlive()) || Boolean(await resolveSessionPath(id)));
+    if (!liveOrDisk) {
+      return NextResponse.json(
+        { error: "Session deleted", code: "session_deleted", deletedAt: tombstone.deletedAt },
+        { status: 410, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+  }
   if (query.get("inbox") === "1") return NextResponse.json({ uncommittedPrompts: getUncommittedPromptSubmissions(id) }, { headers: { "Cache-Control": "no-store" } });
   const requestId = query.get("requestId");
   if (requestId !== null) {
     if (!validPromptRequestId(requestId)) return NextResponse.json({ error: "Invalid prompt request ID" }, { status: 400 });
     let codexDeliveryStatus: string | undefined;
-    if (isCodexSessionId(id) && ["pending", "accepted", "unconfirmed"].includes(getPromptReceipt(id, requestId).status)) {
-      codexDeliveryStatus = await (await import("@/lib/execution-engines/codex-engine")).reconcileCodexDelivery(id, requestId).catch(() => undefined);
+    // Read the exact native user proof before interpreting a failed/recall status.
+    // A late persisted user item does not authorize rewriting any terminal receipt.
+    const engine = isCodexSessionId(id) ? await import("@/lib/execution-engines/codex-engine") : undefined;
+    const nativeAttemptId = engine ? getNativePromptAttempt(id, requestId) : null;
+    const clientAttemptId = engine ? getClientPromptAttempt(id, requestId) : null;
+    const legacyAttempt = engine ? isLegacyPromptAttempt(id, requestId) : false;
+    const nativeId = engine ? nativeAttemptId ?? engine.submissionUuid(requestId) : null;
+    const nativeReceipt = engine && nativeId ? await engine.readCodexDeliveryReceipt(id, requestId, nativeId).catch(() => undefined) : undefined;
+    const sameAttempt = Boolean(nativeAttemptId && clientAttemptId && getNativePromptAttempt(id, requestId) === nativeAttemptId
+      && getClientPromptAttempt(id, requestId) === clientAttemptId);
+    const observedStatus = getPromptReceipt(id, requestId).status;
+    const persistedUserConfirmed = Boolean(engine && nativeId && (sameAttempt || legacyAttempt)
+      && hasExactPersistedUserEvidence(nativeReceipt, nativeId));
+    if (engine && sameAttempt && nativeAttemptId && ["pending", "accepted", "unconfirmed"].includes(observedStatus)) {
+      if (persistedUserConfirmed) {
+        await commitPromptDelivery(id, requestId, { handled: true, nativeAttemptId, clientAttemptId: clientAttemptId! }).catch(() => undefined);
+      } else if (nativeReceipt !== undefined) {
+        codexDeliveryStatus = await engine.reconcileCodexDelivery(id, requestId, nativeReceipt, nativeAttemptId, clientAttemptId!).catch(() => undefined);
+      }
+    }
+    const storedReceipt = getPromptReceipt(id, requestId);
+    if (isAcpSessionId(id) && ["unknown", "staged", "pending", "accepted", "unconfirmed"].includes(storedReceipt.status)) {
+      const pendingRow = getUncommittedPromptSubmissions(id).find((item) => item.requestId === requestId);
+      const acpPersisted = await (await import("@/lib/execution-engines/acp-engine"))
+        .hasAcpPersistedRequest(id, requestId, pendingRow?.message)
+        .catch(() => false);
+      if (acpPersisted) {
+        await commitPromptDelivery(id, requestId, { handled: true }).catch(() => undefined);
+        return NextResponse.json(
+          { status: "committed", persistedUserConfirmed: true, inFlight: false },
+          { headers: { "Cache-Control": "no-store" } },
+        );
+      }
     }
     const session = getRpcSession(id);
-    return NextResponse.json({ ...getPromptReceipt(id, requestId),
+    const proofStillBound = nativeAttemptId ? getNativePromptAttempt(id, requestId) === nativeAttemptId && getClientPromptAttempt(id, requestId) === clientAttemptId
+      : legacyAttempt && isLegacyPromptAttempt(id, requestId);
+    return NextResponse.json({ ...storedReceipt, ...(nativeAttemptId && clientAttemptId && proofStillBound ? { clientAttemptId } : {}), ...(persistedUserConfirmed && proofStillBound ? { persistedUserConfirmed: true } : {}),
       // Read-only: an admitted queue/run may legitimately be awaiting its user entry.
       inFlight: codexDeliveryStatus === "queued" || codexDeliveryStatus === "accepted" || Boolean(session?.isAlive() && session.isPromptRequestActive(requestId)) || isPromptDeliveryCommitting(id, requestId),
     }, { headers: { "Cache-Control": "no-store" } });
+  }
+  if (isAcpSessionId(id)) {
+    try {
+      const runtime = await (await import("@/lib/execution-engines/acp-engine")).getAcpRuntime(id);
+      if (query.get("interactions") === "1") {
+        return NextResponse.json({
+          pendingExtensionUiRequests: runtime.getPendingExtensionUiRequests(),
+          uncommittedPrompts: getUncommittedPromptSubmissions(id),
+        });
+      }
+      return NextResponse.json(
+        { running: runtime.isStreaming, runtimeAlive: runtime.isAlive(), state: runtime.getState() },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    } catch (error) {
+      return NextResponse.json({ error: (error as Error).message }, { status: 502, headers: { "Cache-Control": "no-store" } });
+    }
   }
   if (isCodexSessionId(id)) {
     try {
@@ -183,7 +336,10 @@ async function handleGet(req: Request, { params }: { params: Promise<{ id: strin
     const session = getRpcSession(id);
     if (!session || !session.isAlive()) return NextResponse.json({ running: false }, { headers: { "Cache-Control": "no-store" } });
     const state = await session.send({ type: "get_state" });
-    return NextResponse.json({ running: session.isRunning(), runtimeAlive: true, state }, { headers: { "Cache-Control": "no-store" } });
+    const running = typeof (session as { isForegroundRunning?: () => boolean }).isForegroundRunning === "function"
+      ? (session as { isForegroundRunning: () => boolean }).isForegroundRunning()
+      : session.isRunning();
+    return NextResponse.json({ running, runtimeAlive: true, state }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }

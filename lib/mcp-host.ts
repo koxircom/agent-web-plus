@@ -11,6 +11,7 @@ import {
   type McpTransportFactory,
 } from "@earendil-works/pi-coding-agent";
 import type { McpHostInactiveInfo, McpScope, McpSessionState, McpSessionStatus } from "./api-types";
+import type { DebugMcpHost } from "./debug-types";
 import { isBuiltinMcpCommand, isMcpExtensionCommand } from "./mcp-command";
 import { canonicalJson, mcpConfigKey, mcpEntryConfigKey } from "./mcp-config-key";
 import { scrubMcpLoadError } from "./mcp-json-error";
@@ -160,7 +161,8 @@ export function untrustedProjectServerEntries(cwd: string): [name: string, value
       length += read;
     }
     if (length > stats.size) return [];
-    const parsed: unknown = JSON.parse(buffer.toString("utf8", 0, length));
+    // A leading byte-order mark is dropped, as the SDK's loadMcpConfig() drops it.
+    const parsed: unknown = JSON.parse(buffer.toString("utf8", 0, length).replace(/^\uFEFF/, ""));
     return isRecord(parsed) && isRecord(parsed.mcpServers) ? Object.entries(parsed.mcpServers) : [];
   } catch {
     // Missing, unreadable, swapped for a link, or not JSON: there are no names to report.
@@ -533,6 +535,7 @@ class HostInstance {
   private inactiveReport: { sessionId: string; info: McpHostInactiveInfo } | undefined;
   private queue: Promise<void> = Promise.resolve();
   private idleTimer: NodeJS.Timeout | undefined;
+  private idleDeadline: number | null = null;
   /** Between agent_start and agent_end; the idle timer never runs meanwhile. */
   private runActive = false;
   /** Prompts waiting in prepareForPrompt(); nor does it run while one waits. */
@@ -964,16 +967,38 @@ class HostInstance {
     }
   }
 
+  debugSnapshot(): DebugMcpHost {
+    const servers = [...this.attempts].map(([name, attempt]) => ({
+      name,
+      scope: attempt.scope,
+      state: SESSION_STATES[attempt.state],
+      hasError: Boolean(attempt.error),
+      released: attempt.released,
+    }));
+    return {
+      active: this.active,
+      disposed: this.disposed,
+      runActive: this.runActive,
+      idleMs: this.options.idleMs,
+      idleReleaseAt: this.idleDeadline ?? null,
+      servers: servers.sort((a, b) => a.name.localeCompare(b.name) || a.scope.localeCompare(b.scope)),
+      problems: this.problems.size,
+    };
+  }
+
   private clearIdle(): void {
     clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
+    this.idleDeadline = null;
   }
 
   private armIdle(): void {
     this.clearIdle();
     if (this.runActive || this.preparing > 0 || this.options.idleMs <= 0 || this.attempts.size === 0) return;
+    this.idleDeadline = Date.now() + this.options.idleMs;
     this.idleTimer = setTimeout(() => {
       this.idleTimer = undefined;
+      this.idleDeadline = null;
       if (this.ctx && !this.ctx.isIdle()) return;
       void this.release();
     }, this.options.idleMs);
@@ -1077,6 +1102,10 @@ export class McpHost {
 
   serverStates(): McpHostServerStatus[] {
     return this.current?.serverStates() ?? [];
+  }
+
+  debugSnapshot(): DebugMcpHost | null {
+    return this.current?.debugSnapshot() ?? null;
   }
 
   /** Unregister every server now, as the idle timer does. */

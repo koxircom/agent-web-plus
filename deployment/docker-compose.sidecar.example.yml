@@ -1,0 +1,89 @@
+# Split-container production template:
+# - `awp-durable-worker`: Dedicated Pi Durable Sidecar (owns SQLite WAL, MCP & Pi extensions)
+# - `agent-web-plus`: Next.js Web UI / Control Plane (`PI_WEB_DURABLE_EXTERNAL=1`)
+#
+# Default transport uses a shared-volume 0o600 Unix Domain Socket at
+# `/root/.pi/agent/durable/worker.sock` + `worker-runtime.json`.
+# To switch to internal Docker network TCP instead, set:
+#   PI_WEB_DURABLE_TRANSPORT=tcp
+#   PI_WEB_DURABLE_BIND_HOST=0.0.0.0
+#   PI_WEB_DURABLE_PORT=30145
+#   PI_WEB_DURABLE_ADVERTISE_HOST=awp-durable-worker
+#   PI_WEB_DURABLE_TOKEN=<strong-random-secret>
+# and on `agent-web-plus` set:
+#   PI_WEB_DURABLE_URL=http://awp-durable-worker:30145
+#   PI_WEB_DURABLE_TOKEN=<same-strong-random-secret>
+
+services:
+  awp-durable-worker:
+    build:
+      context: ..
+      dockerfile: deployment/docker/Dockerfile
+    container_name: awp-durable-worker
+    restart: unless-stopped
+    command:
+      - "node"
+      - "bin/awp-durable-worker.mjs"
+      - "--agent-dir"
+      - "/root/.pi/agent"
+    environment:
+      PI_CODING_AGENT_DIR: "/root/.pi/agent"
+      PI_WEB_DURABLE_DATA_DIR: "/root/.pi/agent"
+      PI_WEB_DURABLE_TRANSPORT: "${PI_WEB_DURABLE_TRANSPORT:-auto}"
+      PI_WEB_DURABLE_BIND_HOST: "${PI_WEB_DURABLE_BIND_HOST:-}"
+      PI_WEB_DURABLE_PORT: "${PI_WEB_DURABLE_PORT:-}"
+      PI_WEB_DURABLE_ADVERTISE_HOST: "${PI_WEB_DURABLE_ADVERTISE_HOST:-}"
+      PI_WEB_DURABLE_TOKEN: "${PI_WEB_DURABLE_TOKEN:-}"
+      PI_WEB_DURABLE_MCP_DEFER_THRESHOLD: "${PI_WEB_DURABLE_MCP_DEFER_THRESHOLD:-12}"
+      PI_WEB_DURABLE_DEFER_EXTENSION_TOOLS: "${PI_WEB_DURABLE_DEFER_EXTENSION_TOOLS:-0}"
+      PI_WEB_DURABLE_DISABLE_EXTENSIONS: "${PI_WEB_DURABLE_DISABLE_EXTENSIONS:-}"
+      PI_WEB_DISABLE_MCP: "${PI_WEB_DISABLE_MCP:-0}"
+    volumes:
+      - awp_agent_data:/root/.pi/agent
+      - awp_workspace:/workspace
+    healthcheck:
+      test:
+        - "CMD"
+        - "node"
+        - "-e"
+        - "const fs=require('fs'),http=require('http');const r=JSON.parse(fs.readFileSync('/root/.pi/agent/durable/worker-runtime.json','utf8'));const opts=r.transport==='unix-socket'?{socketPath:r.socketPath,path:'/health',headers:{Authorization:'Bearer '+r.token}}:{host:r.host==='0.0.0.0'?'127.0.0.1':r.host,port:r.port,path:'/health',headers:{Authorization:'Bearer '+r.token}};const req=http.get(opts,(res)=>{process.exit(res.statusCode===200?0:1)});req.on('error',()=>process.exit(1));"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  agent-web-plus:
+    build:
+      context: ..
+      dockerfile: deployment/docker/Dockerfile
+    container_name: agent-web-plus
+    restart: unless-stopped
+    depends_on:
+      awp-durable-worker:
+        condition: service_healthy
+    ports:
+      - "${AWP_PORT:-30141}:30141"
+    environment:
+      PORT: "30141"
+      PI_WEB_HOSTNAME: "0.0.0.0"
+      PI_WEB_NO_OPEN: "1"
+      PI_WEB_PASSWORD: "${PI_WEB_PASSWORD:-}"
+      PI_WEB_ALLOWED_HOSTS: "${PI_WEB_ALLOWED_HOSTS:-}"
+      PI_CODING_AGENT_DIR: "/root/.pi/agent"
+      PI_WEB_DURABLE_DATA_DIR: "/root/.pi/agent"
+      PI_WEB_DURABLE_EXTERNAL: "1"
+      PI_WEB_DURABLE_URL: "${PI_WEB_DURABLE_URL:-}"
+      PI_WEB_DURABLE_TOKEN: "${PI_WEB_DURABLE_TOKEN:-}"
+    volumes:
+      - awp_agent_data:/root/.pi/agent
+      - awp_workspace:/workspace
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:30141/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  awp_agent_data:
+  awp_workspace:

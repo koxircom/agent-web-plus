@@ -2,6 +2,7 @@
 
 import { Fragment, useEffect, useId, useRef } from "react";
 import type { ButtonHTMLAttributes, ClipboardEvent, CSSProperties, HTMLAttributes, ReactNode, Ref } from "react";
+import { listenForPanelEscape } from "@/lib/stacked-dialog";
 
 type ConfigButtonVariant = "primary" | "secondary" | "danger" | "ghost";
 type ConfigButtonSize = "small" | "default";
@@ -27,6 +28,14 @@ export function ConfigPanelShell({
   width = 900,
   height = "78vh",
 }: ConfigPanelShellProps) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (embedded) return;
+    return listenForPanelEscape(document, () => onCloseRef.current());
+  }, [embedded]);
+
   const panelStyle = embedded
     ? undefined
     : ({
@@ -70,8 +79,8 @@ export function ConfigPanelShell({
   );
 }
 
-export function ConfigSplitView({ children }: { children: ReactNode }) {
-  return <div className="config-split-view">{children}</div>;
+export function ConfigSplitView({ className, children }: { className?: string; children: ReactNode }) {
+  return <div className={["config-split-view", className].filter(Boolean).join(" ")}>{children}</div>;
 }
 
 export function ConfigSidebar({ children }: { children: ReactNode }) {

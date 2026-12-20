@@ -2,7 +2,7 @@
 // Render the actual native indicator and stylesheet in an isolated browser.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),crypto=require('node:crypto');
 const ts=require('typescript'),esbuild=require('esbuild'),{chromium}=require('playwright');
-const root=path.join(__dirname,'..'),source=fs.readFileSync(path.join(root,'components/SessionSidebar.tsx'),'utf8'),css=fs.readFileSync(path.join(root,'app/globals.css'),'utf8');
+const root=path.join(__dirname,'..'),source=fs.readFileSync(path.join(root,'components/session-sidebar/SessionSidebarPrimitives.tsx'),'utf8'),css=fs.readFileSync(path.join(root,'app/globals.css'),'utf8');
 const syntax=ts.createSourceFile('SessionSidebar.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const component=syntax.statements.find(x=>ts.isFunctionDeclaration(x)&&x.name?.text==='RunningSessionIndicator');assert(component,'native indicator component missing');
 const code=esbuild.transformSync(component.getText(syntax)+'\nmodule.exports=RunningSessionIndicator;', {loader:'tsx',format:'cjs',jsxFactory:'h'}).code;

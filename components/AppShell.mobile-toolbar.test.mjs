@@ -94,7 +94,8 @@ test("keeps theme and language in settings instead of the chat toolbar", () => {
 test("shows real context occupancy and capacity alongside cumulative tokens in the same shared summary", () => {
   assert.match(source, /usage=\{\{contextUsage,tokens:/);
   assert.match(summarySource, /data-context-usage="true"/);
-  assert.match(summarySource, /上下文 \{used\} \/ \{window\}/);
+  assert.match(summarySource, /const contextLabel=[\s\S]*?`\$\{used\} \/ \$\{window\}`/);
+  assert.match(summarySource, /上下文 \{contextLabel\}/);
   assert.match(summarySource, /data-token-usage="true"/);
   assert.doesNotMatch(summarySource, /executionEngine|codex:/);
 });

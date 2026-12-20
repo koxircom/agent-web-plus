@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
-import { mutateArchivedSessions, ModelsConfigReadError, ModelsConfigWriteError } from "@/lib/models-config-store";
+import { mutateMemberArchivedSessionsAsync } from "@/lib/member-ui-state";
+import { mutateArchivedSessionsAsync, ModelsConfigReadError, ModelsConfigWriteError } from "@/lib/models-config-store";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
 export async function POST(req: Request) {
@@ -32,7 +34,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "归档操作无效" }, { status: 400 });
   }
   try {
-    const result = mutateArchivedSessions((body as {operations: unknown[]}).operations);
+    // A disconnected client may not receive the eventual result; it must retain an unknown outcome.
+    const user = resolveRequestWebUser(req);
+    const ops = (body as {operations: unknown[]}).operations;
+    const result = user && user.role === "member"
+      ? await mutateMemberArchivedSessionsAsync(user.username, ops)
+      : await mutateArchivedSessionsAsync(ops);
     return result.ok ? NextResponse.json(result) : NextResponse.json(result, { status: 409 });
   } catch (error) {
     if (error instanceof TypeError || error instanceof ModelsConfigWriteError) return NextResponse.json({ error: "归档操作无效" }, { status: 400 });

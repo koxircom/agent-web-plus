@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { chromium } from "playwright";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
-const { chromium } = require("/workspace/pi-web/node_modules/playwright");
 const { compileSettingsCss } = require("./native-settings-css.cjs");
 
 test("models settings responsive layout: middle-width 2-column & small-screen generous 4-item scroll", async (t) => {

@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { AgentMessage } from "@/lib/types";
 import { extractOriginalFilename, parseUserMessageAttachments } from "@/lib/message-file-attachments";
-import { getFileApiUrl } from "./FileViewer";
+import { getFileApiUrl } from "@/lib/file-paths";
 import { AttachmentVideoThumbnail } from "./AttachmentVideoThumbnail";
 import { isVideoPath } from "@/lib/file-types";
 
@@ -13,7 +13,7 @@ const SESSION_UPLOADS_CHANGED_EVENT = "pi:session-upload-records-change";
 type Props = {
   sessionId?: string | null;
   cwd?: string;
-  executionEngine: "pi" | "codex";
+  executionEngine: "pi" | "codex" | "acp";
   connectionId?: string | null;
   enabled: boolean;
   messages: AgentMessage[];

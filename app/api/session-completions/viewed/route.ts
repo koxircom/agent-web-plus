@@ -1,7 +1,9 @@
+import { isAcpSessionId } from "@/lib/execution-engines/acp-session-id";
 import { classifySessionId, LEGACY_CONNECTION_ID } from "@/lib/codex-connection-session-id";
 import { readCodexConnectionServiceSnapshot, readValidatedLegacyCodexSource } from "@/lib/execution-engine-settings";
 import { codexBridgeConnectionIdentity, codexBridgeJson } from "@/lib/execution-engines/codex-bridge-client";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { authorizeRequestSessionAccess } from "@/lib/web-session-access";
 
 export const dynamic = "force-dynamic";
 const MAX_BYTES = 32 * 1024;
@@ -43,7 +45,15 @@ export async function POST(request: Request) {
   } catch { return response({ error: "完成记录格式无效" }, 400); }
   const id = classifySessionId(body.sessionId);
   if (id.kind === "invalid" || id.kind === "invalid-codex") return response({ error: "会话标识无效" }, 400);
+  const { denied } = await authorizeRequestSessionAccess(request, body.sessionId as string);
+  if (denied) return response({ error: "当前账号无权操作该会话" }, 403);
   try {
+    if (isAcpSessionId(body.sessionId)) {
+      if (body.sourceRevision !== undefined) return response({ error: "Antigravity 会话不需要连接版本" }, 400);
+      const { markAcpCompletionsViewed } = await import("@/lib/execution-engines/acp-engine");
+      await markAcpCompletionsViewed(body.sessionId, body.turnIds as string[]);
+      return response({ ok: true });
+    }
     if (id.kind === "pi") {
       if (body.sourceRevision !== undefined) return response({ error: "Pi 会话不需要连接版本" }, 400);
       const { markPiCompletionsViewed } = await import("@/lib/rpc-manager");

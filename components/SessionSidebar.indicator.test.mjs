@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-const sidebarSource = fs.readFileSync(new URL('./SessionSidebar.tsx', import.meta.url), 'utf8');
+const sidebarSource = fs.readFileSync(new URL('./session-sidebar/SessionSidebarPrimitives.tsx', import.meta.url), 'utf8') + '\n' + fs.readFileSync(new URL('./SessionSidebar.tsx', import.meta.url), 'utf8');
 const globalsCss = fs.readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8');
 
 test('running indicator renders a 12px compact spinner with elongated comet trail and breathing head', () => {
@@ -50,23 +50,39 @@ test('globals.css provides spin, head breathe, and prefers-reduced-motion suppor
 });
 
 test('status precedence chain in session metadata row remains intact and authoritative', () => {
-  const metaIndex = sidebarSource.indexOf('className="pi-native-session-meta"');
-  assert.ok(metaIndex > 0, 'pi-native-session-meta container must exist');
-  const metaSection = sidebarSource.slice(metaIndex, metaIndex + 3500);
-
-  const waitingPos = metaSection.indexOf('waitingInfo ?');
-  const runningPos = metaSection.indexOf('(isRunning || rowStatus === "running") ?');
-  const unknownPos = metaSection.indexOf('rowStatus === "unknown" ?');
-  const attentionPos = metaSection.indexOf('rowStatus === "attention" ?');
-  const interruptedPos = metaSection.indexOf('rowStatus === "interrupted" ?');
-  const unreadPos = metaSection.indexOf('isUnread ?');
-  const timePos = metaSection.indexOf('formatRelativeTime(');
+  const waitingPos = sidebarSource.indexOf('{waitingInfo ? (');
+  const unknownPos = sidebarSource.indexOf('rowStatus === "unknown" ?', waitingPos);
+  const attentionPos = sidebarSource.indexOf('rowStatus === "attention" ?', unknownPos);
+  const interruptedPos = sidebarSource.indexOf('rowStatus === "interrupted" ?', attentionPos);
+  const timePos = sidebarSource.indexOf('formatCompactRelativeTime(session.nativeUpdatedAt ?? session.modified, initialRenderTime)', interruptedPos);
+  const runningPos = sidebarSource.indexOf('(isRunning || rowStatus === "running") ?');
+  const unreadPos = sidebarSource.indexOf('isUnread && !waitingInfo');
 
   assert.ok(waitingPos > 0, 'waitingInfo check missing');
   assert.ok(unknownPos > waitingPos, 'unknown state must follow waitingInfo');
   assert.ok(attentionPos > unknownPos, 'attention state must follow unknown');
-  assert.ok(runningPos > attentionPos, 'a pending question must take priority over a stale running flag');
-  assert.ok(interruptedPos > runningPos, 'interrupted state must follow running');
-  assert.ok(unreadPos > interruptedPos, 'unread state must follow interrupted');
-  assert.ok(timePos > unreadPos, 'relative time fallback must be preserved');
+  assert.ok(interruptedPos > attentionPos, 'interrupted state must follow attention');
+  assert.ok(timePos > interruptedPos, 'compact relative time fallback must follow status badges');
+  assert.ok(runningPos > 0 && runningPos < waitingPos, 'running indicator must precede the metadata status chain');
+  assert.ok(unreadPos > runningPos && unreadPos < waitingPos, 'unread indicator must remain gated by waitingInfo');
+});
+test('UnreadSessionIndicator uses crisp 6px solid blue dot without outer ring or halo', () => {
+  const fnMatch = sidebarSource.match(/export function UnreadSessionIndicator\(\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(fnMatch, 'UnreadSessionIndicator must exist');
+  const code = fnMatch[0];
+  assert.ok(code.includes('pi-unread-session-indicator'), 'Unread container class missing');
+  assert.ok(code.includes('pi-unread-session-dot'), 'Unread core dot class missing');
+  assert.ok(!code.includes('<svg') && !code.includes('strokeWidth'), 'Dual-ring SVG target must be removed');
+  assert.match(globalsCss, /\.pi-unread-session-indicator\s*\{[^}]*background:\s*transparent;/);
+  assert.match(globalsCss, /\.pi-unread-session-dot\s*\{[^}]*width:\s*6px;[^}]*height:\s*6px;[^}]*background:\s*#2563eb;[^}]*box-shadow:\s*none;/);
+  assert.match(globalsCss, /html\.dark \.pi-unread-session-dot\s*\{[^}]*background:\s*#3b82f6;[^}]*box-shadow:\s*none;/);
+  const projectFn = sidebarSource.match(/export function showProjectActivity[\s\S]*?\n\}/);
+  assert.ok(projectFn && projectFn[0].includes('width: 6, height: 6') && !projectFn[0].includes('boxShadow'), 'Project dropdown unread dot must also be 6px without halo');
+});
+
+test('SessionSidebar keeps catalog, engine unread set, and piSelection synchronized for tab favicon', () => {
+  const rawSidebar = fs.readFileSync(new URL('./SessionSidebar.tsx', import.meta.url), 'utf8');
+  assert.match(rawSidebar, /setUnreadSessionIds\(restored\);[\s\S]*?\}, \[executionEngine\]\);/);
+  assert.match(rawSidebar, /catalog: catalogSessions\.filter\(/);
+  assert.match(rawSidebar, /piSelection: piTabSelectionRef\.current/);
 });

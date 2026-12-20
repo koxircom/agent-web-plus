@@ -1635,24 +1635,7 @@ ${fastPluginReaderCode ? fastPluginReaderCode + "\n\n" : ""}` +
         '  white-space: nowrap;',
         '  letter-spacing: 0;',
         '}',
-        '.pi-enh-session-model-badge {',
-        '  display: inline-block;',
-        '  vertical-align: middle;',
-        '  max-width: 100%;',
-        '  min-width: 0;',
-        '  overflow: hidden;',
-        '  text-overflow: ellipsis;',
-        '  white-space: nowrap;',
-        '  padding: 0;',
-        '  border: 0;',
-        '  background: transparent;',
-        '  color: inherit;',
-        '  font: inherit;',
-        '  line-height: inherit;',
-        '  flex: 0 1 auto;',
-        '  margin-left: 0 !important;',
-        '}',
-        '.pi-enh-session-row-host > div:not(.pi-enh-native-session-actions):not(.pi-enh-session-overflow):not(.pi-enh-session-pinned-indicator):not(.pi-enh-session-model-badge),',
+        '.pi-enh-session-row-host > div:not(.pi-enh-native-session-actions):not(.pi-enh-session-overflow):not(.pi-enh-session-pinned-indicator),',
         '.pi-enh-session-row-host > input {',
         '  order: 1 !important;',
         '  flex: 1 1 0 !important;',
@@ -2021,12 +2004,6 @@ ${fastPluginReaderCode ? fastPluginReaderCode + "\n\n" : ""}` +
       var rows = document.querySelectorAll(".pi-enh-session-row-host[data-pi-enh-session-id]");
       if (!rows || rows.length === 0) return;
 
-      var modelMetaCache = null;
-      try {
-        var rawMeta = localStorage.getItem("pi-enh-session-model-meta-v1");
-        if (rawMeta) modelMetaCache = JSON.parse(rawMeta);
-      } catch(e) {}
-
       var odooManifest = window.__PI_ENH_ODOO_ADDONS_MANIFEST__;
       var groups = window.__PI_ENH_EARLY_SESSION_GROUPS__;
       var groupIndexMap = null;
@@ -2063,25 +2040,6 @@ ${fastPluginReaderCode ? fastPluginReaderCode + "\n\n" : ""}` +
             msgCountEl = allEls[k];
             msgCountEl.classList.add("pi-enh-session-msg-count");
             break;
-          }
-        }
-
-        if (modelMetaCache && modelMetaCache[sid] && modelMetaCache[sid].modelId && !row.querySelector(".pi-enh-session-model-badge")) {
-          var itemMeta = modelMetaCache[sid];
-          var badge = document.createElement("span");
-          badge.className = "pi-enh-session-model-badge";
-          var thLevel = itemMeta.thinkingLevel || "off";
-          badge.textContent = itemMeta.modelId + " · " + thLevel;
-          badge.setAttribute("title", (itemMeta.provider || "未知 Provider") + " / " + itemMeta.modelId + " · 思考深度：" + thLevel);
-          badge.setAttribute("aria-label", "模型 " + itemMeta.modelId + "，思考深度 " + thLevel);
-
-          if (msgCountEl && msgCountEl.parentElement) {
-            msgCountEl.after(badge);
-          } else {
-            var metaContainer = row.querySelector(".pi-enh-session-meta") ||
-              row.querySelector("div[style*='flex: 1'] > div:last-child") ||
-              row.querySelector("div[style*='flex:1'] > div:last-child");
-            if (metaContainer) metaContainer.appendChild(badge);
           }
         }
 

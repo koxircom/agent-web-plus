@@ -14,8 +14,12 @@ interface Props {
   containerRef?: React.RefObject<HTMLElement | null>;
   /** Controlled open state for inline mode */
   open?: boolean;
+  /** Presentation mode for unified topbar embedding (defaults to standalone). */
+  mode?: "standalone" | "trigger" | "panel";
+  /** Optional close callback when mounted inside the unified topbar popover. */
+  onClose?: () => void;
   /** Called when the button is clicked in inline mode */
-  onToggle?: () => void;
+  onToggle?: (anchorEl?: HTMLElement | null) => void;
   /** Whether a session is currently active (used to show appropriate empty reason) */
   hasSession?: boolean;
   /** When inline, render icon-only (no text label) to save horizontal space */
@@ -195,7 +199,7 @@ function TreeNodeView({ node, activePathIds, depth, isLast, parentLines, onSelec
           height: 7,
           borderRadius: "50%",
           flexShrink: 0,
-          background: isActive ? "var(--accent)" : isOnPath ? "var(--text-muted)" : "var(--border)",
+          background: isActive ? "var(--ow-cta-bg, var(--text))" : isOnPath ? "var(--text-muted)" : "var(--border)",
           border: isActive ? "none" : "1px solid var(--text-dim)",
           marginRight: 6,
           transition: "background 0.12s",
@@ -206,9 +210,9 @@ function TreeNodeView({ node, activePathIds, depth, isLast, parentLines, onSelec
           <span style={{
             fontSize: 9,
             fontFamily: "var(--font-mono)",
-            color: role === "user" ? "var(--accent)" : "var(--text-dim)",
-            background: role === "user" ? "rgba(37,99,235,0.08)" : "var(--bg-hover)",
-            border: `1px solid ${role === "user" ? "rgba(37,99,235,0.2)" : "var(--border)"}`,
+            color: role === "user" ? "var(--text)" : "var(--text-dim)",
+            background: role === "user" ? "var(--ow-selected, var(--bg-hover))" : "var(--bg-hover)",
+            border: `1px solid ${role === "user" ? "var(--ow-border-strong, var(--border))" : "var(--border)"}`,
             borderRadius: 3,
             padding: "0 4px",
             marginRight: 5,
@@ -257,7 +261,7 @@ function TreeNodeView({ node, activePathIds, depth, isLast, parentLines, onSelec
   );
 }
 
-export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, containerRef, open: openProp, onToggle, hasSession, compact, hideInlineButton, locked = false }: Props) {
+export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, containerRef, open: openProp, onToggle, hasSession, compact, hideInlineButton, locked = false, mode = "standalone", onClose }: Props) {
   const { t } = useI18n();
   const [openInternal, setOpenInternal] = useState(false);
   const open = openProp !== undefined ? openProp : openInternal;
@@ -304,7 +308,7 @@ export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, cont
   const hasContent = !noBranchReason && topLevel.length > 0;
 
   const branchIcon = (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: hasContent ? "var(--accent)" : "var(--text-dim)", flexShrink: 0 }}>
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: hasContent ? "currentColor" : "var(--text-dim)", flexShrink: 0 }}>
       <line x1="6" y1="3" x2="6" y2="15" />
       <circle cx="18" cy="6" r="3" />
       <circle cx="6" cy="18" r="3" />
@@ -319,30 +323,77 @@ export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, cont
   );
 
 
+  const branchTreeBody = hasContent ? (
+    <div style={{ padding: "8px 12px 10px", maxHeight: "min(56dvh, 420px)", overflowY: "auto" }}>
+      {lockedNotice}
+      {topLevel.map((child, idx) => (
+        <TreeNodeView
+          key={child.entry.id}
+          node={child}
+          activePathIds={activePathIds}
+          depth={0}
+          isLast={idx === topLevel.length - 1}
+          parentLines={[]}
+          onSelect={selectBranch}
+        />
+      ))}
+    </div>
+  ) : (
+    <div style={{ padding: "14px 16px", fontSize: 12, color: "var(--text-muted)", fontStyle: "italic" }}>
+      {noBranchReason ?? t("i18n.noBranches")}
+    </div>
+  );
+
+  if (mode === "panel") {
+    return (
+      <div role="region" aria-label={t("i18n.branches")} style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
+        <div className="ag-topbar-popover-header">
+          <div className="ag-topbar-popover-title">
+            {branchIcon}
+            <span>{t("i18n.branches")}</span>
+          </div>
+          {onClose && (
+            <button
+              type="button"
+              className="ag-topbar-popover-close"
+              onClick={onClose}
+              aria-label="关闭"
+              title="关闭"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <line x1="6" y1="6" x2="18" y2="18" /><line x1="18" y1="6" x2="6" y2="18" />
+              </svg>
+            </button>
+          )}
+        </div>
+        {branchTreeBody}
+      </div>
+    );
+  }
+
   if (inline) {
     return (
-      <div style={{ height: "100%", display: "flex", alignItems: "stretch" }}>
+      <div style={{ height: "100%", display: "flex", alignItems: "center" }}>
         <button
           ref={btnRef}
-          onClick={() => onToggle ? onToggle() : setOpenInternal((v) => !v)}
+          data-topbar-panel-trigger="branches"
+          onClick={(event) => onToggle ? onToggle(event.currentTarget) : setOpenInternal((v) => !v)}
+          className={`ow-topbar-btn${open ? " is-active" : ""}`}
           style={{
             display: hideInlineButton ? "none" : "flex",
             alignItems: "center",
             gap: 6,
-            height: "100%",
-            padding: "0 12px",
-            background: open ? "var(--bg-selected)" : "none",
+            height: 28,
+            padding: "0 9px",
+            background: open ? "var(--ow-selected, var(--bg-selected))" : "none",
             border: "none",
-            borderTop: open ? "2px solid var(--accent)" : "2px solid transparent",
-            borderRight: "1px solid var(--border)",
+            borderRadius: 8,
             cursor: "pointer",
             color: open ? "var(--text)" : "var(--text-muted)",
-            fontSize: 11,
+            fontSize: 11.5,
             whiteSpace: "nowrap",
-            transition: "color 0.1s, background 0.1s",
+            transition: "color 0.14s, background-color 0.14s",
           }}
-          onMouseEnter={(e) => { e.currentTarget.style.color = "var(--text)"; }}
-          onMouseLeave={(e) => { e.currentTarget.style.color = open ? "var(--text)" : "var(--text-muted)"; }}
            title={t("i18n.branches")}
            aria-label={t("i18n.branches")}
           aria-pressed={open}
@@ -350,15 +401,18 @@ export function BranchNavigator({ tree, activeLeafId, onLeafChange, inline, cont
           {branchIcon}
            {!compact && <span>{t("i18n.branches")}</span>}
         </button>
-        {open && dropdownPos && (
+        {mode === "standalone" && open && dropdownPos && (
           <div className="pi-native-menu-motion" style={{
             position: "fixed",
-            top: dropdownPos.top,
+            top: dropdownPos.top + 6,
             left: dropdownPos.left,
-            width: dropdownPos.width,
-            background: "var(--bg-panel)",
-            borderBottom: "1px solid var(--border)",
-            zIndex: 500,
+            width: Math.min(dropdownPos.width, 360),
+            background: "var(--ow-menu-bg, var(--bg-panel))",
+            border: "1px solid var(--ow-menu-border, var(--border))",
+            borderRadius: 14,
+            boxShadow: "var(--ow-menu-shadow, 0 18px 44px -8px rgba(0,0,0,0.78))",
+            backdropFilter: "blur(16px)",
+            zIndex: 650,
           }}>
             {hasContent ? (
               <div style={{ padding: "4px 12px 8px 12px", maxHeight: 260, overflowY: "auto" }}>

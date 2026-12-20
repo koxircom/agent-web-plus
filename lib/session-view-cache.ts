@@ -24,6 +24,7 @@ export interface SessionViewSnapshot {
 	/** Oldest entry id currently loaded — the pagination cursor. */
 	oldestEntryId: string | null;
 	hasMore: boolean;
+	turnsBefore?: number;
 	/** Summary-format branch tree (no bodies) when the server sent one. */
 	summaryTree?: unknown;
 	thinkingLevel: string;
@@ -216,6 +217,11 @@ function inheritedPriority(
 	const current = sessionPriority(sessionId);
 	if (current !== "normal") return current;
 	return previous?.cachePriority;
+}
+
+/** The cached snapshot without counting as a use (a prefetch's check). */
+export function peekSessionViewSnapshot(sessionId: string): SessionViewSnapshot | null {
+	return getSessionViewSnapshot(sessionId, false);
 }
 
 export function getSessionViewSnapshot(sessionId: string, touch = true): SessionViewSnapshot | null {

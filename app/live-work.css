@@ -1,0 +1,81 @@
+/* Topbar activity icons for live Swarm + Subagent work (shared working style). */
+.ag-live-work-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.14s, color 0.14s;
+}
+
+.ag-live-work-btn:hover,
+.ag-live-work-btn:focus-visible {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.ag-live-work-btn.is-current {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.ag-live-work-btn.is-mobile {
+  width: 36px;
+  height: 100%;
+  border-radius: 0;
+  border-right: 1px solid var(--ow-border, var(--border));
+}
+
+.ag-live-work-ring {
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  border: 1.5px solid transparent;
+  border-top-color: currentColor;
+  border-right-color: color-mix(in srgb, currentColor 45%, transparent);
+  animation: ag-live-work-spin 1.3s linear infinite;
+  pointer-events: none;
+  opacity: 0.85;
+}
+
+.ag-live-work-btn.is-mobile .ag-live-work-ring {
+  inset: 5px;
+}
+
+@keyframes ag-live-work-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ag-live-work-ring { animation-duration: 3s; }
+}
+
+.ag-live-work-count {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-contrast, #ffffff);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+  border: 1px solid var(--bg-panel);
+}
+
+.ag-live-work-btn.is-mobile .ag-live-work-count {
+  top: 4px;
+  right: 4px;
+}

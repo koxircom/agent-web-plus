@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import React from "react";
 import ts from "typescript";
 
-const source = await readFile(new URL("./FileViewer.tsx", import.meta.url), "utf8");
-const enhancementModule = await readFile(
-  new URL("../enhancements/modules/06-chat-view-and-tool-cards.js", import.meta.url),
-  "utf8",
-);
-const enhancementRegistry = await readFile(
-  new URL("../enhancements/modules/02-plugin-registry-and-settings-schema.js", import.meta.url),
-  "utf8",
-);
+const source = [
+  await readFile(new URL("./file-viewer/viewer-shared.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./file-viewer/DiffViewSection.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./file-viewer/MediaAndDocViewers.tsx", import.meta.url), "utf8"),
+  await readFile(new URL("./FileViewer.tsx", import.meta.url), "utf8"),
+].join("\n");
+const mod06Url = new URL("../enhancements/modules/06-chat-view-and-tool-cards.js", import.meta.url);
+const enhancementModule = existsSync(mod06Url) ? await readFile(mod06Url, "utf8") : "";
 
 test("large source previews bypass the per-line syntax highlighter", () => {
   assert.match(source, /const SOURCE_HIGHLIGHT_MAX_LINES = 1_000;/);
@@ -23,18 +23,18 @@ test("large source previews bypass the per-line syntax highlighter", () => {
   assert.match(source, /const highlightedSource = useMemo\(/);
 
   const lightweightStart = source.indexOf("const lightweightSourceLines = useMemo(");
-  const lightweightEnd = source.indexOf("[sourceLines, useLightweightSource, wrapLines]", lightweightStart);
+  const lightweightEnd = source.indexOf("[sourceLines, useLightweightSource, highlightReady, wrapLines]", lightweightStart);
   assert.notEqual(lightweightStart, -1);
   assert.notEqual(lightweightEnd, -1);
 
   const lightweightSource = source.slice(lightweightStart, lightweightEnd);
-  assert.match(lightweightSource, /useLightweightSource \? sourceLines\.map\(\(line, lineIndex\) =>/);
+  assert.match(lightweightSource, /\(useLightweightSource \|\| !highlightReady\) \? sourceLines\.map\(\(line, lineIndex\) =>/);
   assert.match(lightweightSource, /className="file-source-line"/);
   assert.match(lightweightSource, /className="file-source-line-content"/);
   assert.match(lightweightSource, /style=\{FILE_LINE_NUMBER_STYLE\}/);
 
   // The lightweight branch still wins over the syntax highlighter in the JSX.
-  const branchStart = source.indexOf(") : useLightweightSource ? (");
+  const branchStart = source.indexOf(") : (useLightweightSource || !highlightReady) ? (");
   assert.notEqual(branchStart, -1);
   assert.match(source.slice(branchStart), /className="file-source-view is-lightweight"/);
   assert.notEqual(source.indexOf("highlightedSource", branchStart), -1);
@@ -53,6 +53,7 @@ test("lightweight source rows are skipped for highlighted, diff, and preview vie
     return (data, displayMode, hasGitDiff = false, isDeletedDiff = false, wrapLines = false) => {
       const SOURCE_HIGHLIGHT_MAX_LINES = 1_000;
       const FILE_LINE_NUMBER_STYLE = {};
+      const highlightReady = true;
       ${calculations}
       return lightweightSourceLines;
     };
@@ -75,17 +76,35 @@ test("lightweight source rows are skipped for highlighted, diff, and preview vie
   assert.equal(render(large, "source", false, false, true)[0].props.children[1].props.style.whiteSpace, "pre-wrap");
 });
 
-test("markdown preview links carry PDF page fragments", () => {
-  assert.match(source, /parsePdfPageFragment/);
-  assert.match(source, /onOpenFile\(linkedFile, parsePdfPageFragment\(href\) \?\? undefined\)/);
+test("markdown preview links carry PDF page and line targets", async () => {
+  assert.match(source, /resolveLocalFileLink/);
+  assert.match(source, /onOpenFile\(linkedFile\.path, linkedFile\.target\)/);
+  const { resolveLocalFileLink } = await import("../lib/file-links.ts");
+  assert.deepEqual(resolveLocalFileLink("report.pdf#page=3", "/repo"), {
+    path: "/repo/report.pdf",
+    target: { page: 3, lines: undefined },
+  });
 });
 
-test("Markdown mode controls have no redundant copy button", () => {
+test("File viewer renders Source/Preview icons with labels and full-source copy button", () => {
   assert.match(source, /className="file-viewer-mode-switch"[\s\S]*?displayModes\.map\(\(mode\)/);
-  assert.match(source, /onClick=\{\(\) => updateDisplayMode\(mode\)\}/);
-  assert.doesNotMatch(source, /copyMarkdownSource|title="复制源码全文"/);
+  assert.match(source, /aria-label=\{DISPLAY_MODE_LABELS\[mode\]\}/);
+  assert.match(source, /renderDisplayModeContent\(mode\)/);
+  assert.match(source, /data-file-viewer-copy="true"/);
+  assert.match(source, /handleCopyFullSource/);
   assert.match(source, /\.\.\.\(hasGitDiff \? \["diff" as const\] : \[\]\)/);
   assert.doesNotMatch(enhancementModule, /pi-enh-md-mode-switch|pi-enh-md-btn|previewBtn\.click\(\)|sourceBtn\.click\(\)/);
+});
+
+test("file viewer preloads its split chunk and ignores the watcher connected baseline", async () => {
+  const appShell = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
+  const markdown = await readFile(new URL("./MarkdownRenderer.tsx", import.meta.url), "utf8");
+  const preload = await readFile(new URL("../lib/file-viewer-preload.ts", import.meta.url), "utf8");
+  assert.match(preload, /import\("\.\.\/components\/FileViewer"\)/);
+  assert.match(appShell, /preloadFileViewer\(\)\.then\(\(module\) => module\.FileViewer\)/);
+  assert.match(appShell, /setTimeout\(warm, 150\)/);
+  assert.match(markdown, /onPointerEnter: warmFileViewer, onFocus: warmFileViewer/);
+  assert.match(source, /if \(reason === "connected"\) return;/);
 });
 
 test("file watch streams release EventSource when hidden and reconnect when visible", () => {

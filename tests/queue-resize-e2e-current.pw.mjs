@@ -9,6 +9,7 @@
 // 7. Zero uncaught console errors and page errors
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import assert from "node:assert/strict";
@@ -369,11 +370,13 @@ await new Promise((resolve) => {
 
 console.log(`[E2E Server] Running at http://127.0.0.1:${port}`);
 
-const screenshotDir = "/home/koxir/CODEX/output/playwright"; // /workspace/work/tmp/queue-parallel-20261109
-const artifactsDir = "/home/koxir/CODEX/output/playwright"; // Container physical delivery path
+const ownTempDir = !process.env.AWP_TEST_ARTIFACTS_DIR;
+const screenshotDir = process.env.AWP_TEST_ARTIFACTS_DIR || fs.mkdtempSync(path.join(os.tmpdir(), "queue-resize-e2e-"));
+const artifactsDir = screenshotDir;
+fs.mkdirSync(screenshotDir, { recursive: true });
 
 async function runTests() {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE || undefined });
   const uncaughtErrors = [];
 
   try {
@@ -402,6 +405,7 @@ async function runTests() {
       const initialTopology = await page.evaluate(() => {
         const queuePanel = document.querySelector(".pi-enh-queue-panel");
         const queueList = document.querySelector(".pi-enh-queue-list");
+        const stackFrame = document.querySelector(".chat-composer-stack-frame");
         const resizer = document.querySelector(".pi-enh-queue-resizer");
         const resizerLine = document.querySelector(".pi-enh-queue-resizer-line");
         const composerCard = document.querySelector(".chat-composer-card");
@@ -410,6 +414,7 @@ async function runTests() {
 
         const qBox = queuePanel.getBoundingClientRect();
         const lBox = queueList.getBoundingClientRect();
+        const fBox = stackFrame.getBoundingClientRect();
         const rBox = resizer.getBoundingClientRect();
         const cBox = composerCard.getBoundingClientRect();
         const sBox = statusSlot.getBoundingClientRect();
@@ -417,6 +422,7 @@ async function runTests() {
         return {
           qBox,
           lBox,
+          fBox,
           rBox,
           cBox,
           sBox,
@@ -439,14 +445,14 @@ async function runTests() {
       assert.equal(initialTopology.resizerValueNow, "180");
       assert.ok(initialTopology.hasLine, "Resizer line indicator must be present");
 
-      // 1. Queue is above composer card with seamless -7px margin integration
+      // 1. Queue and goal rows share one frame above the composer card.
       assert.ok(
         initialTopology.qBox.top < initialTopology.cBox.y,
         `Queue top (${initialTopology.qBox.top}) must be above composer card y (${initialTopology.cBox.y})`
       );
       assert.ok(
-        initialTopology.cBox.y >= initialTopology.qBox.bottom - 8 && initialTopology.cBox.y <= initialTopology.qBox.bottom + 1,
-        `Composer card y (${initialTopology.cBox.y}) must seamlessly align with queue bottom (${initialTopology.qBox.bottom})`
+        initialTopology.cBox.y >= initialTopology.fBox.bottom && initialTopology.cBox.y <= initialTopology.fBox.bottom + 8,
+        `Composer card y (${initialTopology.cBox.y}) must stay within 8px of shared frame bottom (${initialTopology.fBox.bottom})`
       );
 
       // 2. Resizer handle is centered at the top border of the queue panel
@@ -478,6 +484,10 @@ async function runTests() {
       await page.mouse.move(rx, ry);
       await page.mouse.down();
       await page.mouse.move(rx, ry + 90, { steps: 8 });
+      await page.waitForTimeout(180);
+      const activeResizeStyle = await page.locator(".pi-enh-queue-resizer").evaluate(el => ({ outline: getComputedStyle(el).outlineStyle, opacity: Number(getComputedStyle(el.querySelector('.pi-enh-queue-resizer-line')).opacity) }));
+      assert.equal(activeResizeStyle.outline, "none", "pointer drag has no focus border");
+      assert(activeResizeStyle.opacity > 0.9, "pointer drag displays the queue handle line");
       await page.mouse.up();
 
       const reducedTopology = await page.evaluate(() => {
@@ -674,6 +684,7 @@ async function runTests() {
   } finally {
     await browser.close();
     server.close();
+    if (ownTempDir) fs.rmSync(screenshotDir, { recursive: true, force: true });
   }
 }
 

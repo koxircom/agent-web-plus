@@ -34,7 +34,7 @@ export function combineUsageLedgers(pi: Outcome<PiResult>, codex: Outcome<Snapsh
         : { status: "loading", message: "正在等待 Codex 历史记录写入完成，当前仅展示完整记录" }
       : { status: "ready" },
   };
-  const tag = (ledger: Snapshot | null, engine: "pi" | "codex") => (ledger?.buckets || []).map(bucket => ({ ...(bucket as Record<string, unknown>), engine }));
+  const tag = (ledger: Snapshot | null, engine: "pi" | "codex" | "acp") => (ledger?.buckets || []).map(bucket => ({ ...(bucket as Record<string, unknown>), engine }));
   const old = piValue?.ledger as Snapshot | undefined;
   const ledger: Snapshot = {
     ...(old || {}), version: 2,

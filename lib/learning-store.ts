@@ -96,7 +96,8 @@ export function saveLearningLessons(cwd: string, rows: ReturnType<typeof normali
       const id = createHash("sha256").update(row.kind + "\n" + row.content).digest("hex").slice(0, 24);
       const existing = data.lessons.find(l => l.id === id);
       if (existing) { existing.occurrences++; existing.updatedAt = now; continue; }
-      if (data.lessons.length >= LEARNING_MAX_LESSONS) throw new Error("项目经验已达上限，请先整理记录");
+      const activeLessonCount = data.lessons.filter(l => l.status !== "dismissed").length;
+      if (activeLessonCount >= LEARNING_MAX_LESSONS) throw new Error("项目经验已达上限，请先整理记录");
       data.lessons.push({ ...row, id, status: row.kind === "skill" ? "candidate" : "active", createdAt: now, updatedAt: now, occurrences: 1, sourceReviewId });
     }
   }, agentDir); return rows.length;
@@ -213,6 +214,7 @@ export function relevantLearning(cwd: string, prompt: string, agentDir = getAgen
   const versions = new Map<string, Set<string>>();
   const titleKey = (value: string) => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
   for (const lesson of lessons) {
+    if (lesson.kind !== "experience" || lesson.status !== "active") continue;
     const title = titleKey(lesson.title);
     if (!title) continue;
     const contents = versions.get(title) ?? new Set<string>();

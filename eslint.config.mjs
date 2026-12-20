@@ -2,8 +2,18 @@ import coreWebVitals from "eslint-config-next/core-web-vitals";
 import typescript from "eslint-config-next/typescript";
 
 const eslintConfig = [
-  // demo/ is a separate Next.js project with its own lint config.
-  { ignores: ["demo/**"] },
+  // Ignore external demo app, build outputs, and vendored/generated bundles.
+  {
+    ignores: [
+      ".next/**",
+      "demo/**",
+      "tmp/**",
+      "public/pi-web-assets/**",
+      "public/pdfjs/**",
+      "public/vendor/**",
+      "bin/session-history-worker.cjs",
+    ],
+  },
   ...coreWebVitals,
   ...typescript,
   {
@@ -14,7 +24,7 @@ const eslintConfig = [
     },
   },
   {
-    files: ["lib/enhancement-state-store.cjs"],
+    files: ["**/*.cjs", "bin/**/*.js"],
     rules: {
       "@typescript-eslint/no-require-imports": "off",
     },

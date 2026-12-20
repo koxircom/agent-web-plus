@@ -9,6 +9,7 @@
 // 7. Zero uncaught console errors and page errors
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import assert from "node:assert/strict";
@@ -377,8 +378,10 @@ await new Promise((resolve) => {
 
 console.log(`[E2E Server] Running at http://127.0.0.1:${port}`);
 
-const screenshotDir = "/home/koxir/CODEX/output/playwright"; // /workspace/work/tmp/queue-parallel-20261109
-const artifactsDir = "/home/koxir/CODEX/output/playwright"; // Container physical delivery path
+const ownTempDir = !process.env.AWP_TEST_ARTIFACTS_DIR;
+const screenshotDir = process.env.AWP_TEST_ARTIFACTS_DIR || fs.mkdtempSync(path.join(os.tmpdir(), "queue-resize-sort-recall-"));
+const artifactsDir = screenshotDir;
+fs.mkdirSync(screenshotDir, { recursive: true });
 
 async function runTests() {
   const browser = await chromium.launch({ headless: true });
@@ -481,6 +484,7 @@ async function runTests() {
   } finally {
     await browser.close();
     server.close();
+    if (ownTempDir) fs.rmSync(screenshotDir, { recursive: true, force: true });
   }
 }
 

@@ -10,7 +10,12 @@ import { projectIdentityKey } from "./project-identity";
 import { sessionPathKey } from "./session-path";
 import { resolveProject, type ProjectInfo } from "./worktree";
 import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
-import { listSessionsIncremental, type ScannedSessionInfo } from "./session-list-scanner";
+import { isSwarmWorkerTaskPrompt, swarmWorkerRelation } from "./swarm-worker-meta";
+import {
+  getScannedSessionFingerprint,
+  listSessionsIncremental,
+  type ScannedSessionInfo,
+} from "./session-list-scanner";
 
 export { getAgentDir };
 
@@ -20,6 +25,7 @@ const SESSION_RELATION_MAX_LINES = 2;
 const SESSION_RESULT_MAX_BYTES = 256 * 1024;
 // Bounded probe for the newest entry id; never reads a whole session file.
 const SESSION_TAIL_PROBE_MAX_BYTES = 64 * 1024;
+const MAX_SESSION_PATH_CACHE_ENTRIES = 8192;
 
 function readBoundedLines(filePath: string, maxBytes: number, maxLines: number): string[] {
   const fd = openSync(filePath, "r");
@@ -182,6 +188,15 @@ export function mergeSessionLists(
 
 type ScannedSubagent = NonNullable<ReturnType<typeof readSubagentRun>>;
 
+const MAX_SESSION_RELATION_CACHE = 2000;
+
+function getRelationCache(): Map<string, { fp: string; subagent: ScannedSubagent | null }> {
+  if (!globalThis.__piSessionRelationCache) {
+    globalThis.__piSessionRelationCache = new Map();
+  }
+  return globalThis.__piSessionRelationCache;
+}
+
 function resolveScannedSessionRelation(
   scanned: ScannedSessionInfo,
   pathToId: Map<string, string>,
@@ -191,8 +206,26 @@ function resolveScannedSessionRelation(
     : undefined;
   if (!scanned.parentSessionPath) return { originSessionId, subagent: null };
 
+  const fp = scanned.detailsPending
+    ? `${scanned.modified.getTime()}:pending`
+    : getScannedSessionFingerprint(scanned.path);
+  const relCache = fp ? getRelationCache() : null;
+  if (relCache && fp) {
+    const hit = relCache.get(scanned.path);
+    if (hit && hit.fp === fp) {
+      return { originSessionId, subagent: hit.subagent };
+    }
+  }
+
   try {
     const subagent = readSubagentRun(readSessionRelationEntries(scanned.path), scanned.id, scanned.path);
+    if (relCache && fp) {
+      if (relCache.size >= MAX_SESSION_RELATION_CACHE) {
+        const oldest = relCache.keys().next().value;
+        if (oldest !== undefined) relCache.delete(oldest);
+      }
+      relCache.set(scanned.path, { fp, subagent });
+    }
     return { originSessionId, subagent };
   } catch {
     // Malformed or concurrently removed session.
@@ -207,6 +240,8 @@ function mapScannedSession(
   cacheSessionPath(scanned.id, scanned.path);
   const { originSessionId, subagent } = resolveScannedSessionRelation(scanned, pathToId);
   const detailsPending = scanned.detailsPending === true;
+  const swarmWorker = scanned.swarmWorker
+    ?? (scanned.parentSessionPath && isSwarmWorkerTaskPrompt(scanned.firstMessage) ? {} : null);
   return {
     path: scanned.path,
     id: scanned.id,
@@ -221,11 +256,13 @@ function mapScannedSession(
       ? ""
       : scanned.firstMessage || (scanned.messageCount ? "" : "(no messages)"),
     parentSessionId: originSessionId,
-    ...(subagent
-      ? { relation: { kind: "subagent" as const, parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: subagent.status } }
-      : scanned.parentSessionPath
-        ? { relation: { kind: "fork" as const, ...(originSessionId ? { originSessionId } : {}) } }
-        : {}),
+    ...(swarmWorker
+      ? { relation: swarmWorkerRelation({ version: 1, swarmId: swarmWorker.swarmId ?? "", workerId: swarmWorker.workerId ?? "", workerName: swarmWorker.workerName, description: swarmWorker.description }, originSessionId) }
+      : subagent
+        ? { relation: { kind: "subagent" as const, parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: subagent.status } }
+        : scanned.parentSessionPath
+          ? { relation: { kind: "fork" as const, ...(originSessionId ? { originSessionId } : {}) } }
+          : {}),
     transient: false,
     ...(detailsPending ? { detailsPending: true } : {}),
   };
@@ -233,8 +270,18 @@ function mapScannedSession(
 
 async function buildSessionList(scanned: ScannedSessionInfo[]): Promise<SessionInfo[]> {
   const pathToId = new Map<string, string>();
-  for (const session of scanned) pathToId.set(sessionPathKey(session.path), session.id);
+  const parentPathCache = new Map<string, string | null>();
+  for (const session of scanned) {
+    const key = sessionPathKey(session.path);
+    pathToId.set(key, session.id);
+    parentPathCache.set(key, session.parentSessionPath ?? null);
+  }
+  globalThis.__piSessionParentPathCache = parentPathCache;
   return attachSessionProjectInfo(scanned.map((session) => mapScannedSession(session, pathToId)));
+}
+
+export function getCachedParentSessionPath(filePath: string): string | null | undefined {
+  return globalThis.__piSessionParentPathCache?.get(sessionPathKey(filePath));
 }
 
 async function loadAllSessions(): Promise<SessionInfo[]> {
@@ -247,17 +294,63 @@ async function loadAllSessions(): Promise<SessionInfo[]> {
  * counts, names, and first messages afterwards.
  */
 export async function listSessionSummaries(): Promise<SessionInfo[]> {
-  return buildSessionList(await listSessionsIncremental({ deferDetails: true }));
+  const agentDir = getAgentDir();
+  const generation = globalThis.__piSessionListGeneration ?? 0;
+
+  // Reuse full session list cache first when still fresh.
+  const fullCache = globalThis.__piSessionListCache;
+  if (fullCache && fullCache.generation === generation && Date.now() - fullCache.ts < SESSION_LIST_CACHE_TTL_MS) {
+    return fullCache.data;
+  }
+
+  const summaryCache = globalThis.__piSessionSummaryCache;
+  if (
+    summaryCache
+    && summaryCache.agentDir === agentDir
+    && summaryCache.generation === generation
+    && Date.now() - summaryCache.ts < SESSION_LIST_CACHE_TTL_MS
+  ) {
+    return summaryCache.data;
+  }
+
+  if (
+    globalThis.__piSessionSummaryPromise
+    && globalThis.__piSessionSummaryPromiseGeneration === generation
+  ) {
+    return globalThis.__piSessionSummaryPromise;
+  }
+
+  const loadPromise = listSessionsIncremental({ deferDetails: true })
+    .then((scanned) => buildSessionList(scanned))
+    .then((data) => {
+      if ((globalThis.__piSessionListGeneration ?? 0) !== generation) {
+        return listSessionSummaries();
+      }
+      globalThis.__piSessionSummaryCache = { agentDir, data, ts: Date.now(), generation };
+      return data;
+    });
+
+  const trackedPromise = loadPromise.finally(() => {
+    if (globalThis.__piSessionSummaryPromise === trackedPromise) {
+      globalThis.__piSessionSummaryPromise = undefined;
+      globalThis.__piSessionSummaryPromiseGeneration = undefined;
+    }
+  });
+
+  globalThis.__piSessionSummaryPromise = trackedPromise;
+  globalThis.__piSessionSummaryPromiseGeneration = generation;
+  return trackedPromise;
 }
 
 export async function listAllSessions(options: { force?: boolean; allowStale?: boolean } = {}): Promise<SessionInfo[]> {
   if (options.force) invalidateSessionListCache();
+  const agentDir = getAgentDir();
   const generation = globalThis.__piSessionListGeneration ?? 0;
 
   // Return cached result if still fresh (avoids re-scanning session files
   // and re-spawning git processes on every page load).
   const cache = globalThis.__piSessionListCache;
-  if (cache && cache.generation === generation && Date.now() - cache.ts < SESSION_LIST_CACHE_TTL_MS) {
+  if (cache && cache.agentDir === agentDir && cache.generation === generation && Date.now() - cache.ts < SESSION_LIST_CACHE_TTL_MS) {
     return cache.data;
   }
 
@@ -266,7 +359,7 @@ export async function listAllSessions(options: { force?: boolean; allowStale?: b
   // the background. A rebuild costs hundreds of milliseconds because it re-reads
   // every forked and subagent session, and it is triggered by ordinary agent
   // activity rather than by anything the caller did.
-  if (options.allowStale && cache) {
+  if (options.allowStale && cache && cache.agentDir === agentDir) {
     void listAllSessions().catch(() => undefined);
     return cache.data;
   }
@@ -284,7 +377,7 @@ export async function listAllSessions(options: { force?: boolean; allowStale?: b
     if ((globalThis.__piSessionListGeneration ?? 0) !== generation) {
       return listAllSessions();
     }
-    globalThis.__piSessionListCache = { data, ts: Date.now(), generation };
+    globalThis.__piSessionListCache = { agentDir, data, ts: Date.now(), generation };
     return data;
   });
   const trackedPromise = loadPromise.finally(() => {
@@ -305,10 +398,15 @@ export async function listAllSessions(options: { force?: boolean; allowStale?: b
 declare global {
   var __piSessionPathCache: Map<string, string> | undefined;
   var __piPathToSessionIdCache: Map<string, string> | undefined;
+  var __piSessionParentPathCache: Map<string, string | null> | undefined;
+  var __piSessionRelationCache: Map<string, { fp: string; subagent: ScannedSubagent | null }> | undefined;
+  var __piSessionSummaryPromise: Promise<SessionInfo[]> | undefined;
+  var __piSessionSummaryPromiseGeneration: number | undefined;
+  var __piSessionSummaryCache: { agentDir: string; data: SessionInfo[]; ts: number; generation: number } | undefined;
   var __piSessionListPromise: Promise<SessionInfo[]> | undefined;
   var __piSessionListPromiseGeneration: number | undefined;
   var __piSessionListGeneration: number | undefined;
-  var __piSessionListCache: { data: SessionInfo[]; ts: number; generation: number } | undefined;
+  var __piSessionListCache: { agentDir: string; data: SessionInfo[]; ts: number; generation: number } | undefined;
 }
 
 const SESSION_LIST_CACHE_TTL_MS = 30_000;
@@ -400,6 +498,9 @@ function findSessionIdByPath(filePath: string): string | undefined {
 
 export function invalidateSessionListCache(): void {
   globalThis.__piSessionListGeneration = (globalThis.__piSessionListGeneration ?? 0) + 1;
+  globalThis.__piSessionSummaryCache = undefined;
+  globalThis.__piSessionSummaryPromise = undefined;
+  globalThis.__piSessionSummaryPromiseGeneration = undefined;
   // The previous scan is kept, not discarded: it is no longer fresh, but it is
   // still a complete catalogue apart from sessions created moments ago. Callers
   // that pass `allowStale` read it instead of paying for a rebuild.
@@ -447,10 +548,12 @@ interface SmCacheEntry {
   fingerprint: string;
   /** On-disk size, the proxy for this entry's retained heap. */
   bytes: number;
+  lastAccessedAt: number;
 }
 
 declare global {
   var __piSmCache: Map<string, SmCacheEntry> | undefined;
+  var __piSmCacheSweepTimer: ReturnType<typeof setInterval> | undefined;
 }
 
 /**
@@ -464,10 +567,50 @@ export const SM_CACHE_LIMITS = {
   maxTotalBytes: 256 * 1024 * 1024,
   /** A session larger than this is never cached — it would evict everything else. */
   maxFileBytes: 64 * 1024 * 1024,
+  /** Evict parsed SessionManagers that have not been accessed within this idle window. */
+  maxIdleMs: 15 * 60 * 1000,
 };
+
+const SM_CACHE_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+
+export function pruneIdleSessionManagerCache(nowMs: number = Date.now()): number {
+  let evicted = 0;
+  const cache = globalThis.__piSmCache;
+  const maxIdleMs = Math.max(0, SM_CACHE_LIMITS.maxIdleMs);
+  if (cache && maxIdleMs > 0) {
+    for (const [key, entry] of cache.entries()) {
+      if (nowMs - entry.lastAccessedAt >= maxIdleMs) {
+        cache.delete(key);
+        evicted += 1;
+      }
+    }
+  }
+  const staleListThresholdMs = Math.max(SESSION_LIST_CACHE_TTL_MS * 4, 60_000);
+  if (globalThis.__piSessionListCache && nowMs - globalThis.__piSessionListCache.ts >= staleListThresholdMs) {
+    globalThis.__piSessionListCache = undefined;
+  }
+  if (globalThis.__piSessionSummaryCache && nowMs - globalThis.__piSessionSummaryCache.ts >= staleListThresholdMs) {
+    globalThis.__piSessionSummaryCache = undefined;
+  }
+  return evicted;
+}
+
+function ensureSmCacheSweepTimer(): void {
+  if (globalThis.__piSmCacheSweepTimer) return;
+  const timer = setInterval(() => {
+    try {
+      pruneIdleSessionManagerCache();
+    } catch {
+      /* ignore background cache sweep errors */
+    }
+  }, SM_CACHE_SWEEP_INTERVAL_MS);
+  timer.unref?.();
+  globalThis.__piSmCacheSweepTimer = timer;
+}
 
 function getSmCache(): Map<string, SmCacheEntry> {
   if (!globalThis.__piSmCache) globalThis.__piSmCache = new Map();
+  ensureSmCacheSweepTimer();
   return globalThis.__piSmCache;
 }
 
@@ -508,9 +651,12 @@ export function invalidateSessionManagerCache(filePath?: string): void {
   const cache = getSmCache();
   if (filePath === undefined) {
     cache.clear();
+    globalThis.__piSessionParentPathCache?.clear();
     return;
   }
-  cache.delete(sessionPathKey(filePath));
+  const key = sessionPathKey(filePath);
+  cache.delete(key);
+  globalThis.__piSessionParentPathCache?.delete(key);
 }
 
 /**
@@ -535,6 +681,7 @@ export function openSessionManager(
   const cached = cache.get(pathKey);
   if (cached && cached.fingerprint === statsBefore.fingerprint) {
     // LRU touch.
+    cached.lastAccessedAt = Date.now();
     cache.delete(pathKey);
     cache.set(pathKey, cached);
     return cached.sm as SessionManager;
@@ -553,7 +700,7 @@ export function openSessionManager(
     cache.delete(pathKey);
     return sm;
   }
-  cache.set(pathKey, { sm, fingerprint: statsAfter.fingerprint, bytes: statsAfter.bytes });
+  cache.set(pathKey, { sm, fingerprint: statsAfter.fingerprint, bytes: statsAfter.bytes, lastAccessedAt: Date.now() });
   evictSmCache(cache);
   return sm;
 }
@@ -606,8 +753,27 @@ export function cacheSessionPath(sessionId: string, filePath: string): void {
   ) {
     pathCache.delete(previousSessionId);
   }
+  if (pathCache.has(sessionId)) pathCache.delete(sessionId);
   pathCache.set(sessionId, normalizedPath);
+  if (reverseCache.has(pathKey)) reverseCache.delete(pathKey);
   reverseCache.set(pathKey, sessionId);
+  while (pathCache.size > MAX_SESSION_PATH_CACHE_ENTRIES) {
+    const oldestSessionId = pathCache.keys().next().value;
+    if (oldestSessionId === undefined) break;
+    const oldestPath = pathCache.get(oldestSessionId);
+    pathCache.delete(oldestSessionId);
+    if (oldestPath) {
+      const oldestPathKey = sessionPathKey(oldestPath);
+      if (reverseCache.get(oldestPathKey) === oldestSessionId) {
+        reverseCache.delete(oldestPathKey);
+      }
+    }
+  }
+  while (reverseCache.size > MAX_SESSION_PATH_CACHE_ENTRIES) {
+    const oldestPathKey = reverseCache.keys().next().value;
+    if (oldestPathKey === undefined) break;
+    reverseCache.delete(oldestPathKey);
+  }
 }
 
 export function invalidateSessionPathCache(sessionId: string): void {

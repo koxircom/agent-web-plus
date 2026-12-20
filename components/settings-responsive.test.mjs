@@ -11,7 +11,7 @@ test('execution engine follows the native settings content rail',()=>{
  const source=read('./ExecutionEngineSettings.tsx');assert.match(source,/className="settings-general settings-general-section"/);assert.doesNotMatch(source,/settings-general-section settings-card/);
 });
 test('usage provenance is a collapsed native details disclosure',()=>{
- const source=read('../enhancements/pi-usage-panel.js');assert.match(source,/<details class="pi-enh-usage-provenance">\s*<summary>统计口径与数据来源<\/summary>/);assert.match(source,/data-usage-provenance/);assert.doesNotMatch(source,/<details[^>]*class="pi-enh-usage-provenance"[^>]*open/);
+ const source=read('./settings/UsageDashboardTab.tsx');assert.match(source,/<details className=\{`pi-enh-usage-provenance \$\{styles\.provenance\}`\}>\s*<summary>统计口径与数据来源<\/summary>/);assert.match(source,/data-usage-provenance/);assert.doesNotMatch(source,/<details[^>]*pi-enh-usage-provenance[^>]*open/);
 });
 
 test('phone keeps a left rail and fullscreen surface without a native section picker',()=>{

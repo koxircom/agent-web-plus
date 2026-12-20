@@ -6,16 +6,19 @@ export interface TabCatalogSession {
   cwd: string;
   projectRoot?: string | null;
   projectKey?: string | null;
+  codexWorkspaceKey?: string | null;
 }
 
 /** A tab consumes the native sidebar's existing, already epoch-fenced status
  * event. It never guesses task completion or associates messages by content. */
 export interface NativeTabStatusEnvelope {
-  engine: "pi" | "codex";
+  engine: "pi" | "codex" | "acp";
   payload: unknown;
   unreadSessionIds?: unknown;
   unreadKnown?: boolean;
   catalog: TabCatalogSession[];
+  codexSelection?: { cwd: string | null; key: string | null };
+  piSelection?: { cwd: string | null; projectRoot?: string | null; key: string | null };
 }
 
 function comparablePath(value: string): string {
@@ -31,7 +34,7 @@ function unknown(): TabStatusSnapshot { return { healthy: false }; }
  * Missing/contradictory data is unknown, not an empty or completed project. */
 export function deriveNativeTabStatus(
   envelope: NativeTabStatusEnvelope | null | undefined,
-  engine: "pi" | "codex",
+  engine: "pi" | "codex" | "acp",
   activeCwd: string | null,
   selectedSessionId: string | null,
 ): TabStatusSnapshot {
@@ -50,13 +53,14 @@ export function deriveNativeTabStatus(
       !Number.isSafeInteger(stamp.revision) || (stamp.revision as number) < 0 || !Array.isArray(stamp.executions) ||
       interactions?.version !== 1 || !Array.isArray(interactions.sessions)) return unknown();
 
-  const running = new Set(payload.runningSessionIds as string[]), executionIds = new Set<string>();
+  const running = new Set(payload.runningSessionIds as string[]), executionIds = new Set<string>(), uncertainIds = new Set<string>();
   for (const raw of stamp.executions) {
     if (!raw || typeof raw !== "object") return unknown();
     const item = raw as { sessionId?: unknown; state?: unknown };
     if (typeof item.sessionId !== "string" || !item.sessionId || executionIds.has(item.sessionId) ||
-        !["running", "idle", "ended", "failed", "stopped"].includes(String(item.state))) return unknown();
+        !["running", "idle", "ended", "failed", "stopped", "unknown"].includes(String(item.state))) return unknown();
     executionIds.add(item.sessionId);
+    if (item.state === "unknown") uncertainIds.add(item.sessionId);
     if ((item.state === "running") !== running.has(item.sessionId)) return unknown();
   }
   if ([...running].some(id => !executionIds.has(id))) return unknown();
@@ -70,9 +74,38 @@ export function deriveNativeTabStatus(
   const matches = [...rows.values()].filter(row =>
     comparablePath(row.projectRoot || row.cwd) === cwd || comparablePath(row.cwd) === cwd);
   const selected = selectedSessionId ? rows.get(selectedSessionId) : undefined;
-  const selectedMatch = selected && matches.includes(selected) ? selected : undefined;
+  const registeredCodex = engine === "codex" && (envelope.codexSelection !== undefined ||
+    [...rows.values()].some(row => typeof row.codexWorkspaceKey === "string" && !!row.codexWorkspaceKey));
+  const selection = envelope.codexSelection;
+  if (registeredCodex && (!selection || typeof selection.cwd !== "string" || !selection.key ||
+      comparablePath(selection.cwd) !== cwd)) return unknown();
+  const keyOf = (row: TabCatalogSession): string | null => registeredCodex
+    ? (typeof row.codexWorkspaceKey === "string" && row.codexWorkspaceKey ? row.codexWorkspaceKey : null)
+    : workspaceKeyOf(row);
+
+  const piSelection = engine !== "codex" ? envelope.piSelection : undefined;
+  const piSelectedKey = piSelection && typeof piSelection.cwd === "string" && comparablePath(piSelection.cwd) === cwd
+    ? (typeof piSelection.key === "string" && piSelection.key
+        ? piSelection.key
+        : typeof piSelection.projectRoot === "string" && piSelection.projectRoot
+          ? piSelection.projectRoot
+          : null)
+    : null;
+
+  // During navigation the selected session and cwd can update in different
+  // renders. Never attribute the old project's activity to the new session.
+  const selectedBelongsToPiSelection = Boolean(selected && piSelectedKey && workspaceKeyOf(selected) === piSelectedKey);
+  if (selectedSessionId && (!selected || (registeredCodex
+    ? keyOf(selected) !== selection!.key : (!matches.includes(selected) && !selectedBelongsToPiSelection)))) return unknown();
+  const selectedMatch = selected && (matches.includes(selected) || selectedBelongsToPiSelection) ? selected : undefined;
   const keys = new Set(matches.map(row => workspaceKeyOf(row)));
-  const target = selectedMatch ? workspaceKeyOf(selectedMatch) : keys.size === 1 ? [...keys][0] : null;
+  const target = registeredCodex
+    ? selection!.key
+    : selectedMatch
+      ? workspaceKeyOf(selectedMatch)
+      : keys.size === 1
+        ? [...keys][0]
+        : piSelectedKey;
 
   const pendingIds = new Set<string>();
   for (const raw of interactions.sessions) {
@@ -101,12 +134,20 @@ export function deriveNativeTabStatus(
     && ids.every(id => typeof id === "string" && id.length > 0) && new Set(ids).size === ids.length;
   const completion = validUnread
     ? { completionReviewKnown: true, completed: (ids as string[]).filter(id => {
-        const row = rows.get(id); return row && target !== null && workspaceKeyOf(row) === target;
+        const row = rows.get(id); return row && target !== null && keyOf(row) === target;
       }).length }
     : { completionReviewKnown: false };
-  if (target === null) return activeIds.size ? unknown() : { healthy: true, running: 0, attention: 0, ...completion };
+  if (target === null) return (activeIds.size || uncertainIds.size) ? unknown() : { healthy: true, running: 0, attention: 0, ...completion };
+  const uncertain = [...uncertainIds].some(id => {
+    const row = rows.get(id);
+    return !row || !keyOf(row) || keyOf(row) === target;
+  }) || [...running, ...waiting].some(id => !keyOf(rows.get(id)!));
   let runningCount = 0, attentionCount = 0;
-  for (const id of running) if (workspaceKeyOf(rows.get(id)!) === target) runningCount++;
-  for (const id of waiting) if (workspaceKeyOf(rows.get(id)!) === target) attentionCount++;
+  for (const id of running) if (keyOf(rows.get(id)!) === target) runningCount++;
+  for (const id of waiting) if (keyOf(rows.get(id)!) === target) attentionCount++;
+  // An unknown sibling cannot invalidate positive evidence that this project
+  // is running, waiting, or has unread results. Without any such evidence,
+  // keep the project unknown instead of claiming that it is idle.
+  if (uncertain && !runningCount && !attentionCount && !(completion.completed ?? 0)) return unknown();
   return { healthy: true, running: runningCount, attention: attentionCount, ...completion };
 }

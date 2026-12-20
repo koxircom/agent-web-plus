@@ -2,13 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
-import { resolve, dirname } from 'node:path';
+import os from 'node:os';
+import { resolve, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = resolve(__dirname, '..');
-const acceptanceDir = resolve(root, '..', 'acceptance');
+const acceptanceDir = process.env.AWP_ACCEPTANCE_DIR || join(os.tmpdir(), 'awp-codex-menu-capabilities');
 
 // 构建包含最新 04 模块的临时测试 bundle（纯内存，不污染磁盘快照）
 const modulesDir = resolve(root, 'enhancements', 'modules');

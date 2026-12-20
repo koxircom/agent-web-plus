@@ -4,9 +4,12 @@ import { homedir } from "os";
 import path from "path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { SkillToggleResult } from "@/lib/api-types";
-import { loadSkillsWithInstallInfo } from "@/lib/skills-service";
+import { clearAdminSkillsCatalogCache } from "@/lib/admin-skills-catalog";
+import { invalidateSkillsCache, loadSkillsWithInstallInfo } from "@/lib/skills-service";
 import { setDisableModelInvocation } from "@/lib/skill-frontmatter";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
+import { isSkillAllowedByPermissions } from "@/lib/web-permissions";
+import { isCwdAllowedForUser, resolveEffectiveUserPermissionsForUser, resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
 
@@ -19,6 +22,24 @@ export async function GET(req: Request) {
   if (!cwd) return NextResponse.json({ error: "cwd required" }, { status: 400 });
 
   try {
+    const webUser = resolveRequestWebUser(req);
+    if (webUser?.role === "member") {
+      if (!isCwdAllowedForUser(cwd, webUser)) {
+        return NextResponse.json({ error: "Access denied" }, { status: 403 });
+      }
+      const effective = resolveEffectiveUserPermissionsForUser(webUser);
+      if (!effective.permissions.allowSkillsView) {
+        return NextResponse.json({ error: "当前账号未开通技能目录查看权限" }, { status: 403 });
+      }
+      const payload = await loadSkillsWithInstallInfo(cwd);
+      if (!effective.allSkills) {
+        return NextResponse.json({
+          ...payload,
+          skills: payload.skills.filter((s) => isSkillAllowedByPermissions(s.name, effective)),
+        });
+      }
+      return NextResponse.json(payload);
+    }
     const allowedRoots = await getAllowedFileRoots();
     if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
@@ -92,12 +113,19 @@ export async function PATCH(req: Request) {
           results.push({ filePath: target, error: e instanceof Error ? e.message : String(e) });
         }
       }
+      invalidateSkillsCache();
+      clearAdminSkillsCatalogCache();
       return NextResponse.json({ results });
     }
 
     if (!filePath) return NextResponse.json({ error: "filePath required" }, { status: 400 });
+    if (typeof disableModelInvocation !== "boolean") {
+      return NextResponse.json({ error: "disableModelInvocation boolean required" }, { status: 400 });
+    }
     const refused = toggleSkillFile(filePath, disableModelInvocation, await getSkillEditRoots());
     if (refused) return NextResponse.json({ error: refused.error }, { status: refused.status });
+    invalidateSkillsCache();
+    clearAdminSkillsCatalogCache();
     return NextResponse.json({ success: true });
   } catch (e) {
     return NextResponse.json({ error: String(e) }, { status: 500 });

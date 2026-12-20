@@ -1,0 +1,752 @@
+/* ============================================================================
+ * AWP v1.51.28 — iOS 27 / macOS 27 Dark Liquid-Glass Menus, Settings Modal &
+ * Jelly Send/Queue Motion
+ * Locked parameters (ZERO SVG feDisplacementMap refraction):
+ *   - Float amplitude:   +/-8px (damped translate3d / CSS translate on panel)
+ *   - Frosted blur:      39px (backdrop-filter: blur(39px) saturate(135%))
+ *   - Smoked opacity:    0.69 (rgba(18, 22, 30, 0.69), adjustable via --awp-lg-opacity)
+ *   - Damping speed:     330ms cubic-bezier(0.22, 1, 0.36, 1)
+ *   - Jelly bounce:      1.2x restrained elastic settle
+ *   - Refraction:        DISABLED (0 feDisplacementMap)
+ * ============================================================================ */
+
+:root[data-theme="dark"],
+:root[data-theme="black"] {
+  --awp-lg-blur: 39px;
+  --awp-lg-modal-blur: 26px;
+  --awp-lg-opacity: 0.69;
+  --awp-lg-bg: rgba(18, 22, 30, var(--awp-lg-opacity, 0.69));
+  --awp-lg-duration: 330ms;
+  --awp-lg-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --awp-lg-jelly-ease: cubic-bezier(0.22, 1.24, 0.36, 1);
+  --awp-lg-border: rgba(255, 255, 255, 0.08);
+  --awp-lg-highlight-top: rgba(255, 255, 255, 0.16);
+  --awp-lg-highlight-left: rgba(255, 255, 255, 0.05);
+  --awp-lg-divider: rgba(255, 255, 255, 0.055);
+  --awp-lg-pill-bg: rgba(255, 255, 255, 0.11);
+  --awp-lg-pill-border: rgba(255, 255, 255, 0.07);
+  --awp-lg-danger-hover: #ff5f57;
+  --awp-lg-noise-svg: url("data:image/png;base64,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");
+}
+
+/* ----------------------------------------------------------------------------
+ * 1. Liquid-Glass Dropdown / Popover Menus (Dark & Black Themes)
+ *    Applied directly to the frosted panel itself (no animated outer wrapper)
+ *    to eliminate Chromium Backdrop Root ghosting/flicker.
+ * ---------------------------------------------------------------------------- */
+
+:root[data-theme="dark"] :is(
+  .pi-native-menu-motion,
+  .sidebar-menu,
+  .sidebar-sheet,
+  .thinking-selector-menu,
+  .pi-native-session-menu,
+  [data-pi-native-model-menu="true"],
+  [data-engine-mode-menu="true"]
+),
+:root[data-theme="black"] :is(
+  .pi-native-menu-motion,
+  .sidebar-menu,
+  .sidebar-sheet,
+  .thinking-selector-menu,
+  .pi-native-session-menu,
+  [data-pi-native-model-menu="true"],
+  [data-engine-mode-menu="true"]
+) {
+  background: var(--awp-lg-bg) !important;
+  backdrop-filter: blur(var(--awp-lg-blur)) saturate(135%) !important;
+  -webkit-backdrop-filter: blur(var(--awp-lg-blur)) saturate(135%) !important;
+  border: 0.5px solid var(--awp-lg-border) !important;
+  border-radius: 18px !important;
+  box-shadow:
+    inset 0 0.5px 0 var(--awp-lg-highlight-top),
+    inset 0.5px 0 0 var(--awp-lg-highlight-left),
+    0 0 0 0.5px rgba(0, 0, 0, 0.65),
+    0 24px 60px rgba(0, 0, 0, 0.62),
+    0 4px 16px rgba(0, 0, 0, 0.36) !important;
+  translate: 0 var(--awp-lg-dy, 0px);
+  transition: translate var(--awp-lg-duration) var(--awp-lg-ease);
+  animation: awp-lg-panel-enter var(--awp-lg-duration) var(--awp-lg-jelly-ease) both;
+  will-change: transform, opacity;
+}
+
+/* Subtle frosted grain texture (zero feDisplacementMap refraction) */
+:root[data-theme="dark"] :is(
+  .pi-native-menu-motion,
+  .sidebar-menu,
+  .sidebar-sheet,
+  .thinking-selector-menu,
+  .pi-native-session-menu,
+  [data-pi-native-model-menu="true"],
+  [data-engine-mode-menu="true"]
+)::before,
+:root[data-theme="black"] :is(
+  .pi-native-menu-motion,
+  .sidebar-menu,
+  .sidebar-sheet,
+  .thinking-selector-menu,
+  .pi-native-session-menu,
+  [data-pi-native-model-menu="true"],
+  [data-engine-mode-menu="true"]
+)::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: var(--awp-lg-noise-svg);
+  background-size: 64px 64px;
+  opacity: 0.015;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Filter inputs & soft dividers inside liquid-glass menus */
+:root[data-theme="dark"] :is([data-pi-native-model-menu="true"], .sidebar-menu, .pi-native-session-menu) input,
+:root[data-theme="black"] :is([data-pi-native-model-menu="true"], .sidebar-menu, .pi-native-session-menu) input {
+  background: rgba(255, 255, 255, 0.06) !important;
+  border: 0 !important;
+  border-radius: 10px !important;
+}
+
+/* ModelSelector dropdown: slightly lighter blur & higher translucency, borderless search input.
+ * Keeps awp-lg-panel-enter (330ms, cubic-bezier(0.22, 1.24, 0.36, 1)) completely unchanged. */
+:root[data-theme="dark"] [data-pi-native-model-menu="true"],
+:root[data-theme="black"] [data-pi-native-model-menu="true"] {
+  background: rgba(18, 22, 30, 0.56) !important;
+  backdrop-filter: blur(24px) saturate(140%) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(140%) !important;
+}
+
+:root[data-theme="dark"] [data-pi-native-model-menu="true"] input,
+:root[data-theme="black"] [data-pi-native-model-menu="true"] input {
+  border: none !important;
+  box-shadow: none !important;
+  outline: none !important;
+  background: rgba(255, 255, 255, 0.06) !important;
+  border-radius: 10px !important;
+}
+
+:root[data-theme="dark"] :is(.pi-native-session-menu [role="group"] + [role="group"], [data-pi-native-model-menu="true"] [style*="borderTop"]),
+:root[data-theme="black"] :is(.pi-native-session-menu [role="group"] + [role="group"], [data-pi-native-model-menu="true"] [style*="borderTop"]) {
+  border-top-color: var(--awp-lg-divider) !important;
+}
+
+:root[data-theme="dark"] .pi-native-session-menu-header,
+:root[data-theme="black"] .pi-native-session-menu-header {
+  border-bottom-color: var(--awp-lg-divider) !important;
+}
+
+/* Soft Scroll Edge Fade & ultra-thin scrollbars inside liquid-glass lists */
+:root[data-theme="dark"] :is([data-pi-native-model-menu="true"], .pi-native-session-menu, .sidebar-menu) [data-awp-lg-list="true"],
+:root[data-theme="black"] :is([data-pi-native-model-menu="true"], .pi-native-session-menu, .sidebar-menu) [data-awp-lg-list="true"] {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 14px, #000 calc(100% - 14px), transparent 100%);
+}
+
+:root[data-theme="dark"] :is([data-pi-native-model-menu="true"], .pi-native-session-menu, .sidebar-menu) [data-awp-lg-list="true"]::-webkit-scrollbar,
+:root[data-theme="black"] :is([data-pi-native-model-menu="true"], .pi-native-session-menu, .sidebar-menu) [data-awp-lg-list="true"]::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+/* Session submenus inherit full liquid-glass styling */
+:root[data-theme="dark"] .pi-native-session-submenu,
+:root[data-theme="black"] .pi-native-session-submenu {
+  background: var(--awp-lg-bg) !important;
+  backdrop-filter: blur(var(--awp-lg-blur)) saturate(135%) !important;
+  -webkit-backdrop-filter: blur(var(--awp-lg-blur)) saturate(135%) !important;
+  border: 0.5px solid var(--awp-lg-border) !important;
+  border-radius: 18px !important;
+  box-shadow:
+    inset 0 0.5px 0 var(--awp-lg-highlight-top),
+    0 0 0 0.5px rgba(0, 0, 0, 0.65),
+    0 24px 60px rgba(0, 0, 0, 0.62),
+    0 4px 16px rgba(0, 0, 0, 0.36) !important;
+}
+
+@keyframes awp-lg-panel-enter {
+  0% {
+    opacity: 0;
+    transform: scale(0.955);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.012);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* ----------------------------------------------------------------------------
+ * 2. Single Shared Sliding Highlight Pill (`.awp-lg-pill`)
+ * ---------------------------------------------------------------------------- */
+
+.awp-lg-pill {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 9px;
+  pointer-events: none !important;
+  z-index: 0;
+  opacity: 0;
+  background: rgba(0, 0, 0, 0.06);
+  border: 1px solid rgba(0, 0, 0, 0.05);
+  box-sizing: border-box;
+  transition:
+    transform 330ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 330ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 330ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
+  will-change: transform, width, height, opacity;
+}
+
+:root[data-theme="dark"] .awp-lg-pill,
+:root[data-theme="black"] .awp-lg-pill {
+  background: var(--awp-lg-pill-bg);
+  border: 0.5px solid var(--awp-lg-pill-border);
+  border-radius: 10px;
+  box-shadow: inset 0 0.5px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Keep menu rows above the sliding pill and let the pill carry the hover/active fill */
+[data-awp-lg-list="true"] > :not(.awp-lg-pill) {
+  position: relative;
+  z-index: 1;
+}
+
+:root[data-theme="dark"] [data-awp-lg-list="true"] :is(
+  [role="option"],
+  [role="menuitem"],
+  [role="menuitemradio"],
+  [role="menuitemcheckbox"],
+  .sidebar-menu-item,
+  .pi-native-session-menu-item,
+  .thinking-selector-option,
+  .settings-section-tab
+),
+:root[data-theme="black"] [data-awp-lg-list="true"] :is(
+  [role="option"],
+  [role="menuitem"],
+  [role="menuitemradio"],
+  [role="menuitemcheckbox"],
+  .sidebar-menu-item,
+  .pi-native-session-menu-item,
+  .thinking-selector-option,
+  .settings-section-tab
+) {
+  position: relative;
+  z-index: 1;
+  background: transparent !important;
+  border-color: transparent !important;
+}
+
+:root[data-theme="dark"] [data-awp-lg-list="true"] :is(
+  [role="option"]:hover,
+  [role="menuitem"]:hover,
+  [role="menuitemradio"]:hover,
+  [role="menuitemcheckbox"]:hover,
+  .sidebar-menu-item:not(.is-danger):hover,
+  .pi-native-session-menu-item:not(.is-danger):not(.is-confirming):hover,
+  .thinking-selector-option:hover,
+  .settings-section-tab:not(:disabled):hover
+),
+:root[data-theme="black"] [data-awp-lg-list="true"] :is(
+  [role="option"]:hover,
+  [role="menuitem"]:hover,
+  [role="menuitemradio"]:hover,
+  [role="menuitemcheckbox"]:hover,
+  .sidebar-menu-item:not(.is-danger):hover,
+  .pi-native-session-menu-item:not(.is-danger):not(.is-confirming):hover,
+  .thinking-selector-option:hover,
+  .settings-section-tab:not(:disabled):hover
+) {
+  background: transparent !important;
+  color: var(--text);
+}
+
+/* Preserve destructive red text & icon on hover inside liquid-glass menus */
+:root[data-theme="dark"] [data-awp-lg-list="true"] :is(.pi-native-session-menu-item.is-danger, .sidebar-menu-item.is-danger):not(.is-confirming):hover,
+:root[data-theme="black"] [data-awp-lg-list="true"] :is(.pi-native-session-menu-item.is-danger, .sidebar-menu-item.is-danger):not(.is-confirming):hover {
+  background: transparent !important;
+  color: var(--awp-lg-danger-hover) !important;
+}
+
+:root[data-theme="dark"] [data-awp-lg-list="true"] :is(.pi-native-session-menu-item.is-danger, .sidebar-menu-item.is-danger):not(.is-confirming):hover .pi-native-session-menu-icon,
+:root[data-theme="black"] [data-awp-lg-list="true"] :is(.pi-native-session-menu-item.is-danger, .sidebar-menu-item.is-danger):not(.is-confirming):hover .pi-native-session-menu-icon {
+  color: var(--awp-lg-danger-hover) !important;
+}
+
+/* ----------------------------------------------------------------------------
+ * 3. Settings Modal / Panel Liquid-Glass Surface (Dark & Black Themes)
+ * ---------------------------------------------------------------------------- */
+
+:root[data-theme="dark"] .settings-dialog-surface,
+:root[data-theme="black"] .settings-dialog-surface {
+  background: var(--awp-lg-bg) !important;
+  backdrop-filter: blur(var(--awp-lg-modal-blur)) saturate(135%) !important;
+  -webkit-backdrop-filter: blur(var(--awp-lg-modal-blur)) saturate(135%) !important;
+  border: 1px solid var(--awp-lg-border) !important;
+  border-radius: 22px !important;
+  box-shadow:
+    inset 0 1px 0 var(--awp-lg-highlight-top),
+    inset 1px 0 0 var(--awp-lg-highlight-left),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.28),
+    0 24px 64px rgba(0, 0, 0, 0.56),
+    0 4px 16px rgba(0, 0, 0, 0.30) !important;
+  animation: awp-lg-panel-enter var(--awp-lg-duration) var(--awp-lg-jelly-ease) both;
+  will-change: transform, opacity;
+  contain: layout paint;
+}
+
+:root[data-theme="dark"] .settings-dialog-surface .settings-section-tabs,
+:root[data-theme="black"] .settings-dialog-surface .settings-section-tabs {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+:root[data-theme="dark"] .settings-dialog-surface .settings-section-tabs::-webkit-scrollbar,
+:root[data-theme="black"] .settings-dialog-surface .settings-section-tabs::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+:root[data-theme="dark"] .settings-section-tab[aria-current="page"] .settings-section-icon,
+:root[data-theme="black"] .settings-section-tab[aria-current="page"] .settings-section-icon {
+  color: #60a5fa !important;
+}
+
+:root[data-theme="dark"] .settings-dialog-surface::before,
+:root[data-theme="black"] .settings-dialog-surface::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background-image: var(--awp-lg-noise-svg);
+  background-size: 64px 64px;
+  opacity: 0.014;
+  pointer-events: none;
+  z-index: 0;
+}
+
+:root[data-theme="dark"] .settings-dialog-surface > *,
+:root[data-theme="black"] .settings-dialog-surface > * {
+  position: relative;
+  z-index: 1;
+}
+
+:root[data-theme="dark"] .settings-dialog-surface > .settings-dialog-header,
+:root[data-theme="black"] .settings-dialog-surface > .settings-dialog-header {
+  background: rgba(255, 255, 255, 0.025) !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.09) !important;
+}
+
+:root[data-theme="dark"] .settings-dialog-topbar,
+:root[data-theme="black"] .settings-dialog-topbar {
+  background: transparent !important;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08) !important;
+}
+
+:root[data-theme="dark"] .settings-dialog-body,
+:root[data-theme="black"] .settings-dialog-body {
+  background: transparent !important;
+}
+
+:root[data-theme="dark"] .settings-dialog-surface .settings-card,
+:root[data-theme="black"] .settings-dialog-surface .settings-card,
+:root[data-theme="dark"] .settings-dialog-surface .settings-section-card,
+:root[data-theme="black"] .settings-dialog-surface .settings-section-card {
+  background: rgba(255, 255, 255, 0.04);
+  border-color: rgba(255, 255, 255, 0.09);
+  transition: background-color 180ms ease, border-color 180ms ease;
+}
+
+:root[data-theme="dark"] .settings-dialog-surface .settings-card:hover,
+:root[data-theme="black"] .settings-dialog-surface .settings-card:hover,
+:root[data-theme="dark"] .settings-dialog-surface .settings-section-card:hover,
+:root[data-theme="black"] .settings-dialog-surface .settings-section-card:hover {
+  background: rgba(255, 255, 255, 0.065);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+/* ----------------------------------------------------------------------------
+ * 4. Message Send & Queue Entrance Motion (340ms, monotonic zero-bounce, unoccluded)
+ *    Strictly animates ONLY transform & opacity. Starts at opacity 0.9 with a
+ *    subtle 14px rise and scale(0.97) -> scale(1) so bubbles glide cleanly
+ *    above the composer edge with zero occlusion, zero negative Y overshoot,
+ *    and zero layout jump.
+ * ---------------------------------------------------------------------------- */
+
+[data-message-role="user"][data-awp-send-enter="true"] [data-user-message-bubble="true"],
+[data-message-role="user"][data-awp-send-enter="true"] [data-user-message-images="true"] {
+  transform-origin: right bottom;
+  animation: awp-send-bubble-jelly 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+@keyframes awp-send-bubble-jelly {
+  0% {
+    opacity: 0.9;
+    transform: translate3d(0, 14px, 0) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.pi-enh-queue-row[data-awp-queue-enter="true"]:not(.pi-enh-queue-row-dragging):not(.pi-enh-queue-row-shifting) {
+  transform-origin: center bottom;
+  animation: awp-queue-row-jelly 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+@keyframes awp-queue-row-jelly {
+  0% {
+    opacity: 0.9;
+    transform: translate3d(0, 12px, 0) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+/* ----------------------------------------------------------------------------
+ * 5. Motion Consistency (v1.51.41)
+ *    Removed prefers-reduced-motion animation downgrades so all modals, menus,
+ *    popovers, and .pi-enh-quote-bar unconditionally play the full
+ *    awp-lg-panel-enter (330ms) liquid-glass entrance across desktop & mobile.
+ * ---------------------------------------------------------------------------- */
+
+/* ----------------------------------------------------------------------------
+ * 7. Image Preview Lightbox Prev/Next Button Guard (v1.51.31)
+ *    Guarantees restrained dark circular liquid-glass controls with zero milky
+ *    top/bottom glare streaks over both bright white and dark screenshots.
+ * ---------------------------------------------------------------------------- */
+
+[data-pi-inline-image-nav],
+.pi-enh-gallery-nav-btn {
+  width: 36px !important;
+  height: 36px !important;
+  border-radius: 9999px !important;
+  background: rgba(18, 22, 30, 0.82) !important;
+  background-image: none !important;
+  border: 0.5px solid rgba(255, 255, 255, 0.16) !important;
+  color: rgba(255, 255, 255, 0.94) !important;
+  backdrop-filter: blur(18px) saturate(125%) !important;
+  -webkit-backdrop-filter: blur(18px) saturate(125%) !important;
+  box-shadow:
+    inset 0 0.5px 0 rgba(255, 255, 255, 0.12),
+    0 0 0 0.5px rgba(0, 0, 0, 0.6),
+    0 6px 18px rgba(0, 0, 0, 0.45) !important;
+}
+
+[data-pi-inline-image-nav]::before,
+[data-pi-inline-image-nav]::after,
+.pi-enh-gallery-nav-btn::before,
+.pi-enh-gallery-nav-btn::after {
+  content: none !important;
+  display: none !important;
+}
+
+[data-pi-inline-image-nav]:hover:not(:disabled),
+.pi-enh-gallery-nav-btn:hover:not(:disabled) {
+  background: rgba(28, 33, 44, 0.92) !important;
+  border-color: rgba(255, 255, 255, 0.26) !important;
+  color: #ffffff !important;
+}
+
+[data-pi-inline-image-nav]:disabled,
+.pi-enh-gallery-nav-btn:disabled {
+  background: rgba(18, 22, 30, 0.56) !important;
+  border-color: rgba(0, 0, 0, 0.42) !important;
+  color: rgba(255, 255, 255, 0.36) !important;
+  opacity: 1 !important;
+  box-shadow:
+    0 0 0 0.5px rgba(0, 0, 0, 0.45),
+    0 2px 8px rgba(0, 0, 0, 0.28) !important;
+}
+
+/* ----------------------------------------------------------------------------
+ * 8. Unified Liquid-Glass Surface & Opening Motion for ALL Other Modals,
+ *    Dialogs, Popovers & Menus (v1.51.33)
+ *    Reuses the exact locked parameters from Sections 1 & 3 (zero changes to
+ *    Settings modal, Menu popup, or v1.51.32 send/queue animations):
+ *      - awp-lg-panel-enter 330ms cubic-bezier(0.22, 1.24, 0.36, 1) both
+ *      - backdrop-filter: blur(39px) saturate(135%)
+ *      - background: rgba(18, 22, 30, 0.69) (var(--awp-lg-bg))
+ *    Zero SVG feDisplacementMap refraction.
+ * ---------------------------------------------------------------------------- */
+
+:root[data-theme="dark"] :is(
+  .account-modal-card,
+  .project-trust-dialog,
+  .cp-dialog,
+  .directory-picker-panel,
+  [data-handoff-modal="true"] > [role="dialog"],
+  [data-share-modal="true"] > [role="dialog"],
+  [data-git-multi-diff-modal="true"] > div,
+  div[role="dialog"][aria-modal="true"][aria-label="确认升级 Codex CLI"] > div,
+  form[role="dialog"][aria-modal="true"],
+  [role="alertdialog"][aria-modal="true"]
+),
+:root[data-theme="black"] :is(
+  .account-modal-card,
+  .project-trust-dialog,
+  .cp-dialog,
+  .directory-picker-panel,
+  [data-handoff-modal="true"] > [role="dialog"],
+  [data-share-modal="true"] > [role="dialog"],
+  [data-git-multi-diff-modal="true"] > div,
+  div[role="dialog"][aria-modal="true"][aria-label="确认升级 Codex CLI"] > div,
+  form[role="dialog"][aria-modal="true"],
+  [role="alertdialog"][aria-modal="true"]
+) {
+  background: var(--awp-lg-bg) !important;
+  backdrop-filter: blur(var(--awp-lg-modal-blur)) saturate(135%) !important;
+  -webkit-backdrop-filter: blur(var(--awp-lg-modal-blur)) saturate(135%) !important;
+  border: 1px solid var(--awp-lg-border) !important;
+  border-radius: 22px !important;
+  box-shadow:
+    inset 0 1px 0 var(--awp-lg-highlight-top),
+    inset 1px 0 0 var(--awp-lg-highlight-left),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.28),
+    0 24px 64px rgba(0, 0, 0, 0.56),
+    0 4px 16px rgba(0, 0, 0, 0.30) !important;
+  animation: awp-lg-panel-enter var(--awp-lg-duration) var(--awp-lg-jelly-ease) both;
+  will-change: transform, opacity;
+  contain: layout paint;
+}
+
+/* Account Permissions Modal inner chrome translucency (matches Settings modal) */
+:root[data-theme="dark"] .account-modal-card > .account-modal-header,
+:root[data-theme="black"] .account-modal-card > .account-modal-header {
+  background: rgba(255, 255, 255, 0.025) !important;
+  border-bottom-color: rgba(255, 255, 255, 0.08) !important;
+}
+
+:root[data-theme="dark"] .account-modal-card > .account-modal-body,
+:root[data-theme="black"] .account-modal-card > .account-modal-body {
+  background: transparent !important;
+}
+
+/* Popovers & menus not already covered by Section 1 */
+:root[data-theme="dark"] :is(
+  .ag-unified-tasks-popover,
+  .pi-enh-session-tags-popover,
+  .ag-topbar-popover,
+  .native-composer-add-menu,
+  [role="menu"]:not(.pi-native-session-menu):not(.pi-native-session-cascade):not(.sidebar-menu),
+  [role="listbox"]:not(.thinking-selector-menu):not([data-pi-native-model-menu="true"]):not([data-engine-mode-menu="true"]):not(.pi-enh-tags-list)
+),
+:root[data-theme="black"] :is(
+  .ag-unified-tasks-popover,
+  .pi-enh-session-tags-popover,
+  .ag-topbar-popover,
+  .native-composer-add-menu,
+  [role="menu"]:not(.pi-native-session-menu):not(.pi-native-session-cascade):not(.sidebar-menu),
+  [role="listbox"]:not(.thinking-selector-menu):not([data-pi-native-model-menu="true"]):not([data-engine-mode-menu="true"]):not(.pi-enh-tags-list)
+) {
+  background: var(--awp-lg-bg) !important;
+  backdrop-filter: blur(var(--awp-lg-blur)) saturate(135%) !important;
+  -webkit-backdrop-filter: blur(var(--awp-lg-blur)) saturate(135%) !important;
+  border: 0.5px solid var(--awp-lg-border) !important;
+  border-radius: 18px !important;
+  box-shadow:
+    inset 0 0.5px 0 var(--awp-lg-highlight-top),
+    inset 0.5px 0 0 var(--awp-lg-highlight-left),
+    0 0 0 0.5px rgba(0, 0, 0, 0.65),
+    0 24px 60px rgba(0, 0, 0, 0.62),
+    0 4px 16px rgba(0, 0, 0, 0.36) !important;
+  animation: awp-lg-panel-enter var(--awp-lg-duration) var(--awp-lg-jelly-ease) both;
+  will-change: transform, opacity;
+}
+
+/* Guard: full-screen menu cascade wrapper MUST NEVER blur or dim the background screen (1000085101.jpg fix). */
+.pi-native-session-cascade,
+:root[data-theme="dark"] .pi-native-session-cascade,
+:root[data-theme="black"] .pi-native-session-cascade {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  animation: none !important;
+  will-change: auto !important;
+}
+
+/* Text-selection popover (.pi-enh-quote-bar) liquid-glass unification (v1.51.40) */
+:root[data-theme="dark"] .pi-enh-quote-bar,
+:root[data-theme="black"] .pi-enh-quote-bar,
+html.dark .pi-enh-quote-bar,
+[data-theme="dark"] .pi-enh-quote-bar,
+[data-theme="black"] .pi-enh-quote-bar {
+  background: var(--awp-lg-surface, rgba(18, 22, 30, 0.69)) !important;
+  backdrop-filter: blur(var(--awp-lg-blur, 39px)) saturate(135%) !important;
+  -webkit-backdrop-filter: blur(var(--awp-lg-blur, 39px)) saturate(135%) !important;
+  border: 0.5px solid var(--awp-lg-border, rgba(255, 255, 255, 0.16)) !important;
+  border-radius: 9px !important;
+  box-shadow:
+    inset 0 0.5px 0 var(--awp-lg-highlight-top, rgba(255, 255, 255, 0.22)),
+    inset 0.5px 0 0 var(--awp-lg-highlight-left, rgba(255, 255, 255, 0.1)),
+    0 0 0 0.5px rgba(0, 0, 0, 0.55),
+    0 10px 26px rgba(0, 0, 0, 0.52),
+    0 2px 8px rgba(0, 0, 0, 0.3) !important;
+  animation: awp-lg-panel-enter var(--awp-lg-duration, 330ms) var(--awp-lg-jelly-ease, cubic-bezier(0.22, 1.24, 0.36, 1)) both;
+  will-change: transform, opacity;
+}
+
+.pi-enh-quote-bar {
+  border-radius: 9px !important;
+  animation: awp-lg-panel-enter var(--awp-lg-duration, 330ms) var(--awp-lg-jelly-ease, cubic-bezier(0.22, 1.24, 0.36, 1)) both;
+  will-change: transform, opacity;
+}
+
+.pi-enh-quote-bar .pi-enh-quote-copy-btn,
+.pi-enh-quote-bar .pi-enh-quote-btn {
+  min-height: 28px !important;
+  min-width: 51px !important;
+  padding: 4px 12px !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  line-height: 1.2 !important;
+}
+
+.pi-enh-quote-bar .pi-enh-quote-divider {
+  background: rgba(255, 255, 255, 0.16) !important;
+}
+
+@media (max-width: 768px) {
+  .pi-enh-quote-bar {
+    border-radius: 9px !important;
+  }
+  .pi-enh-quote-bar .pi-enh-quote-copy-btn,
+  .pi-enh-quote-bar .pi-enh-quote-btn {
+    min-height: 28px !important;
+    min-width: 51px !important;
+    padding: 4px 11px !important;
+    font-size: 11px !important;
+  }
+}
+
+/* ----------------------------------------------------------------------------
+ * 9. Composer Smooth Height Transition — Zero Occlusion (v1.51.36)
+ *    Removed forced `z-index: 2` on `.chat-composer-card` (1000085064.mp4 fix):
+ *    rising user bubbles must remain fully unoccluded above/clear of the
+ *    composer edge. Persistent scroll-behavior: smooth stays removed so rapid
+ *    streaming renders never bounce/jump.
+ * ---------------------------------------------------------------------------- */
+
+.chat-composer-card textarea.chat-input-textarea,
+.chat-composer-card .pi-enh-formatted-composer {
+  transition:
+    height 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    padding 280ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-composer-card textarea.chat-input-textarea,
+  .chat-composer-card .pi-enh-formatted-composer {
+    transition: none !important;
+  }
+}
+
+/* ----------------------------------------------------------------------------
+ * 10. Fluid Scrub-to-Select Tracking During Active Menu Scrub (v1.51.36)
+ *     Matches native ColorOS/iOS menu feel (1000085062.mp4):
+ *       - Silky 70ms cubic-bezier(0.22, 1, 0.36, 1) pill glide during active
+ *         scrub (flowing without stiff 0ms jump or sluggish 330ms lag).
+ *       - Whisper-gentle 90ms panel nudge (+/-5px) during scrub.
+ *     Smooth 330ms spring transition resumes automatically on release / hover.
+ * ---------------------------------------------------------------------------- */
+
+[data-awp-lg-scrubbing="true"] > .awp-lg-pill,
+[data-awp-lg-scrubbing="true"] .awp-lg-pill,
+[data-awp-lg-dragging="true"] > .awp-lg-pill,
+[data-awp-lg-dragging="true"] .awp-lg-pill {
+  transition:
+    transform 70ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 70ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 70ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 90ms ease !important;
+}
+
+:root[data-theme="dark"] [data-awp-lg-scrubbing="true"],
+:root[data-theme="black"] [data-awp-lg-scrubbing="true"],
+:root[data-theme="dark"] [data-awp-lg-dragging="true"],
+:root[data-theme="black"] [data-awp-lg-dragging="true"] {
+  transition: translate 90ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+/* ----------------------------------------------------------------------------
+ * 11. Queue / Steering Recall Return Stability (v1.51.61)
+ *     Zero-jump, zero-blink recall: recalled text mounts synchronously at full
+ *     opacity and transform: none (with useLayoutEffect textarea sizing) instead
+ *     of flashing to opacity:0 / translateY(-4px) on a delayed rAF frame.
+ * ---------------------------------------------------------------------------- */
+
+@keyframes awp-recall-text-settle {
+  0% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.chat-composer-card textarea.chat-input-textarea[data-awp-recall-enter="true"],
+.chat-composer-card .pi-enh-formatted-composer[data-awp-recall-enter="true"],
+[data-awp-recall-enter="true"] {
+  animation: none;
+  transform: none;
+  opacity: 1;
+}
+
+/* ----------------------------------------------------------------------------
+ * 12. Armed Confirm-Delete R1 Coral-Red Styling (v1.51.54)
+ *     Overrides both globals.css solid #dc2626 and liquid-glass transparent
+ *     menuitem rules so the armed confirm-delete row displays a subtle coral
+ *     tint, razor-sharp 0.5px hairline border, and crisp #ff6961 text/icon.
+ * ---------------------------------------------------------------------------- */
+
+:root[data-theme="dark"] [data-awp-lg-list="true"] .pi-native-session-menu-item.is-danger.is-confirming,
+:root[data-theme="black"] [data-awp-lg-list="true"] .pi-native-session-menu-item.is-danger.is-confirming,
+:root[data-theme="dark"] .pi-native-session-menu-item.is-danger.is-confirming,
+:root[data-theme="black"] .pi-native-session-menu-item.is-danger.is-confirming,
+.pi-native-session-menu-item.is-danger.is-confirming {
+  background: rgba(255, 69, 58, 0.16) !important;
+  border: none !important;
+  border-radius: 10px !important;
+  box-shadow: inset 0 0 0 0.5px rgba(255, 69, 58, 0.34) !important;
+  color: #ff6961 !important;
+}
+
+:root[data-theme="dark"] [data-awp-lg-list="true"] .pi-native-session-menu-item.is-danger.is-confirming:is(:hover, :active, :focus-visible),
+:root[data-theme="black"] [data-awp-lg-list="true"] .pi-native-session-menu-item.is-danger.is-confirming:is(:hover, :active, :focus-visible),
+:root[data-theme="dark"] .pi-native-session-menu-item.is-danger.is-confirming:is(:hover, :active, :focus-visible),
+:root[data-theme="black"] .pi-native-session-menu-item.is-danger.is-confirming:is(:hover, :active, :focus-visible),
+.pi-native-session-menu-item.is-danger.is-confirming:is(:hover, :active, :focus-visible) {
+  background: rgba(255, 69, 58, 0.24) !important;
+  border: none !important;
+  border-radius: 10px !important;
+  box-shadow: inset 0 0 0 0.5px rgba(255, 69, 58, 0.42) !important;
+  color: #ff6961 !important;
+}
+
+:root[data-theme="dark"] [data-awp-lg-list="true"] .pi-native-session-menu-item.is-danger.is-confirming :is(span, svg, .pi-native-session-menu-icon),
+:root[data-theme="black"] [data-awp-lg-list="true"] .pi-native-session-menu-item.is-danger.is-confirming :is(span, svg, .pi-native-session-menu-icon),
+:root[data-theme="dark"] .pi-native-session-menu-item.is-danger.is-confirming :is(span, svg, .pi-native-session-menu-icon),
+:root[data-theme="black"] .pi-native-session-menu-item.is-danger.is-confirming :is(span, svg, .pi-native-session-menu-icon),
+.pi-native-session-menu-item.is-danger.is-confirming :is(span, svg, .pi-native-session-menu-icon) {
+  color: #ff6961 !important;
+  stroke: currentColor !important;
+}

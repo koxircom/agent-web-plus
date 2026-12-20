@@ -90,10 +90,45 @@ export default function composerModesExtension(pi: ExtensionAPI): void {
 
   function getGoalStatus(ctx?: ExtensionContext): "active" | "idle" | "paused" | "pending" | undefined {
     if (currentMode !== "goal" || !currentGoal) return undefined;
-    if (paused) return "paused";
     if (pausePending) return "pending";
+    if (paused) return "paused";
     if (!ctx) return "idle";
     return ctx.isIdle() ? "idle" : "active";
+  }
+
+  function hasPendingQueue(ctx: ExtensionContext): boolean {
+    try {
+      return typeof (ctx as any).hasPendingMessages === "function" && Boolean((ctx as any).hasPendingMessages());
+    } catch {
+      return false;
+    }
+  }
+
+  // A paused goal that was stopped by the legacy immediate abort leaves an
+  // interrupted turn (assistant aborted / tool use without a final answer).
+  // Only explicit resume may continue it; normal pause waits for settlement.
+  function hasUnfinishedInterruptedTurn(ctx: ExtensionContext): boolean {
+    try {
+      const branch = ctx.sessionManager?.getBranch?.() || ctx.sessionManager?.getEntries?.() || [];
+      for (let i = branch.length - 1; i >= 0; i--) {
+        const entry: any = branch[i];
+        if (!entry || entry.type !== "message") continue;
+        const message = entry.message || {};
+        if (message.role === "user" || message.role === "toolResult" || message.role === "bashExecution") return true;
+        if (message.role === "assistant") return message.stopReason === "aborted" || message.stopReason === "toolUse";
+      }
+    } catch {
+      // Missing transcript evidence must not fabricate a recovery turn.
+    }
+    return false;
+  }
+
+  function startHiddenContinuation(ctx: ExtensionContext, customType: string, content: string, details: Record<string, unknown>): void {
+    try {
+      pi.sendMessage({ customType, content, display: false, details }, { triggerTurn: true });
+    } catch {
+      try { ctx.ui.notify("自动续做启动失败，请手动发送继续指令。", "warning"); } catch { /* ignore */ }
+    }
   }
 
   function updateStatus(ctx: ExtensionContext): void {
@@ -193,7 +228,7 @@ export default function composerModesExtension(pi: ExtensionAPI): void {
         }
         updateStatus(ctx);
         const goalInfo = currentGoal ? ` (目标: ${currentGoal})` : "";
-        const pauseInfo = currentMode === "goal" ? (paused ? " [已暂停]" : (pausePending ? " [等待暂停]" : "")) : "";
+        const pauseInfo = currentMode === "goal" ? (pausePending ? " [等待暂停]" : (paused ? " [已暂停]" : "")) : "";
         ctx.ui.notify(`当前主输入框模式: ${currentMode}${goalInfo}${pauseInfo}`, "info");
         return;
       }
@@ -244,9 +279,9 @@ export default function composerModesExtension(pi: ExtensionAPI): void {
     },
   });
 
-  // Register unambiguous slash command for controlling goal pause/resume
+  // Register unambiguous slash command for controlling the active goal.
   pi.registerCommand("composer-goal", {
-    description: "Control active goal pause/resume: pause | resume",
+    description: "Control active goal: pause | resume | delete",
     handler: async (args, ctx) => {
       const raw = (args || "").trim();
       const parts = raw.split(/\s+/).filter(Boolean);
@@ -257,8 +292,8 @@ export default function composerModesExtension(pi: ExtensionAPI): void {
         return;
       }
 
-      if (action !== "pause" && action !== "resume" && action !== "unpause") {
-        ctx.ui.notify(`无效的目标控制参数 "${raw}"。允许的值: pause, resume`, "error");
+      if (action !== "pause" && action !== "resume" && action !== "unpause" && action !== "delete" && action !== "clear" && action !== "remove") {
+        ctx.ui.notify(`无效的目标控制参数 "${raw}"。允许的值: pause, resume, delete`, "error");
         return;
       }
 
@@ -267,27 +302,63 @@ export default function composerModesExtension(pi: ExtensionAPI): void {
         return;
       }
 
+      if (action === "delete" || action === "clear" || action === "remove") {
+        // Match the installed Pi extension: persist the cleared state before
+        // stopping the active goal turn, and clear any queued mode selection.
+        pendingMode = undefined;
+        setMode("normal", ctx);
+        ctx.ui.notify("已删除当前目标，恢复普通模式", "info");
+        if (!ctx.isIdle()) {
+          const abortFn = (ctx as ExtensionContext & { abort?: () => void }).abort;
+          if (typeof abortFn === "function") abortFn.call(ctx);
+        }
+        return;
+      }
+
       if (action === "pause") {
         if (paused) {
           ctx.ui.notify("目标已处于暂停状态", "info");
           return;
         }
+        if (pausePending) {
+          ctx.ui.notify("目标已处于等待暂停状态，将在当前任务与队列完成后暂停", "info");
+          return;
+        }
 
-        // 真实控制：先设置 paused=true 冻结计时器并持久发布，再 ctx.abort() 仅终止当前 Pi 轮，阻断后续续跑
-        pausePending = false;
-        paused = true;
-        freezeGoalTimer();
+        if (ctx.isIdle()) {
+          // Residual queued tasks still belong to the work the user asked to
+          // finish before pausing; drain them under a pending pause instead of
+          // stranding the queue in an idle session.
+          if (hasPendingQueue(ctx)) {
+            pausePending = true;
+            paused = false;
+            updateStatus(ctx);
+            persistState(ctx);
+            ctx.ui.notify("已请求暂停目标，正在完成队列中的任务，完成后暂停", "info");
+            startHiddenContinuation(
+              ctx,
+              "composer-goal-pause-drain",
+              "[目标暂停前队列收尾]\n用户已请求暂停目标，但队列中仍有尚未执行的用户任务。请继续处理队列中的任务，全部完成后停止，不要额外开启新的目标循环。",
+              { reason: "pause_with_pending_queue" },
+            );
+            return;
+          }
+          pausePending = false;
+          paused = true;
+          freezeGoalTimer();
+          updateStatus(ctx);
+          persistState(ctx);
+          ctx.ui.notify("目标已暂停，后续执行不再注入目标上下文", "info");
+          return;
+        }
+
+        // Pause waits for the active turn and all queued user tasks to settle.
+        // Aborting here would cut off the current task and strand the queue.
+        pausePending = true;
+        paused = false;
         updateStatus(ctx);
         persistState(ctx);
-        ctx.ui.notify("目标已暂停，后续执行不再注入目标上下文", "info");
-
-        if (!ctx.isIdle()) {
-          const abortFn = (ctx as any).abort;
-          if (typeof abortFn !== "function") {
-            throw new Error("Extension context does not support abort: ctx.abort is missing");
-          }
-          abortFn.call(ctx);
-        }
+        ctx.ui.notify("已请求暂停目标，将在当前任务与队列完成后生效", "info");
         return;
       }
 
@@ -299,13 +370,28 @@ export default function composerModesExtension(pi: ExtensionAPI): void {
 
         pausePending = false;
         paused = false;
-        // resume 保持不自动发送新 prompt 语义，等待用户下一条输入；正常在 agent_start 确认后计时
         if (!ctx.isIdle()) {
           startGoalTimer();
         }
         updateStatus(ctx);
         persistState(ctx);
-        ctx.ui.notify("已恢复目标正常推进，等待用户下一条输入", "info");
+        const pending = hasPendingQueue(ctx);
+        const interrupted = ctx.isIdle() && hasUnfinishedInterruptedTurn(ctx);
+        const willContinue = ctx.isIdle() && (pending || interrupted);
+        if (willContinue) {
+          ctx.ui.notify("已恢复目标，正在继续未完成任务与队列任务", "info");
+          const lines = ["[目标恢复续做]"];
+          if (interrupted) {
+            lines.push("上一次暂停打断了尚未完成的当前回合。请先核对会话记录与已有工具结果，确认哪些步骤已完成，只继续完成未完成的部分，不要重复已经成功执行的修改、提交、发布或其他副作用。");
+          }
+          if (pending) {
+            lines.push("随后继续处理队列中尚未执行的用户任务，直到队列清空。");
+          }
+          lines.push("完成后给出简洁的结果与验证证据；如遇真实阻塞或需要授权，请明确说明。");
+          startHiddenContinuation(ctx, "composer-goal-resume-continuation", lines.join("\n"), { interrupted, pending });
+        } else {
+          ctx.ui.notify("已恢复目标正常推进，等待用户下一条输入", "info");
+        }
         return;
       }
     },
@@ -369,7 +455,7 @@ export default function composerModesExtension(pi: ExtensionAPI): void {
   // Automatic continuation below does not re-enter before_agent_start.
   pi.on("agent_start", async (_event, ctx) => {
     goalRunUsedTool = false;
-    if (currentMode === "goal" && currentGoal && !paused) {
+    if (currentMode === "goal" && currentGoal && (!paused || pausePending)) {
       startGoalTimer();
       if (ctx) updateStatus(ctx);
     }
@@ -392,7 +478,7 @@ export default function composerModesExtension(pi: ExtensionAPI): void {
     }
 
     if (currentMode === "goal" && currentGoal) {
-      if (paused) {
+      if (paused && !pausePending) {
         return;
       }
       return {
@@ -519,9 +605,13 @@ ${currentGoal}
         if (currentMode === "goal" && currentGoal) {
           let resolvedPending = targetPausePending;
           let resolvedPaused = targetPaused;
-          if (resolvedPending && ctx.isIdle()) {
-            resolvedPending = false;
-            resolvedPaused = true;
+          if (resolvedPending) {
+            // Pending pause is not fully paused yet; only settlement freezes it.
+            resolvedPaused = false;
+            if (ctx.isIdle()) {
+              resolvedPending = false;
+              resolvedPaused = true;
+            }
           }
 
           pausePending = resolvedPending;
@@ -540,9 +630,10 @@ ${currentGoal}
               goalActiveSinceMs = undefined;
               goalActiveSinceHr = undefined;
             } else {
+              const fullyPaused = paused && !pausePending;
               const wallDelta = typeof rawActiveSince === "number" ? Math.max(0, Date.now() - rawActiveSince) : 0;
-              goalElapsedMs = baseElapsed + (paused ? 0 : wallDelta);
-              if (!paused) {
+              goalElapsedMs = baseElapsed + (fullyPaused ? 0 : wallDelta);
+              if (!fullyPaused) {
                 startGoalTimer();
               }
             }

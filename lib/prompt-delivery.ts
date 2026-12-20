@@ -33,7 +33,10 @@ export interface PromptHandoffPayload {
   images?: Array<{ data: string; mimeType: string }>;
   streamingBehavior: "followUp";
 }
-type RecordEntry = { fingerprint: string; receipt: PromptReceipt; at: number; command?: Record<string, unknown>; entryId?: string; legacyUnverified?: true };
+type RecordEntry = { fingerprint: string; receipt: PromptReceipt; at: number; command?: Record<string, unknown>; entryId?: string; nativeAttemptId?: string; clientAttemptId?: string; legacyUnverified?: true };
+const isCodexDelivery = (sid: string) => sid.startsWith("codex:");
+const validNativeAttemptId = (id: unknown): id is string => typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id);
+export const validClientPromptAttempt = (id: unknown): id is string => typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const isTerminal = (status: PromptReceipt["status"]) => ["committed", "rejected", "cancelled", "recalled", "handoff"].includes(status);
 
@@ -100,8 +103,8 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
   const writerProofs = new Map<string, {bytes:string; revision:number}>();
   let proofRevision = 0;
   const records = new Map<string, Map<string, RecordEntry>>();
-  const flights = new Map<string, Promise<unknown>>();
-  const committing = new Set<string>();
+  const flights = new Map<string, { nativeAttemptId?: string; promise: Promise<unknown> }>();
+  const committing = new Map<string, number>();
   // A rename followed by a failed directory fsync has an unknown durable
   // outcome. Keep memory aligned with the visible file but never report it as
   // confirmed to callers in this process.
@@ -260,7 +263,7 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
         return null;
       }
       if (!saved.receipt || typeof saved.fingerprint !== "string") throw new Error("Invalid saved prompt receipt");
-      if (committing.has(JSON.stringify([sid, requestId])) && previous?.entryId && !saved.entryId && !isTerminal(saved.receipt.status)) saved.entryId=previous.entryId;
+      if (committing.has(JSON.stringify([sid, requestId])) && previous?.entryId && previous.nativeAttemptId === saved.nativeAttemptId && !saved.entryId && !isTerminal(saved.receipt.status)) saved.entryId=previous.entryId;
       rows.set(requestId,saved);
       return saved;
     }
@@ -291,7 +294,7 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
         }
         if (fileIdentity(statSync(target)) !== identity) throw new Error("Prompt receipt changed during read");
       } finally { closeSync(fd); }
-      if (committing.has(id) && previous?.entryId && !saved.entryId && !isTerminal(saved.receipt.status)) {
+      if (committing.has(id) && previous?.entryId && previous.nativeAttemptId === saved.nativeAttemptId && !saved.entryId && !isTerminal(saved.receipt.status)) {
         saved.entryId = previous.entryId;
       }
       rows.set(requestId, saved);
@@ -309,13 +312,62 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
     }
     catch { return { status: "unconfirmed" }; }
   };
-  async function commit(sid: string, requestId: string, evidence: { sessionFile: string; entryId: string } | { handled: true }) {
+  /** The persisted native attempt belongs to this durable row, not its request ID. */
+  function nativeAttempt(sid: string, requestId: string): string | null {
+    if (!isCodexDelivery(sid) || !validPromptRequestId(requestId) || uncertainWrites.has(JSON.stringify([sid, requestId]))) return null;
+    try {
+      const row = readFresh(sid, requestId, true);
+      return row && !row.legacyUnverified && validNativeAttemptId(row.nativeAttemptId) && validClientPromptAttempt(row.clientAttemptId) ? row.nativeAttemptId : null;
+    } catch { return null; }
+  }
+  function clientAttempt(sid: string, requestId: string): string | null {
+    if (!isCodexDelivery(sid) || !validPromptRequestId(requestId) || uncertainWrites.has(JSON.stringify([sid, requestId]))) return null;
+    try {
+      const row = readFresh(sid, requestId, true);
+      return row && !row.legacyUnverified && validNativeAttemptId(row.nativeAttemptId) && validClientPromptAttempt(row.clientAttemptId) ? row.clientAttemptId : null;
+    } catch { return null; }
+  }
+  /** Existing pre-attempt rows retain their original read-only proof path. */
+  function legacyAttempt(sid: string, requestId: string): boolean {
+    if (!isCodexDelivery(sid) || !validPromptRequestId(requestId) || uncertainWrites.has(JSON.stringify([sid, requestId]))) return false;
+    try {
+      const row = readFresh(sid, requestId, true);
+      return Boolean(row && !row.legacyUnverified && row.receipt.status !== "staged"
+        && row.nativeAttemptId === undefined && row.clientAttemptId === undefined
+        && row.command?.clientAttemptId === undefined);
+    } catch { return false; }
+  }
+  /** Compare the original to the durable request fingerprint without mutation. */
+  function matchesOriginal(sid: string, requestId: string, command: Record<string, unknown>, committedOnly: boolean): boolean {
+    if (!sid || !validPromptRequestId(requestId) || uncertainWrites.has(JSON.stringify([sid, requestId]))) return false;
+    try {
+      const row = readFresh(sid, requestId, true);
+      if (!row || row.legacyUnverified || (committedOnly ? row.receipt.status !== "committed" : row.receipt.status === "staged")) return false;
+      if (isCodexDelivery(sid)) {
+        const legacy = row.nativeAttemptId === undefined && row.clientAttemptId === undefined
+          && row.command?.clientAttemptId === undefined && command.clientAttemptId === undefined;
+        if (!legacy && (!validNativeAttemptId(row.nativeAttemptId) || !validClientPromptAttempt(row.clientAttemptId)
+          || row.clientAttemptId !== command.clientAttemptId || (row.command && row.command.clientAttemptId !== row.clientAttemptId))) return false;
+      }
+      return row.fingerprint === digest(JSON.stringify([command.message, command.images ?? [], command.streamingBehavior ?? null, command.toolNames ?? null]));
+    } catch { return false; }
+  }
+  const matchesCommittedOriginal = (sid: string, requestId: string, command: Record<string, unknown>) => matchesOriginal(sid, requestId, command, true);
+  const matchesDurableOriginal = (sid: string, requestId: string, command: Record<string, unknown>) => matchesOriginal(sid, requestId, command, false);
+  async function commit(sid: string, requestId: string, evidence: ({ sessionFile: string; entryId: string } | { handled: true }) & { nativeAttemptId?: string; clientAttemptId?: string }) {
     const id = JSON.stringify([sid, requestId]);
-    committing.add(id);
+    committing.set(id, (committing.get(id) ?? 0) + 1);
     try {
       await withSessionLockAsync(sid, async () => {
         const row = readFresh(sid, requestId);
         if (row?.legacyUnverified) throw new Error("Legacy prompt receipt requires manual review");
+        if (isCodexDelivery(sid)) {
+          if (!row || !validClientPromptAttempt(row.clientAttemptId) || row.clientAttemptId !== evidence.clientAttemptId || !validNativeAttemptId(row.nativeAttemptId) || row.nativeAttemptId !== evidence.nativeAttemptId)
+            throw new Error("Native prompt attempt is not bound to this receipt");
+          if (isTerminal(row.receipt.status) && row.receipt.status !== "committed")
+            throw new Error("Native prompt attempt is already terminal");
+          if (row.receipt.status === "staged") throw new Error("Native prompt attempt has not been dispatched");
+        }
         if (!row || isTerminal(row.receipt.status) || row.receipt.status === "staged") return;
         if (uncertainWrites.has(id)) throw new Error("Prompt durability is unconfirmed");
         let entryId: string | undefined;
@@ -326,38 +378,48 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
           // fsync has completed; Stop/handoff cannot cross this boundary.
           await syncNativeUserEntry(evidence.sessionFile, entryId);
         }
-        save(sid, requestId, { fingerprint: row.fingerprint, at: row.at, receipt: { status: "committed", ...(entryId ? { entryId } : {}) } });
+        save(sid, requestId, { fingerprint: row.fingerprint, at: row.at, ...(row.nativeAttemptId ? { nativeAttemptId: row.nativeAttemptId } : {}), ...(row.clientAttemptId ? { clientAttemptId: row.clientAttemptId } : {}), receipt: { status: "committed", ...(entryId ? { entryId } : {}) } });
       }, 5000);
-    } finally { committing.delete(id); }
+    } finally {
+      const remaining = (committing.get(id) ?? 1) - 1;
+      if (remaining > 0) committing.set(id, remaining); else committing.delete(id);
+    }
   }
   function requireConfirmedMutation(sid: string, requestId: string): void {
     if (uncertainWrites.has(JSON.stringify([sid, requestId]))) throw new Error("Prompt durability is unconfirmed");
     if ((protectedRoot || nativeWindows) && readFresh(sid, requestId)?.legacyUnverified) throw new Error("Legacy prompt receipt requires manual review");
   }
-  function accept(sid: string, requestId: string) {
+  function assertNativeAttempt(sid: string, row: RecordEntry | null, expected?: string, clientAttemptId?: string) {
+    if (isCodexDelivery(sid) && (!row || !validClientPromptAttempt(row.clientAttemptId) || row.clientAttemptId !== clientAttemptId || !validNativeAttemptId(expected) || row.nativeAttemptId !== expected))
+      throw new Error("Native prompt attempt is not bound to this receipt");
+  }
+  function accept(sid: string, requestId: string, nativeAttemptId?: string, clientAttemptId?: string) {
     withSessionLock(sid, () => {
       requireConfirmedMutation(sid, requestId);
       const row = readFresh(sid, requestId);
+      assertNativeAttempt(sid, row, nativeAttemptId, clientAttemptId);
       if (row?.receipt.status === "pending") save(sid, requestId, { ...row, receipt: { status: "accepted" } });
     });
   }
-  function unconfirmed(sid: string, requestId: string) {
+  function unconfirmed(sid: string, requestId: string, nativeAttemptId?: string, clientAttemptId?: string) {
     withSessionLock(sid, () => {
       requireConfirmedMutation(sid, requestId);
       const row = readFresh(sid, requestId);
+      assertNativeAttempt(sid, row, nativeAttemptId, clientAttemptId);
       if (!row || isTerminal(row.receipt.status)) return;
       save(sid, requestId, { ...row, receipt: { status: "unconfirmed" } });
     });
   }
-  function cancelLocked(sid: string, requestId: string): boolean {
+  function cancelLocked(sid: string, requestId: string, nativeAttemptId?: string, clientAttemptId?: string): boolean {
     requireConfirmedMutation(sid, requestId);
     const row = readFresh(sid, requestId);
+    assertNativeAttempt(sid, row, nativeAttemptId, clientAttemptId);
     if (!row || isTerminal(row.receipt.status)) return false;
-    save(sid, requestId, { fingerprint: row.fingerprint, at: row.at, receipt: { status: "cancelled" } });
+    save(sid, requestId, { fingerprint: row.fingerprint, at: row.at, ...(row.nativeAttemptId ? { nativeAttemptId: row.nativeAttemptId } : {}), ...(row.clientAttemptId ? { clientAttemptId: row.clientAttemptId } : {}), receipt: { status: "cancelled" } });
     return true;
   }
-  function cancel(sid: string, requestId: string) {
-    withSessionLock(sid, () => cancelLocked(sid, requestId));
+  function cancel(sid: string, requestId: string, nativeAttemptId?: string, clientAttemptId?: string) {
+    withSessionLock(sid, () => cancelLocked(sid, requestId, nativeAttemptId, clientAttemptId));
   }
   function refreshSessionForRead(sid: string): Map<string, RecordEntry> {
     const previous = records.get(sid);
@@ -371,7 +433,7 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
       for (const [requestId, prior] of previous ?? []) {
         const current = latest.get(requestId);
         if (current && committing.has(JSON.stringify([sid, requestId])) && prior.entryId && !current.entryId
-          && prior.fingerprint === current.fingerprint && !isTerminal(current.receipt.status)) current.entryId = prior.entryId;
+          && prior.fingerprint === current.fingerprint && prior.nativeAttemptId === current.nativeAttemptId && !isTerminal(current.receipt.status)) current.entryId = prior.entryId;
       }
       for (const requestId of latest.keys()) readFresh(sid, requestId, true);
     } catch (error) {
@@ -383,21 +445,23 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
   function pending(sid: string): PendingPromptSubmission[] {
     return [...refreshSessionForRead(sid)].flatMap<PendingPromptSubmission>(([requestId, row]) => row.command && (!isTerminal(row.receipt.status) || row.receipt.status === "recalled")
       ? [{ requestId, sessionId: sid, message: String(row.command.message ?? ""),
+        ...(row.clientAttemptId ? { clientAttemptId: row.clientAttemptId } : {}),
         images: row.command.images as PendingPromptSubmission["images"], createdAt: row.at,
         ...(row.receipt.status === "recalled" && row.receipt.reason ? { recoveryReason: row.receipt.reason } : {}),
         status: row.legacyUnverified ? "unconfirmed" as const : row.receipt.status === "recalled" ? "recalled" as const : row.receipt.status === "accepted" ? "accepted" as const : row.receipt.status === "unconfirmed" ? "unconfirmed" as const : row.receipt.status === "staged" ? "staged" as const : "sending" as const,
         ...(row.command.streamingBehavior === "steer" || row.command.streamingBehavior === "followUp" ? { streamingBehavior: row.command.streamingBehavior } : {}),
       }] : []).sort((a, b) => a.createdAt - b.createdAt);
   }
-  function recallLocked(sid: string, requestId: string, reason?: "runtime_exit"): boolean {
+  function recallLocked(sid: string, requestId: string, reason?: "runtime_exit", nativeAttemptId?: string, clientAttemptId?: string): boolean {
     requireConfirmedMutation(sid, requestId);
     const row = readFresh(sid, requestId);
+    assertNativeAttempt(sid, row, nativeAttemptId, clientAttemptId);
     if (!row || isTerminal(row.receipt.status)) return false;
     save(sid, requestId, { ...row, receipt: { status: "recalled", ...(reason ? { reason } : {}) } });
     return true;
   }
-  function recall(sid: string, requestId: string, reason?: "runtime_exit") {
-    withSessionLock(sid, () => recallLocked(sid, requestId, reason));
+  function recall(sid: string, requestId: string, reason?: "runtime_exit", nativeAttemptId?: string, clientAttemptId?: string) {
+    withSessionLock(sid, () => recallLocked(sid, requestId, reason, nativeAttemptId, clientAttemptId));
   }
   /** A dead SDK queue cannot progress. Transfer its original to the existing
    * recall/durable-draft handshake, never back to execute(). Flight and fsync
@@ -420,31 +484,35 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
       }
     });
   }
-  function acknowledgeRecall(sid: string, requestId: string) {
-    withSessionLock(sid, () => {
+  function acknowledgeRecall(sid: string, requestId: string, clientAttemptId?: string) {
+    return withSessionLock(sid, () => {
       requireConfirmedMutation(sid, requestId);
       const row = readFresh(sid, requestId);
-      if (row?.receipt.status !== "recalled") return;
-      save(sid, requestId, { fingerprint: row.fingerprint, at: row.at, receipt: { status: "cancelled" } });
+      if (isCodexDelivery(sid) && (!row || !validClientPromptAttempt(clientAttemptId) || row.clientAttemptId !== clientAttemptId))
+        throw new Error("Browser prompt attempt is not bound to this receipt");
+      if (row?.receipt.status === "cancelled") return true;
+      if (row?.receipt.status !== "recalled") return false;
+      save(sid, requestId, { fingerprint: row.fingerprint, at: row.at, ...(row.nativeAttemptId ? { nativeAttemptId: row.nativeAttemptId } : {}), ...(row.clientAttemptId ? { clientAttemptId: row.clientAttemptId } : {}), receipt: { status: "cancelled" } });
+      return true;
     });
   }
   function stage(sid: string, requestId: string, command: Record<string, unknown>): PromptReceipt {
     if (!sid || !validPromptRequestId(requestId) || command.type !== "prompt") throw new Error("Invalid staged prompt");
+    if (isCodexDelivery(sid) && !validClientPromptAttempt(command.clientAttemptId)) throw new Error("页面版本已过期，请刷新后重新发送");
     const fingerprint = digest(JSON.stringify([command.message, command.images ?? [], command.streamingBehavior ?? null, command.toolNames ?? null]));
     return withSessionLock(sid, () => {
       refreshSessionForRead(sid);
       const prior = readFresh(sid, requestId);
       if (prior) {
-        if (prior.fingerprint !== fingerprint) throw new Error("Prompt request ID already belongs to another submission");
+        if (prior.fingerprint !== fingerprint || (isCodexDelivery(sid) && prior.clientAttemptId !== command.clientAttemptId)) throw new Error("Prompt request ID already belongs to another submission");
         if (prior.legacyUnverified) return { status: "unconfirmed" };
         requireConfirmedMutation(sid, requestId);
         return prior.receipt;
       }
-      if ([...session(sid).values()].filter(row => row.command).length >= 512) throw new Error("Too many pending prompts; submission was not sent");
-      const row: RecordEntry = { fingerprint, receipt: { status: "staged" }, at: Date.now(), command };
+      const row: RecordEntry = { fingerprint, receipt: { status: "staged" }, at: Date.now(), command, ...(isCodexDelivery(sid) ? { nativeAttemptId: randomUUID(), clientAttemptId: command.clientAttemptId as string } : {}) };
       if (!claimInitial(sid, requestId, row)) {
         const existing = refreshClaim(sid, requestId);
-        if (existing.fingerprint !== fingerprint) throw new Error("Prompt request ID already belongs to another submission");
+        if (existing.fingerprint !== fingerprint || (isCodexDelivery(sid) && existing.clientAttemptId !== command.clientAttemptId)) throw new Error("Prompt request ID already belongs to another submission");
         if (existing.legacyUnverified) return { status: "unconfirmed" };
         requireConfirmedMutation(sid, requestId);
         return existing.receipt;
@@ -452,19 +520,24 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
       return row.receipt;
     });
   }
-  function recallStaged(sid: string, requestId: string): PromptReceipt {
+  function recallStaged(sid: string, requestId: string, clientAttemptId?: string): PromptReceipt {
     if (!sid || !validPromptRequestId(requestId)) throw new Error("Invalid staged prompt");
     return withSessionLock(sid, () => {
       requireConfirmedMutation(sid, requestId);
       const row = readFresh(sid, requestId);
       if (!row) return { status: "unknown" };
+      if (isCodexDelivery(sid) && (!validClientPromptAttempt(clientAttemptId) || row.clientAttemptId !== clientAttemptId))
+        throw new Error("Browser prompt attempt is not bound to this receipt");
       if (row.receipt.status !== "staged") return row.receipt;
       const recalled: RecordEntry = { ...row, receipt: { status: "recalled" } };
       save(sid, requestId, recalled);
       return recalled.receipt;
     });
   }
-  function run(sid: string, requestId: string, command: Record<string, unknown>, execute: () => Promise<unknown>): Promise<unknown> {
+  function run(sid: string, requestId: string, command: Record<string, unknown>, execute: (nativeAttemptId?: string) => Promise<unknown>): Promise<unknown> {
+    let dispatchAttemptId: string | undefined;
+    const dispatchClientAttemptId = command.clientAttemptId;
+    if (isCodexDelivery(sid) && !validClientPromptAttempt(dispatchClientAttemptId)) return Promise.reject(new Error("页面版本已过期，请刷新后重新发送"));
     const fingerprint = digest(JSON.stringify([command.message, command.images ?? [], command.streamingBehavior ?? null, command.toolNames ?? null]));
     const id = JSON.stringify([sid, requestId]);
     const claim = (): RecordEntry | null => {
@@ -472,14 +545,17 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
       const prior = readFresh(sid, requestId);
       if (prior?.legacyUnverified) return prior;
       if (prior?.receipt.status === "staged") {
-        if (prior.fingerprint !== fingerprint) throw new Error("Prompt request ID already belongs to another submission");
+        if (prior.fingerprint !== fingerprint || (isCodexDelivery(sid) && prior.clientAttemptId !== dispatchClientAttemptId)) throw new Error("Prompt request ID already belongs to another submission");
         requireConfirmedMutation(sid, requestId);
+        // A pre-generation staged row cannot be rebound to a new identity.
+        if (isCodexDelivery(sid) && !validNativeAttemptId(prior.nativeAttemptId)) return prior;
+        dispatchAttemptId = prior.nativeAttemptId;
         save(sid, requestId, { ...prior, receipt: { status: "pending" } });
         return null;
       }
       if (prior) return prior;
-      if ([...session(sid).values()].filter(row => row.command).length >= 512) throw new Error("Too many pending prompts; submission was not sent");
-      const row: RecordEntry = { fingerprint, receipt: { status: "pending" }, at: Date.now(), command };
+      const row: RecordEntry = { fingerprint, receipt: { status: "pending" }, at: Date.now(), command, ...(isCodexDelivery(sid) ? { nativeAttemptId: randomUUID(), clientAttemptId: dispatchClientAttemptId as string } : {}) };
+      dispatchAttemptId = row.nativeAttemptId;
       // Exclusive publication is retained as a second fence against older
       // processes that do not participate in the session lock protocol.
       if (!claimInitial(sid, requestId, row)) return refreshClaim(sid, requestId);
@@ -487,17 +563,24 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
     };
     const dispatch = (existing: RecordEntry | null): Promise<unknown> => {
     if (existing) {
-      if (existing.fingerprint !== fingerprint) return Promise.reject(new Error("Prompt request ID already belongs to another submission"));
+      if (existing.fingerprint !== fingerprint || (isCodexDelivery(sid) && existing.clientAttemptId !== dispatchClientAttemptId)) return Promise.reject(new Error("Prompt request ID already belongs to another submission"));
       if (existing.legacyUnverified) return Promise.resolve(null);
-      if (flights.has(id)) return flights.get(id)!;
+      const flight = flights.get(id);
+      if (flight) {
+        if (isCodexDelivery(sid) && flight.nativeAttemptId !== existing.nativeAttemptId)
+          return Promise.reject(Object.assign(new Error("Prompt attempt ownership changed"), { deliveryUncertain: true }));
+        return flight.promise;
+      }
       // HTTP retries acknowledge the durable admission, never execute again.
       if (existing.receipt.status === "rejected") return Promise.reject(new Error(existing.receipt.error));
       return Promise.resolve(null);
     }
-    const result = Promise.resolve().then(execute).then(async value => {
+    const result = Promise.resolve().then(() => execute(dispatchAttemptId)).then(async value => {
       await withSessionLockAsync(sid, async () => {
         requireConfirmedMutation(sid, requestId);
         const latest = readFresh(sid, requestId);
+        if (isCodexDelivery(sid) && (!validNativeAttemptId(dispatchAttemptId) || latest?.nativeAttemptId !== dispatchAttemptId || latest.clientAttemptId !== dispatchClientAttemptId))
+          throw Object.assign(new Error("Prompt attempt ownership changed"), { deliveryUncertain: true });
         if (latest?.receipt.status === "pending") save(sid, requestId, { ...latest, receipt: { status: "accepted" } });
       }, 5000);
       return value;
@@ -505,6 +588,8 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
       await withSessionLockAsync(sid, async () => {
         requireConfirmedMutation(sid, requestId);
         const latest = readFresh(sid, requestId);
+        if (isCodexDelivery(sid) && (!validNativeAttemptId(dispatchAttemptId) || latest?.nativeAttemptId !== dispatchAttemptId || latest.clientAttemptId !== dispatchClientAttemptId))
+          throw Object.assign(new Error("Prompt attempt ownership changed"), { deliveryUncertain: true });
         if (!latest || isTerminal(latest.receipt.status)) return;
         const uncertain = error && typeof error === "object" && "deliveryUncertain" in error && error.deliveryUncertain === true;
         save(sid, requestId, uncertain
@@ -512,8 +597,8 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
           : { ...latest, receipt: { status: "rejected", error: error instanceof Error ? error.message : String(error) }, command: undefined });
       }, 5000);
       throw error;
-    }).finally(() => { flights.delete(id); });
-    flights.set(id, result);
+    }).finally(() => { if (flights.get(id)?.promise === result) flights.delete(id); });
+    flights.set(id, { nativeAttemptId: dispatchAttemptId, promise: result });
     return result;
     };
     try {
@@ -625,30 +710,53 @@ export function createPromptDeliveryStore(agentDir: string, options: { privateRo
       if(c.toolNames!==undefined&&(!Array.isArray(c.toolNames)||!c.toolNames.every((v:any)=>typeof v==='string')))return null;
       const hash=digest(JSON.stringify([c.message,c.images??[],c.streamingBehavior??null,c.toolNames??null]));
       if(hash!==row.fingerprint)return null;
-      return {v:1,...proofOwner,session:sid,id:requestId,hash,rev:cert.revision,status:row.receipt.status};
+      if(isCodexDelivery(sid)&&(!validClientPromptAttempt(row.clientAttemptId)||c.clientAttemptId!==row.clientAttemptId))return null;
+      return {v:1,...proofOwner,session:sid,id:requestId,hash,rev:cert.revision,status:row.receipt.status,...(row.clientAttemptId?{clientAttemptId:row.clientAttemptId}:{})};
     }catch{return null;}
   }
-  return { proofSnapshot, persistRecoveryBackup, stage, recallStaged, run, receipt, commit, accept, isCommitting, unconfirmed, cancel, recall, acknowledgeRecall, pending, entryIds, observedEntryIds, subscribe, recoverInterrupted, handoff, handoffPayload, queueTransaction };
+  function forgetSession(sid: string) {
+    if (typeof sid !== "string" || !sid) return;
+    records.delete(sid);
+    const prefix = `${JSON.stringify([sid, ""])}`;
+    const sidJson = JSON.stringify(sid);
+    for (const key of [...writerProofs.keys()]) {
+      if (key.startsWith(`[${sidJson},`)) writerProofs.delete(key);
+    }
+    for (const key of [...uncertainWrites.values()]) {
+      if (key.startsWith(`[${sidJson},`)) uncertainWrites.delete(key);
+    }
+    const dirPrefix = `${directory(sid)}`;
+    for (const fileKey of [...verifiedFiles.keys()]) {
+      if (fileKey.startsWith(dirPrefix)) verifiedFiles.delete(fileKey);
+    }
+    void prefix;
+  }
+  return { nativeAttempt, clientAttempt, legacyAttempt, matchesCommittedOriginal, matchesDurableOriginal, proofSnapshot, persistRecoveryBackup, stage, recallStaged, run, receipt, commit, accept, isCommitting, unconfirmed, cancel, recall, acknowledgeRecall, pending, entryIds, observedEntryIds, subscribe, recoverInterrupted, handoff, handoffPayload, queueTransaction, forgetSession };
 }
 const key = Symbol.for("pi-web:durable-prompt-delivery-v1");
 const registry = globalThis as typeof globalThis & { [key]?: ReturnType<typeof createPromptDeliveryStore> };
 function store() { return registry[key] ??= createPromptDeliveryStore(getAgentDir(), { privateRoot: process.env.PI_WEB_PROMPT_STATE_DIR }); }
 export const withPromptQueueTransaction = <T>(sid: string, operation: (tx: PromptQueueTransaction) => T): T => store().queueTransaction(sid, operation);
 export const getPromptReceipt = (sid: string, requestId: string) => store().receipt(sid, requestId);
+export const getNativePromptAttempt = (sid: string, requestId: string) => store().nativeAttempt(sid, requestId);
+export const getClientPromptAttempt = (sid: string, requestId: string) => store().clientAttempt(sid, requestId);
+export const isLegacyPromptAttempt = (sid: string, requestId: string) => store().legacyAttempt(sid, requestId);
+export const matchesDurablePromptOriginal = (sid: string, requestId: string, command: Record<string, unknown>) => store().matchesDurableOriginal(sid, requestId, command);
+export const matchesCommittedPromptOriginal = (sid: string, requestId: string, command: Record<string, unknown>) => store().matchesCommittedOriginal(sid, requestId, command);
 export const getPromptEntryIds = (sid: string) => store().entryIds(sid);
 export const isPromptDeliveryCommitting = (sid: string, requestId: string) => store().isCommitting(sid, requestId);
 export const getUncommittedPromptSubmissions = (sid: string) => store().pending(sid);
-export const acceptPromptDelivery = (sid: string, requestId: string) => store().accept(sid, requestId);
-export const markPromptDeliveryUnconfirmed = (sid: string, requestId: string) => store().unconfirmed(sid, requestId);
-export const cancelPromptDelivery = (sid: string, requestId: string) => store().cancel(sid, requestId);
-export const recallPromptDelivery = (sid: string, requestId: string) => store().recall(sid, requestId);
-export const acknowledgeRecalledPromptDelivery = (sid: string, requestId: string) => store().acknowledgeRecall(sid, requestId);
+export const acceptPromptDelivery = (sid: string, requestId: string, nativeAttemptId?: string, clientAttemptId?: string) => store().accept(sid, requestId, nativeAttemptId, clientAttemptId);
+export const markPromptDeliveryUnconfirmed = (sid: string, requestId: string, nativeAttemptId?: string, clientAttemptId?: string) => store().unconfirmed(sid, requestId, nativeAttemptId, clientAttemptId);
+export const cancelPromptDelivery = (sid: string, requestId: string, nativeAttemptId?: string, clientAttemptId?: string) => store().cancel(sid, requestId, nativeAttemptId, clientAttemptId);
+export const recallPromptDelivery = (sid: string, requestId: string, nativeAttemptId?: string, clientAttemptId?: string) => store().recall(sid, requestId, undefined, nativeAttemptId, clientAttemptId);
+export const acknowledgeRecalledPromptDelivery = (sid: string, requestId: string, clientAttemptId?: string) => store().acknowledgeRecall(sid, requestId, clientAttemptId);
 export const handoffPromptDelivery = (sid: string, requestId: string, expected: ExpectedPromptContent) => store().handoff(sid, requestId, expected);
 export const getPromptDeliveryHandoffPayload = (sid: string, requestId: string, expected: ExpectedPromptContent) => store().handoffPayload(sid, requestId, expected);
 export const commitPromptDelivery = (sid: string, requestId: string, evidence: Parameters<ReturnType<typeof createPromptDeliveryStore>["commit"]>[2]) => store().commit(sid, requestId, evidence);
-export const recallStagedPromptDelivery = (sid: string, requestId: string) => store().recallStaged(sid, requestId);
+export const recallStagedPromptDelivery = (sid: string, requestId: string, clientAttemptId?: string) => store().recallStaged(sid, requestId, clientAttemptId);
 export const stagePromptDelivery = (sid: string, requestId: string, command: Record<string, unknown>) => store().stage(sid, requestId, command);
-export const runPromptDelivery = (sid: string, requestId: string, command: Record<string, unknown>, execute: () => Promise<unknown>) => store().run(sid, requestId, command, execute);
+export const runPromptDelivery = (sid: string, requestId: string, command: Record<string, unknown>, execute: (nativeAttemptId?: string) => Promise<unknown>) => store().run(sid, requestId, command, execute);
 
 export const subscribePromptDeliveries = (sid: string, listener: (requestId: string, receipt: PromptReceipt) => void) => store().subscribe(sid, listener);
 
@@ -660,3 +768,4 @@ export const getObservedPromptEntryIds = (sid: string) => store().observedEntryI
 export const persistPromptRecoveryBackup = (sid: string, sessionFile: string, content: string) => store().persistRecoveryBackup(sid, sessionFile, content);
 
 export const getPromptOwnershipProof = (sid:string,id:string) => store().proofSnapshot(sid,id);
+export const forgetDeletedPromptDeliveries = (sid: string) => store().forgetSession(sid);

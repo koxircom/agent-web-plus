@@ -38,6 +38,8 @@ export interface SubagentToolDetails {
   runInBackground: boolean;
   createdAt: string;
   completedAt?: string;
+  structuredOutput?: unknown;
+  schemaValidation?: { valid: boolean; error?: string };
   error?: string;
   worktreePath?: string;
   worktreeBranch?: string;
@@ -57,6 +59,7 @@ export interface StartSubagentRequest {
   maxTurns?: number;
   inheritContext?: boolean;
   isolation?: "worktree";
+  outputSchema?: unknown;
   signal?: AbortSignal;
   onUpdate?: (run: SubagentRunInfo) => void;
 }
@@ -109,6 +112,8 @@ export function subagentToolDetails(run: SubagentRunInfo): SubagentToolDetails {
     runInBackground: run.runInBackground,
     createdAt: run.createdAt,
     ...(run.completedAt ? { completedAt: run.completedAt } : {}),
+    ...(run.structuredOutput !== undefined ? { structuredOutput: run.structuredOutput } : {}),
+    ...(run.schemaValidation ? { schemaValidation: run.schemaValidation } : {}),
     ...(run.error ? { error: run.error } : {}),
     ...(run.worktreePath ? { worktreePath: run.worktreePath } : {}),
     ...(run.worktreeBranch ? { worktreeBranch: run.worktreeBranch } : {}),
@@ -156,7 +161,10 @@ export function subagentFinalText(run: SubagentRunInfo): string {
   }
   if (run.status === "aborted") return `Subagent ${run.sessionId} was stopped.`;
   if (run.status === "interrupted") return `Subagent ${run.sessionId} was interrupted before completion.`;
-  return `Subagent ${run.sessionId} failed: ${run.error ?? "Unknown error"}`;
+  const failure = `Subagent ${run.sessionId} failed: ${run.error ?? "Unknown error"}`;
+  // Answers written before the turn/compaction/provider failure may already be complete (#1857).
+  const output = run.result?.trim();
+  return output ? `${failure}\n\nOutput before the failure:\n\n${output}` : failure;
 }
 
 /**
@@ -173,6 +181,31 @@ export function subagentNotificationText(run: SubagentRunInfo): string {
   return `${SUBAGENT_NOTIFICATION_PREFIX}${subagentFinalText(run)}`;
 }
 
+const DEFAULT_SUBAGENT_TYPE = "general-purpose";
+
+function enabledProfileNames(getProfiles: SubagentProfileProvider): string[] {
+  return getProfiles().filter((profile) => profile.enabled).map((profile) => profile.name);
+}
+
+function availableTypesText(names: readonly string[]): string {
+  return names.length > 0 ? names.join(", ") : "none";
+}
+
+function defaultSubagentType(names: readonly string[]): string | undefined {
+  return names.find((name) => name.toLowerCase() === DEFAULT_SUBAGENT_TYPE);
+}
+
+function newSubagentProfile(requested: string | undefined, getProfiles: SubagentProfileProvider): string {
+  const named = requested?.trim();
+  if (named) return named;
+  const names = enabledProfileNames(getProfiles);
+  const profile = defaultSubagentType(names);
+  if (!profile) {
+    throw new Error(`subagent_type is required: ${DEFAULT_SUBAGENT_TYPE} is not enabled. Available types: ${availableTypesText(names)}.`);
+  }
+  return profile;
+}
+
 export function createSubagentExtension(
   runtime: SubagentExtensionRuntime,
   getProfiles: SubagentProfileProvider,
@@ -185,7 +218,8 @@ export function createSubagentExtension(
       if (!isEnabled()) return;
       const profiles = getProfiles().filter((profile) => profile.enabled);
       const profileNames = profiles.map((profile) => profile.name);
-      const availableTypes = profileNames.length > 0 ? profileNames.join(", ") : "none";
+      const availableTypes = availableTypesText(profileNames);
+      const defaultType = defaultSubagentType(profileNames);
       pi.registerTool(defineTool({
         name: "Agent",
         label: "Agent",
@@ -199,7 +233,7 @@ export function createSubagentExtension(
         ],
         executionMode: "parallel",
         parameters: Type.Object({
-          subagent_type: Type.Optional(Type.String({ description: `Configured agent profile. Available types: ${availableTypes}. Default: general-purpose.` })),
+          subagent_type: Type.Optional(Type.String({ description: `Configured agent profile. Available types: ${availableTypes}. ${defaultType ? `Default: ${defaultType}.` : "Required for a new subagent."}` })),
           prompt: Type.String({ description: "The complete task for the subagent." }),
           resume: Type.Optional(Type.String({ description: "Existing subagent session ID to continue instead of creating a new session." })),
           input_files: Type.Optional(Type.Array(Type.String(), {
@@ -213,6 +247,7 @@ export function createSubagentExtension(
           max_turns: Type.Optional(Type.Number({ description: "Optional positive agent turn limit." })),
           inherit_context: Type.Optional(Type.Boolean({ description: "Include the parent session's active conversation context." })),
           isolation: Type.Optional(Type.String({ description: "Run the subagent in an isolated git worktree." })),
+          output_schema: Type.Optional(Type.Unknown({ description: "Optional JSON Schema or JTD schema constraining the subagent's final JSON output." })),
         }),
         async execute(toolCallId, params, signal, onUpdate, ctx) {
           try {
@@ -234,7 +269,7 @@ export function createSubagentExtension(
               : await runtime.start({
               parentContext: ctx,
               parentToolCallId: toolCallId,
-              profile: params.subagent_type ?? "general-purpose",
+              profile: newSubagentProfile(params.subagent_type, getProfiles),
               task: params.prompt,
               ...(params.input_files ? { inputFiles: params.input_files } : {}),
               description: params.description,
@@ -244,6 +279,7 @@ export function createSubagentExtension(
               ...(params.max_turns ? { maxTurns: params.max_turns } : {}),
               ...(params.inherit_context !== undefined ? { inheritContext: params.inherit_context } : {}),
               ...(params.isolation === "worktree" ? { isolation: "worktree" as const } : {}),
+              ...(params.output_schema !== undefined ? { outputSchema: params.output_schema } : {}),
               signal,
               onUpdate: (run) => onUpdate?.({
                 content: [{ type: "text", text: `${run.profile}: ${run.description} (${run.status})` }],
@@ -305,7 +341,7 @@ export function createSubagentExtension(
           let waitBudgetElapsed = false;
           while (params.wait && (run.status === "queued" || run.status === "starting" || run.status === "running")) {
             const remaining = deadline - performance.now();
-            if (remaining <= 0) {
+            if (remaining <= 25) {
               waitBudgetElapsed = true;
               break;
             }
@@ -321,7 +357,7 @@ export function createSubagentExtension(
               if (signal?.aborted) onAbort();
               else signal?.addEventListener("abort", onAbort, { once: true });
             });
-            if (performance.now() >= deadline) {
+            if (performance.now() + 25 >= deadline) {
               waitBudgetElapsed = true;
               break;
             }

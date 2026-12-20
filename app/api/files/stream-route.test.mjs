@@ -29,3 +29,13 @@ test("the restrictive headers are applied to every streamFile response shape", (
   const firstReturn = streamBlock.indexOf("createFileBodyStream", headerObject);
   assert.ok(headerObject !== -1 && firstReturn > headerObject, "headers must be built before any response");
 });
+
+test("createFileBodyStream enforces pull-based backpressure so paused media probes do not flood TCP Send-Q", () => {
+  const helperStart = source.indexOf("function createFileBodyStream");
+  const helperEnd = source.indexOf("function encodeHeaderValue", helperStart);
+  assert.ok(helperStart !== -1 && helperEnd > helperStart, "createFileBodyStream not found");
+  const helperBlock = source.slice(helperStart, helperEnd);
+  assert.match(helperBlock, /fileStream\.pause\(\)/);
+  assert.match(helperBlock, /pull\(\)\s*\{[\s\S]*fileStream\.resume\(\)/);
+  assert.match(helperBlock, /highWaterMark:/);
+});

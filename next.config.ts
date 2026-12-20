@@ -1,25 +1,84 @@
 import type { NextConfig } from "next";
-import { readFileSync } from "fs";
-import { dirname, join } from "path";
+import { readFileSync, realpathSync } from "fs";
+import { basename, dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
 
 const configDir = dirname(fileURLToPath(import.meta.url));
-const { version } = JSON.parse(readFileSync(join(configDir, "package.json"), "utf8")) as { version: string };
+const pkgMeta = JSON.parse(readFileSync(join(configDir, "package.json"), "utf8")) as {
+  version: string;
+  dependencies?: Record<string, string>;
+};
+const { version } = pkgMeta;
 let piVersion = "unknown";
 try {
   const piPkgPath = join(configDir, "node_modules/@earendil-works/pi-coding-agent/package.json");
   piVersion = (JSON.parse(readFileSync(piPkgPath, "utf8")) as { version: string }).version;
 } catch { /* package not found, use default */ }
 
-let enhancementAsset: { path: string; integrity: string } | undefined;
+let durableVersion = "unknown";
 try {
-  const manifest = JSON.parse(readFileSync(join(configDir, "enhancements/modules/manifest.json"), "utf8"));
-  if (manifest.version === version && /^\/pi-web-assets\/enhancements-[a-f0-9]{16}\.js$/.test(manifest.runtimeAsset?.path)) {
-    enhancementAsset = manifest.runtimeAsset;
+  const durablePkgPath = join(configDir, "node_modules/@earendil-works/pi-durable/package.json");
+  durableVersion = (JSON.parse(readFileSync(durablePkgPath, "utf8")) as { version: string }).version;
+} catch {
+  const depVer = pkgMeta.dependencies?.["@earendil-works/pi-durable"];
+  if (typeof depVer === "string" && depVer.trim()) {
+    durableVersion = depVer.trim().replace(/^[~^]/, "");
   }
-} catch { /* development before prebuild retains the compatibility loader */ }
+}
 
 const gfmAutolinkEmailLoader = join(configDir, "lib/gfm-autolink-email-loader.cjs");
+
+const RAM_FS_TYPES = new Set(["tmpfs", "ramfs"]);
+
+function decodeProcMountPath(raw: string): string {
+  return raw.replace(/\\([0-7]{3})/g, (_, oct: string) => String.fromCharCode(parseInt(oct, 8)));
+}
+
+function resolveNearestExistingRealPath(targetPath: string): string {
+  let cur = resolve(targetPath);
+  const trailing: string[] = [];
+  while (true) {
+    try {
+      const real = realpathSync(cur);
+      return trailing.length > 0 ? join(real, ...trailing.reverse()) : real;
+    } catch {
+      const parent = dirname(cur);
+      if (parent === cur) return resolve(targetPath);
+      trailing.push(basename(cur));
+      cur = parent;
+    }
+  }
+}
+
+function isRamBackedMountPath(targetPath: string): boolean {
+  if (process.platform !== "linux") return false;
+  try {
+    const mountsFile = process.env.AWP_PROC_MOUNTS_PATH?.trim() || "/proc/mounts";
+    const raw = readFileSync(mountsFile, "utf8");
+    const resolvedTarget = resolveNearestExistingRealPath(targetPath);
+    let bestMount = "";
+    let bestFsType = "";
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      const fields = trimmed.split(/\s+/);
+      if (fields.length < 3) continue;
+      const mountPoint = decodeProcMountPath(fields[1]);
+      const fsType = fields[2];
+      const matches =
+        mountPoint === "/"
+          ? resolvedTarget.startsWith("/")
+          : resolvedTarget === mountPoint || resolvedTarget.startsWith(`${mountPoint}/`);
+      if (matches && mountPoint.length > bestMount.length) {
+        bestMount = mountPoint;
+        bestFsType = fsType;
+      }
+    }
+    return RAM_FS_TYPES.has(bestFsType);
+  } catch {
+    return false;
+  }
+}
 
 const nextConfig: NextConfig = {
   outputFileTracingRoot: configDir,
@@ -45,11 +104,32 @@ const nextConfig: NextConfig = {
       "**/mdast-util-gfm-autolink-literal/lib/index.js": { loaders: [gfmAutolinkEmailLoader] },
     },
   },
-  webpack(config) {
+  webpack(config, { dev }) {
     config.module.rules.push({
       test: /[\\/]mdast-util-gfm-autolink-literal[\\/]lib[\\/]index\.js$/,
       loader: gfmAutolinkEmailLoader,
     });
+    if (
+      config.cache &&
+      typeof config.cache === "object" &&
+      config.cache.type === "filesystem"
+    ) {
+      const webpackCacheDir = process.env.AWP_WEBPACK_CACHE_DIR?.trim() || "";
+      const allowDiskCache = process.env.AWP_ALLOW_DISK_WEBPACK_CACHE === "1";
+      if (webpackCacheDir) {
+        if (allowDiskCache || isRamBackedMountPath(webpackCacheDir)) {
+          config.cache.cacheDirectory = resolve(webpackCacheDir);
+        } else if (!dev) {
+          // Guard NVMe/SSD endurance: refuse writing ~1 GiB webpack cache to non-RAM storage
+          // unless explicitly opted in via AWP_ALLOW_DISK_WEBPACK_CACHE=1.
+          config.cache = false;
+        }
+      } else if (!dev && !allowDiskCache) {
+        // Hard default for production builds: never write .next/cache/webpack to disk unless
+        // redirected to a verified tmpfs/ramfs directory via AWP_WEBPACK_CACHE_DIR.
+        config.cache = false;
+      }
+    }
     return config;
   },
   // Node modules keep the syntax they ship unless listed here, and mermaid's
@@ -94,7 +174,19 @@ const nextConfig: NextConfig = {
       {
         source: "/",
         headers: [
-          { key: "Cache-Control", value: "private, no-cache, max-age=0, must-revalidate" },
+          { key: "Cache-Control", value: "private, no-cache, no-store, max-age=0, must-revalidate" },
+        ],
+      },
+      {
+        source: "/login",
+        headers: [
+          { key: "Cache-Control", value: "private, no-cache, no-store, max-age=0, must-revalidate" },
+        ],
+      },
+      {
+        source: "/share/:path*",
+        headers: [
+          { key: "Cache-Control", value: "private, no-cache, no-store, max-age=0, must-revalidate" },
         ],
       },
       {
@@ -119,8 +211,7 @@ const nextConfig: NextConfig = {
   env: {
     NEXT_PUBLIC_APP_VERSION: version,
     NEXT_PUBLIC_PI_VERSION: piVersion,
-    NEXT_PUBLIC_PI_ENHANCEMENT_ASSET_PATH: enhancementAsset?.path ?? "",
-    NEXT_PUBLIC_PI_ENHANCEMENT_ASSET_INTEGRITY: enhancementAsset?.integrity ?? "",
+    NEXT_PUBLIC_DURABLE_VERSION: durableVersion,
   },
 };
 

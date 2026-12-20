@@ -4,6 +4,7 @@ const path = require("node:path");
 function buildWorker() {
   const root = path.resolve(__dirname, "..");
   esbuild.buildSync({
+    absWorkingDir: root,
     entryPoints: [path.join(root, "lib/usage-ledger-worker-entry.ts")],
     outfile: path.join(root, "bin/usage-guard/usage-ledger-worker.mjs"),
     bundle: true,

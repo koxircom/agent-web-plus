@@ -11,6 +11,7 @@ import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { writePrivateFileAtomicSync } from "./atomic-file";
+import { isSwarmWorkerTaskPrompt, parseSwarmWorkerMeta, SWARM_WORKER_META_TYPE } from "./swarm-worker-meta";
 
 export interface ScannedSessionInfo {
 	path: string;
@@ -22,6 +23,8 @@ export interface ScannedSessionInfo {
 	messageCount: number;
 	firstMessage: string;
 	parentSessionPath?: string;
+	/** Persisted background Swarm worker marker (kind relation, hidden from sidebar). */
+	swarmWorker?: { swarmId?: string; workerId?: string; workerName?: string; description?: string };
 	/** True when only header/stat metadata was available for this listing. */
 	detailsPending?: boolean;
 }
@@ -178,6 +181,7 @@ export async function scanSessionFileInfo(
 		let firstMessage = "";
 		let firstAssistantMessage = "";
 		let lastActivityTime: number | undefined;
+		let swarmWorker: ScannedSessionInfo["swarmWorker"];
 
 		const rl = createInterface({
 			input: createReadStream(filePath, { encoding: "utf8" }),
@@ -194,6 +198,17 @@ export async function scanSessionFileInfo(
 				continue;
 			}
 
+			if (entry.type === "custom" && entry.customType === SWARM_WORKER_META_TYPE) {
+				const meta = parseSwarmWorkerMeta(entry.data);
+				if (meta) {
+					swarmWorker = {
+					...(meta.swarmId ? { swarmId: meta.swarmId } : {}),
+					...(meta.workerId ? { workerId: meta.workerId } : {}),
+					...(meta.workerName ? { workerName: meta.workerName } : {}),
+					...(meta.description ? { description: meta.description } : {}),
+					};
+				}
+			}
 			if (entry.type === "session_info") {
 				name =
 					typeof entry.name === "string" && entry.name.trim()
@@ -241,12 +256,16 @@ export async function scanSessionFileInfo(
 					? new Date(headerTime)
 					: stats.mtime;
 
+		const legacySwarmWorker = !swarmWorker
+			&& Boolean(parentSessionPath)
+			&& isSwarmWorkerTaskPrompt(firstMessage);
 		return {
 			path: filePath,
 			id: header.id as string,
 			cwd: typeof header.cwd === "string" ? header.cwd : "",
 			name,
 			parentSessionPath,
+			...(swarmWorker || legacySwarmWorker ? { swarmWorker: swarmWorker ?? {} } : {}),
 			created: Number.isFinite(headerTime) ? new Date(headerTime) : new Date(stats.mtimeMs),
 			modified,
 			messageCount,
@@ -489,6 +508,12 @@ export async function listSessionsIncremental(
 			|| basename(b.info.path).localeCompare(basename(a.info.path)),
 		)
 		.map(({ info }) => info);
+}
+
+/** Return `"size:mtimeMs"` fingerprint recorded for a scanned session file, if known. */
+export function getScannedSessionFingerprint(filePath: string): string | undefined {
+	const entry = globalThis.__piWebScanIndex?.get(filePath);
+	return entry ? `${entry.fp.size}:${entry.fp.mtimeMs}` : undefined;
 }
 
 /** Test seam: drop all in-memory index state. */

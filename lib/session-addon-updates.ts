@@ -7,11 +7,19 @@ export interface OdooAddonUpdateItem {
   technical: string;
   status?: string;
   updatedAt?: string;
+  /** Structured addon version this session upgraded to (e.g. 18.0.1.2.69). */
+  version?: string;
 }
 
 export interface OdooAddonLatestEntry {
   sessionId: string;
   updatedAt: string;
+  /** Version recorded by the latest session. */
+  version?: string;
+  /** Engine that performed the latest update: pi | codex | antigravity. */
+  engine?: string;
+  /** Session title captured when the record was written. */
+  sessionTitle?: string;
 }
 
 export interface SessionAddonUpdatesManifest {
@@ -122,6 +130,9 @@ export async function readSessionAddonUpdates(agentDir = getAgentDir()): Promise
       if (item.updatedAt !== undefined && typeof item.updatedAt !== "string") {
         throw createManifestError(`Malformed manifest: sessions[${key}][${i}].updatedAt must be a string`);
       }
+      if (item.version !== undefined && typeof item.version !== "string") {
+        throw createManifestError(`Malformed manifest: sessions[${key}][${i}].version must be a string`);
+      }
 
       const cleanItem: OdooAddonUpdateItem = {
         technical: item.technical,
@@ -129,6 +140,7 @@ export async function readSessionAddonUpdates(agentDir = getAgentDir()): Promise
       if (typeof item.name === "string") cleanItem.name = item.name;
       if (typeof item.status === "string") cleanItem.status = item.status;
       if (typeof item.updatedAt === "string") cleanItem.updatedAt = item.updatedAt;
+      if (typeof item.version === "string") cleanItem.version = item.version;
 
       items.push(cleanItem);
     }
@@ -147,10 +159,14 @@ export async function readSessionAddonUpdates(agentDir = getAgentDir()): Promise
       if (typeof entry.sessionId !== "string" || typeof entry.updatedAt !== "string") {
         throw createManifestError(`Malformed manifest: latestByAddon[${addonKey}] entry must contain string sessionId and updatedAt`);
       }
-      cleanLatestByAddon[addonKey] = {
+      const cleanEntry: OdooAddonLatestEntry = {
         sessionId: entry.sessionId,
         updatedAt: entry.updatedAt,
       };
+      if (typeof entry.version === "string") cleanEntry.version = entry.version;
+      if (typeof entry.engine === "string") cleanEntry.engine = entry.engine;
+      if (typeof entry.sessionTitle === "string") cleanEntry.sessionTitle = entry.sessionTitle;
+      cleanLatestByAddon[addonKey] = cleanEntry;
     }
   }
 

@@ -42,8 +42,8 @@ export function getLiveFollowAttached(
   scrollHeight: number,
   reattachTolerance = CHAT_SCROLL_REATTACH_TOLERANCE,
 ): boolean {
-  if (isScrollAtTail(scrollTop, clientHeight, scrollHeight)) return true;
   if (scrollTop < previousScrollTop) return false;
+  if (wasAttached && isScrollAtTail(scrollTop, clientHeight, scrollHeight)) return true;
   if (
     !wasAttached
     && scrollTop > previousScrollTop

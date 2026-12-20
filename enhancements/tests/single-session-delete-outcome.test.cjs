@@ -1,27 +1,48 @@
-"use strict";
+'use strict';
 
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
+const { createJiti } = require("jiti");
 
-function section(file, start, end) {
-  const source = fs.readFileSync(path.join(__dirname, "../modules", file), "utf8");
-  const from = source.indexOf(start);
-  const to = source.indexOf(end, from + start.length);
-  assert.ok(from >= 0 && to > from, start);
-  return source.slice(from, to);
+const jiti = createJiti(__filename, { tsconfigPaths: true });
+const {
+  beginFastSessionDeleteImpl,
+  executeSessionDeleteImpl,
+} = jiti(path.join(__dirname, "../../lib/sidebar/session-actions.ts"));
+const {
+  deleteArchivedSessionImpl,
+} = jiti(path.join(__dirname, "../../lib/sidebar/session-helpers.ts"));
+const storeSource = fs.readFileSync(path.join(__dirname, "../../lib/sidebar-decorations-store.ts"), "utf8");
+
+function extractSessionIdFromUrl(url) {
+  const m = String(url || "").match(/\/api\/sessions\/([^/?#]+)/);
+  return m ? decodeURIComponent(m[1]) : null;
 }
 
-const cache = "03-session-cache-and-sync-engine.js";
-const handlers = [
-  section("02-plugin-registry-and-settings-schema.js", "  async function deleteArchivedSession(", "  function getComposerMaxRows("),
-  section(cache, "  function extractSessionIdFromUrl(", "  let historySyncWarningTimer"),
-  section(cache, "  async function cachedSessionFetch(", "  function navigateSessionWithoutRsc("),
-  section("04-sidebar-and-session-management.js", "  function beginFastSessionDelete(", "  window.__PI_ENH_BEGIN_FAST_SESSION_DELETE__"),
-  "({ row: beginFastSessionDelete, settings: deleteArchivedSession, raw: cachedSessionFetch })",
-].join("\n");
+function applyConfirmedSessionDeleteWith(sessionId, deps) {
+  deps.markSessionAsDeleted(sessionId);
+  deps.markSessionDeleteConfirmed(sessionId);
+  deps.cleanupDeletedSessionEverywhere(sessionId);
+  deps.cleanupSessionUploadedFiles(sessionId);
+  deps.localStorage?.removeItem("pi-enh-scroll:" + sessionId);
+  deps.localStorage?.removeItem("pi-enh-draft:" + sessionId);
+  if (deps.getCurrentSessionId() === sessionId && deps.window?.location && deps.window?.history?.replaceState) {
+    const next = new URL(deps.window.location.href);
+    next.searchParams.delete("session");
+    deps.window.history.replaceState({}, "", next.pathname + next.search + next.hash);
+  }
+}
+
+test("native sidebar-decorations-store deleteSessionNative wires executeSessionDeleteImpl directly", () => {
+  assert.match(storeSource, /export async function deleteSessionNative\(/);
+  assert.match(storeSource, /executeSessionDeleteImpl\(/);
+  assert.match(storeSource, /markSessionDeleteConfirmed\(id\)/);
+  assert.match(storeSource, /cleanupDeletedSessionEverywhere\(id\)/);
+  assert.match(storeSource, /notifySessionDeleted\(id\)/);
+});
 
 const origin = "https://offline.invalid";
 const id = "codex:offline-fixture";
@@ -69,8 +90,54 @@ function fixture({ body = '{"ok":true}', status = 200, url = origin + endpoint, 
     requestSessionListRefresh: () => effects.push("refresh"),
     getCurrentSessionId: () => location.searchParams.get("session"),
     showToast: text => toasts.push(text), escapeHtml: text => text,
+    knownSessionsMap: new Map(), getOrCreateSessionEntry: () => ({}),
   };
-  const api = vm.runInNewContext(handlers, bindings);
+  const activeSingleSessionDeletes = new Set();
+  const applyConfirmedSessionDelete = (deletedId) => applyConfirmedSessionDeleteWith(deletedId, bindings);
+  const ensureSessionIngestedBeforeDelete = (target) => bindings.ensureSessionIngestedBeforeDelete(target);
+  const executeSessionDelete = function (sessionId, input, init, transport) {
+    return executeSessionDeleteImpl(this, sessionId, input, init, transport, {
+      activeSingleSessionDeletes,
+      ensureSessionIngestedBeforeDelete,
+      applyConfirmedSessionDelete,
+      win: bindings.window,
+    });
+  };
+  const deleteArchivedSession = (sessionId) => deleteArchivedSessionImpl(sessionId, {
+    window: bindings.window,
+    baseFetch: bindings.baseFetch,
+    originalWindowFetch: bindings.originalWindowFetch,
+    isPluginEnabled: bindings.isPluginEnabled,
+    readArchivedSessionIds: () => new Set([sessionId]),
+    writeArchivedSessionIds() {},
+    setLocalArchivedRevision() {},
+    setHasPendingArchivedPush() {},
+    executeSessionDelete,
+    knownSessionsMap: bindings.knownSessionsMap,
+    notifySessionDeleted: bindings.window.__PI_ENH_SESSION_DELETED__,
+    requestSessionListRefresh: bindings.requestSessionListRefresh,
+    renderArchivedPanel() {},
+    rerenderArchivedPanelNow() {},
+    isArchivedPanelRendered: () => false,
+    archiveFenceCapabilities: new WeakMap(),
+    setArchiveDeleteInFlight() {},
+    escapeHtml: bindings.escapeHtml,
+    showToast: bindings.showToast,
+    sessionDeleteIcon: bindings.sessionDeleteIcon,
+  });
+  const row = (sid) => beginFastSessionDeleteImpl(sid, {
+    win: bindings.window,
+    showToast: bindings.showToast,
+    sessionDeleteIcon: bindings.sessionDeleteIcon,
+    deleteArchivedSession,
+    escapeHtml: bindings.escapeHtml,
+  });
+  const api = {
+    row,
+    settings: deleteArchivedSession,
+    extractSessionIdFromUrl,
+    executeSessionDelete,
+  };
   return { api, calls, effects, toasts, location, rawResponse, release };
 }
 
@@ -85,7 +152,7 @@ test("row and settings share the in-flight guard; one confirmation owns all effe
   assert.equal(f.location.searchParams.get("session"), id);
   f.release();
   assert.equal(await pending, true);
-  assert.deepEqual(f.effects, [...confirmed, "notify", "refresh"]);
+  assert.deepEqual(f.effects, [...confirmed, "notify"]);
   assert.equal(f.location.searchParams.get("session"), null);
   assert.deepEqual(f.toasts, ["正在等待删除结果…", "已删除会话"]);
   assert.deepEqual(f.calls, { gate: 1, send: 1, parse: 1 });
@@ -96,7 +163,7 @@ test("confirmed deletion leaves a newly selected session in the address bar", as
   f.release();
   assert.equal(await f.api.settings(id), true);
   assert.equal(f.location.searchParams.get("session"), "other-session");
-  assert.deepEqual(f.effects, [...confirmed, "notify", "refresh"]);
+  assert.deepEqual(f.effects, [...confirmed, "notify"]);
   assert.deepEqual(f.calls, { gate: 1, send: 1, parse: 1 });
 });
 
@@ -118,14 +185,15 @@ for (const [name, response, label] of [
   });
 }
 
-for (const cacheOn of [false, true]) {
-  test("raw DELETE retains its HTTP response; cache " + (cacheOn ? "on" : "off"), async () => {
-    for (const body of ['{"ok":true}', ""]) {
-      const f = fixture({ body, cacheOn });
-      f.release();
-      assert.equal(await f.api.raw(endpoint, { method: "DELETE" }), f.rawResponse);
-      assert.deepEqual(f.effects, body ? confirmed : []);
-      assert.deepEqual(f.calls, { gate: 1, send: 1, parse: 1 });
-    }
+test("executeSessionDelete forwards confirmed response and runs cleanup once", async () => {
+  const f = fixture({ body: '{"ok":true}', cacheOn: false });
+  f.release();
+  const res = await f.api.executeSessionDelete(id, endpoint, { method: "DELETE" }, async (u, init) => {
+    assert.equal(u, endpoint);
+    assert.equal(init.method, "DELETE");
+    return f.rawResponse;
   });
-}
+  assert.equal(res.state, "confirmed");
+  assert.equal(res.response, f.rawResponse);
+  assert.deepEqual(f.effects, confirmed);
+});

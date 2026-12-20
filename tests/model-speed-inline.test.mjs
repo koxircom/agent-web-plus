@@ -12,15 +12,19 @@ const React = await jiti.import("react");
 const { renderToStaticMarkup } = await jiti.import("react-dom/server");
 const { MessageView } = await jiti.import("../components/MessageView.tsx");
 const { I18nProvider } = await jiti.import("../hooks/useI18n.tsx");
-const moduleSource = fs.readFileSync(path.join(sourceDir, "enhancements/modules/06-chat-view-and-tool-cards.js"), "utf8");
+const ts = await jiti.import("typescript");
+const engineSource = fs.readFileSync(path.join(sourceDir, "lib/native-chat-view-engine.ts"), "utf8");
 const helpers = ["modelSpeedColor", "upsertModelSpeedBadge"].map(name => {
-  const match = moduleSource.match(new RegExp(`function ${name}\\([\\s\\S]*?\\n  \\}`));
-  assert.ok(match, `must extract ${name} from its owner`);
-  return match[0];
+  const ast = ts.createSourceFile("engine.ts", engineSource, ts.ScriptTarget.Latest, true);
+  let decl = null;
+  ast.forEachChild((n) => { if (ts.isFunctionDeclaration(n) && n.name?.text === name) decl = n.getText(ast).replace(/^export\s+/, ""); });
+  assert.ok(decl, `must extract ${name} from native-chat-view-engine`);
+  return ts.transpileModule(decl, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
 }).join("\n");
 
 // Use the actual component, not a handwritten imitation of its model header.
 function renderMessage({ id, longName = false, isStreaming = false, compactProgress = false, provider = "gateway" }) {
+  // Reuse the real header geometry while modelling the old page's unowned host.
   return renderToStaticMarkup(React.createElement(I18nProvider, null,
     React.createElement(MessageView, {
       entryId: id,
@@ -30,7 +34,7 @@ function renderMessage({ id, longName = false, isStreaming = false, compactProgr
       },
       modelNames: { "gateway:gpt-6.1-sol": longName ? "GPT-6.1 Sol · 很长的供应商及模型名称".repeat(8) : "GPT-6.1 Sol" },
       isStreaming, compactProgress,
-    })));
+    }))).replace(' data-pi-native-model-speed-host="true"', '');
 }
 
 function assertPlacement(rows, width) {

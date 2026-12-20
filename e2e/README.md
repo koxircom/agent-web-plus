@@ -39,3 +39,17 @@ Model prompts, live model streaming, and agent execution are outside this suite.
 Failures save a screenshot, Playwright trace, and server log under
 `test-results/e2e/`; CI uploads that directory. Open a trace with
 `npx playwright show-trace test-results/e2e/trace.zip`.
+
+## AWP v1.10.0 release gate (`npm run test:e2e:v110`)
+
+Run `npm run test:e2e:v110` against a built checkout (`.next/BUILD_ID` via `next build`).
+It boots an isolated `next start` server with temporary `PI_CODING_AGENT_DIR`,
+a local mock HTTP MCP server, and a temporary Git workspace with two checkpointed
+turns to verify in real headless Chromium:
+
+- Lazy loading of `enh-chunk-settings-panel-*.js` only after opening Settings.
+- `/durable` and `/swarm` slash completion plus bare `/swarm` opening `[data-swarm-panel]`.
+- Swarm empty-state `待命`, board creation, `/api/events/multiplex` live sync, persistence, and restart recovery.
+- Topbar `[data-terminal-trigger]` xterm output via `/api/events/multiplex` with zero batch polling.
+- Durable Sidecar capabilities parity (`AGENTS.md`, `APPEND_SYSTEM.md`, skills, HTTP MCP) and Faux Provider execution.
+- Atomic joint checkpoint rollback (files + conversation tree) and undo rollback.

@@ -11,15 +11,18 @@ const jiti = createJiti(import.meta.url, {
 });
 const React = await jiti.import("react");
 const { renderToStaticMarkup } = await jiti.import("react-dom/server");
-const { ChatInput, ModelErrorBanner, canClearBuiltinCommandInput, canRestoreUserMessage, canRunBuiltinSlashCommandWhileStreaming, compressImageFile, cycleListIndex, draftImagesToAttachedImages, filterModelOptions, getTooManyImagesNotice, getUpwardMenuMaxHeight, getUserMessageText, getUserMessageDraftImages, isExactSlashCommand, modelSupportsImageInput, offersBuiltinSlashCommandWhileStreaming, replaceLinksWithMarkdown, shouldCompressImageFile, submitsSlashCommandOnEnter } = await jiti.import("./ChatInput.tsx");
+const { BUILTIN_SLASH_COMMANDS, ChatInput, ModelErrorBanner, canClearBuiltinCommandInput, canRestoreUserMessage, canRunBuiltinSlashCommandWhileStreaming, compressImageFile, cycleListIndex, draftImagesToAttachedImages, getSlashDescription, getTooManyImagesNotice, getUpwardMenuMaxHeight, getUserMessageText, getUserMessageDraftImages, isExactSlashCommand, modelSupportsImageInput, offersBuiltinSlashCommandWhileStreaming, replaceLinksWithMarkdown, shouldCompressImageFile, slashMatchRank, submitsSlashCommandOnEnter } = await jiti.import("./ChatInput.tsx");
+const { zhCNLocale } = await jiti.import("@/lib/i18n/messages/zh-CN.ts");
+const { zhTWLocale } = await jiti.import("@/lib/i18n/messages/zh-TW.ts");
+const { enLocale } = await jiti.import("@/lib/i18n/messages/en.ts");
 const { isBareMcpCommand } = await jiti.import("@/lib/mcp-command.ts");
-const { ModelSelector } = await jiti.import("./ModelSelector.tsx");
+const { ModelSelector, filterModelOptions } = await jiti.import("./ModelSelector.tsx");
 const { clearDraft, getDraft, mergeRestoredSubmissionDraft, mergeRestoredSubmissionText, rekeyDraft, setDraft } = await jiti.import("@/lib/draft-store.ts");
 const { routeDocumentPickerFiles, routeMediaPickerFiles } = await jiti.import("@/lib/composer-file-picker.ts");
 const { I18nProvider } = await jiti.import("@/hooks/useI18n");
 
-test("native textarea grows to eight visual lines and preserves explicit locking", () => {
-  const source = ts.createSourceFile("ChatInput.tsx", readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+test("native textarea grows to four visual lines and preserves explicit locking", () => {
+  const source = ts.createSourceFile("chat-input-helpers.tsx", readFileSync(new URL("./chat-input/chat-input-helpers.tsx", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
   const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === "resizeChatInputTextarea");
   const script = new Script(ts.transpileModule(declaration.getText(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.CommonJS },
@@ -37,13 +40,13 @@ test("native textarea grows to eight visual lines and preserves explicit locking
   assert.equal(textarea.style.height, "34px", "one visual line includes padding and borders");
   textarea.scrollHeight = 200;
   resize(textarea);
-  assert.equal(textarea.style.height, "202px", "eight visual lines fit");
+  assert.equal(textarea.style.height, "106px", "four visual lines fit at the default composer row limit");
   textarea.scrollHeight = 296;
   resize(textarea);
-  assert.equal(textarea.style.height, "202px", "overflow, including wrapped text, is capped at eight lines");
+  assert.equal(textarea.style.height, "106px", "overflow, including wrapped text, is capped at four lines");
   metrics.lineHeight = "32px";
   resize(textarea);
-  assert.equal(textarea.style.height, "266px", "cap follows the rendered font, not a fixed pixel height");
+  assert.equal(textarea.style.height, "138px", "cap follows the rendered font, not a fixed pixel height");
   textarea.scrollHeight = 40;
   resize(textarea);
   assert.equal(textarea.style.height, "42px", "deleting text shrinks the input");
@@ -65,7 +68,7 @@ test("native textarea grows to eight visual lines and preserves explicit locking
   assert.equal(textarea.style.height, "100px", "unlocked drag sets a starting height");
   textarea.scrollHeight = 200;
   resize(textarea);
-  assert.equal(textarea.style.height, "202px", "content grows past an unlocked starting height");
+  assert.equal(textarea.style.height, "138px", "cap follows the rendered 32px line height past an unlocked starting height");
   textarea.value = "";
   resize(textarea);
   assert.equal(textarea.style.height, "100px", "empty draft keeps its unlocked starting height");
@@ -138,14 +141,16 @@ test("follow-up shortcuts preserve newline, IME, mobile and completion behavior"
   ];
   for (const [name, keys, state, expected] of cases) {
     let action = "native";
-    const handler = script.runInNewContext({
+    const handler = script.runInNewContext({applyQueueEditReinsert: async () => false,
       Date: { now: () => 1000 },
       COMPOSITION_END_ENTER_GRACE_MS: 100,
       isMobile: false, isStreaming: true,
-      isComposingRef: { current: false }, lastCompositionEndAtRef: { current: 0 },
+      Date: { now: () => 1000 },
+    COMPOSITION_END_ENTER_GRACE_MS: 100,
+    isComposingRef: { current: false }, lastCompositionEndAtRef: { current: 0 },
       historyMenuOpen: false, inputHistory: ["previous"], historyActiveIndex: 0,
       slashMenuOpen: false, slashQuery: null, displayedSlashCommands: [{}], slashActiveIndex: 0,
-      atMenuOpen: false, atQuery: null, atMatches: [{}], atActiveIndex: 0,
+      atPluginEnabled: false, atMenuOpen: false, atQuery: null, atMatches: [{}], atActiveIndex: 0,
       onSteer() {}, onFollowUp() {},
       sendQueued(mode) { action = mode; }, handleSend() { action = "send"; },
       applySlashCommand() { action = "slash"; },
@@ -176,12 +181,12 @@ test("slash menu leaves composition keys to the input method", () => {
   for (const key of ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Tab", "Escape"]) {
     for (const composition of [{ ref: true }, { native: true }, { keyCode: 229 }]) {
       let action = "native";
-      const handler = script.runInNewContext({
+      const handler = script.runInNewContext({applyQueueEditReinsert: async () => false,
         Date: { now: () => 1000 }, COMPOSITION_END_ENTER_GRACE_MS: 100,
         isMobile: false, isStreaming: false,
         isComposingRef: { current: !!composition.ref }, lastCompositionEndAtRef: { current: 0 },
         historyMenuOpen: false, slashMenuOpen: true, slashQuery: "", displayedSlashCommands: [{}], slashActiveIndex: 0,
-        atMenuOpen: false, atQuery: null, inputHistory: [], value: "/",
+        atPluginEnabled: false, atMenuOpen: false, atQuery: null, inputHistory: [], value: "/",
         setSlashActiveIndex() { action = "move"; }, getNextSlashIndex() { return 1; },
         setSlashMenuOpen() { action = "close"; }, applySlashCommand() { action = "apply"; },
       });
@@ -194,9 +199,10 @@ test("slash menu leaves composition keys to the input method", () => {
   }
   for (const [key, expected] of [["ArrowLeft", "native"], ["ArrowRight", "native"], ["ArrowDown", "move"], ["ArrowUp", "move"]]) {
     let action = "native";
-    const handler = script.runInNewContext({
+    const handler = script.runInNewContext({applyQueueEditReinsert: async () => false,
       Date: { now: () => 1000 }, COMPOSITION_END_ENTER_GRACE_MS: 100,
       isMobile: false, isStreaming: false, isComposingRef: { current: false }, lastCompositionEndAtRef: { current: 0 },
+      atPluginEnabled: false,
       historyMenuOpen: false, slashMenuOpen: true, slashQuery: "", displayedSlashCommands: [{}], slashActiveIndex: 0,
       atMenuOpen: false, atQuery: null, inputHistory: [], value: "/co",
       setSlashActiveIndex() { action = "move"; }, getNextSlashIndex() { return 1; },
@@ -222,14 +228,14 @@ test("file mention arrows wrap around the match list", () => {
 
   function move(key, atActiveIndex, length) {
     let next = null;
-    const handler = script.runInNewContext({
+    const handler = script.runInNewContext({applyQueueEditReinsert: async () => false,
       Date: { now: () => 1000 },
       COMPOSITION_END_ENTER_GRACE_MS: 100,
       isMobile: false, isStreaming: false,
       isComposingRef: { current: false }, lastCompositionEndAtRef: { current: 0 },
       historyMenuOpen: false, inputHistory: [], historyActiveIndex: 0,
       slashMenuOpen: false, slashQuery: null, displayedSlashCommands: [], slashActiveIndex: 0,
-      atMenuOpen: true, atQuery: {}, atMatches: Array.from({ length }, () => ({})), atActiveIndex,
+      atPluginEnabled: false, atMenuOpen: true, atQuery: {}, atMatches: Array.from({ length }, () => ({})), atActiveIndex,
       onSteer() {}, onFollowUp() {},
       sendQueued() {}, handleSend() {},
       applySlashCommand() {},
@@ -386,7 +392,8 @@ test("renders the compact composer with the standard Send button and no session 
 
   assert.match(html, /<textarea/);
   assert.match(html, /aria-label="发送"/);
-  assert.match(html, /<path d="M8 13V3M3 8l5-5 5 5"/);
+  assert.match(html, /<path d="M12 19V5"/);
+  assert.match(html, /<path d="m5 12 7-7 7 7"/);
   assert.equal((html.match(/<button\b/g) ?? []).length, 1);
   assert.doesNotMatch(html, /type="file"|Attach image|Change tool preset/);
 });
@@ -479,8 +486,8 @@ test("caps an upward menu to the visible space above its anchor", () => {
 });
 
 test("file mention menu applies the measured upward height cap", () => {
-  const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  const start = source.indexOf("{atMenuOpen && atQuery !== null && (() => {");
+  const source = readFileSync(new URL("./chat-input/ChatInputPopovers.tsx", import.meta.url), "utf8");
+  const start = source.indexOf("{!atPluginEnabled && atMenuOpen && atQuery !== null && (() => {");
   assert.notEqual(start, -1);
   const block = source.slice(start, start + 4000);
   assert.match(block, /ref=\{atMenuRef\}/);
@@ -491,7 +498,7 @@ test("file mention menu applies the measured upward height cap", () => {
 });
 
 test("file mention menu remeasures when its layout container shifts the anchor", () => {
-  const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+  const source = readFileSync(new URL("./chat-input/chat-input-helpers.tsx", import.meta.url), "utf8");
   const start = source.indexOf("function subscribeUpwardMenuMaxHeight");
   assert.notEqual(start, -1);
   const block = source.slice(start, start + 1800);
@@ -599,7 +606,7 @@ test("locks built-in command submission until it settles", async () => {
   }
   const callback = new Script(ts.transpileModule(findCallback(source).getText(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
-  }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
+  }).outputText).runInNewContext({applyQueueEditReinsert: async () => false,lastSubmissionAtRef:{current:-Infinity},performance,
     attachedImages: [],
     attachedImagesRef: { current: [] },
     builtinCommandPendingRef: { current: false },
@@ -661,26 +668,53 @@ test("Enter on pi's built-in /mcp submits it at once; other extension commands s
   assert.match(sourceText, /if \(submitsSlashCommandOnEnter\(value, selectedCommand, isStreaming\)\) \{/);
 });
 
-function chatInputCallback(name, context) {
-  const sourceText = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  const source = ts.createSourceFile("ChatInput.tsx", sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  function findCallback(node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) {
-      return node.initializer.arguments[0];
+function findChatInputCallbackAst(name) {
+  const candidates = [
+    "./ChatInput.tsx",
+    "./chat-input/useChatInputAttachmentsAndDrag.ts",
+    "./chat-input/useChatInputUndoAndEffects.ts",
+    "./chat-input/useChatInputComposerMenus.ts",
+    "./chat-input/useChatInputHeightResizer.ts",
+  ];
+  for (const rel of candidates) {
+    const sourceText = readFileSync(new URL(rel, import.meta.url), "utf8");
+    const source = ts.createSourceFile(rel, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    function visit(node) {
+      if (ts.isVariableDeclaration(node) && node.name.getText(source) === name && node.initializer && ts.isCallExpression(node.initializer)) {
+        return node.initializer.arguments[0];
+      }
+      return ts.forEachChild(node, visit);
     }
-    return ts.forEachChild(node, findCallback);
+    const found = visit(source);
+    if (found) return { source, node: found };
   }
-  return new Script(ts.transpileModule(findCallback(source).getText(source), {
+  throw new Error(`Callback not found: ${name}`);
+}
+
+function chatInputCallback(name, context) {
+  const { source, node } = findChatInputCallbackAst(name);
+  const pasteSrc = ts.createSourceFile("runChatInputPaste.ts", readFileSync(new URL("./chat-input/runChatInputPaste.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const pasteDecl = pasteSrc.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "runChatInputPaste");
+  const runPasteJs = pasteDecl ? ts.transpileModule(pasteDecl.getText(pasteSrc).replace(/^export\s+/, ""), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText : "";
+  return new Script((runPasteJs ? runPasteJs + "\n" : "") + ts.transpileModule(node.getText(source), {
     compilerOptions: { target: ts.ScriptTarget.ES2020 },
-  }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
+  }).outputText).runInNewContext({applyQueueEditReinsert: async () => false,lastSubmissionAtRef:{current:-Infinity},performance,
+    applyQueueEditReinsert: async () => false,
     allowEmptyContinue: false,
+    atPluginEnabled: false,
+    attachedFiles: context.attachedFiles ?? [],
+    attachedFilesRef: {current: context.attachedFiles ?? []},
+    awaitingContinuation: false,
+    displayedQuickReply: null,
+    draftKey: context.draftKey ?? "fixture",
+    pendingImagesForOwner: () => 0,
     directSubmissionPendingRef: {current: false},
     attachedImagesRef: {current: context.attachedImages ?? []},
     valueRef: {current: context.value},
     queuedSubmissionPendingRef: {current: false}, queuedPreviewVisible:false,
     draftKeyRef: {current: 'fixture'}, queuedMessages: {steering: [], followUp: []}, setQueuedSubmissionPreview(){},
     setQueuedSubmissionPending(){}, MAX_ATTACHED_IMAGES: 10,
-    offersBuiltinSlashCommandWhileStreaming,
+    recordUndoSnapshot: () => {}, updateHashQuery: () => {}, isComposingRef: { current: false }, setValue: () => {}, textareaRef: { current: null }, offersBuiltinSlashCommandWhileStreaming,
     routeDocumentPickerFiles,
     routeMediaPickerFiles,
     ...context,
@@ -1012,18 +1046,20 @@ test("ChatInput restoreSubmission preserves all 11 images and text when draft gr
       draftKeyRef: { current: initialDraftKey },
       valueRef: { current: initialText },
       attachedImagesRef: { current: initialImages.map(toAttached) },
+      attachedFilesRef: { current: [] },
       valueState: initialText,
       attachedImagesState: initialImages.map(toAttached),
       textareaRef: { current: null },
     };
     setDraft(initialDraftKey, { value: initialText, images: initialImages });
-    const restoreSubmission = restoreScript.runInNewContext({
+    const restoreSubmission = restoreScript.runInNewContext({applyQueueEditReinsert: async () => false,
       Array,
       Object,
       Math,
       draftKeyRef: state.draftKeyRef,
       valueRef: state.valueRef,
       attachedImagesRef: state.attachedImagesRef,
+      attachedFilesRef: state.attachedFilesRef,
       textareaRef: state.textareaRef,
       getDraft,
       setDraft,
@@ -1037,6 +1073,7 @@ test("ChatInput restoreSubmission preserves all 11 images and text when draft gr
       setAttachedImages(updater) {
         state.attachedImagesState = typeof updater === "function" ? updater(state.attachedImagesState) : updater;
       },
+      setAttachedFiles() {},
       setAtQuery() {},
       setHistoryMenuOpen() {},
       requestAnimationFrame() {},
@@ -1190,14 +1227,10 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
     assert.match(html, /请先删减多余图片或分批发送/);
     assert.match(html, /<button(?=[^>]*disabled="")(?=[^>]*aria-label="发送")[^>]*>/);
 
-    // 2. Execute actual handleSend & sendQueued from ChatInput.tsx
-    const sourceText = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-    const source = ts.createSourceFile("ChatInput.tsx", sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-    function findCallback(name, node = source) {
-      if (ts.isVariableDeclaration(node) && node.name.getText(source) === name) {
-        return node.initializer.arguments[0];
-      }
-      return ts.forEachChild(node, (child) => findCallback(name, child));
+    // 2. Execute actual handleSend & sendQueued from ChatInput.tsx and extracted hooks
+    function findCallbackCode(name) {
+      const { source, node } = findChatInputCallbackAst(name);
+      return node.getText(source);
     }
 
     const MAX_ATTACHED_IMAGES = 10;
@@ -1208,14 +1241,18 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
     let clearCalls = 0;
 
     const attachedEleven = draftImagesToAttachedImages(elevenImages);
-    const handleSendFn = new Script(ts.transpileModule(findCallback("handleSend").getText(source), {
+    const handleSendFn = new Script(ts.transpileModule(findCallbackCode("handleSend"), {
       compilerOptions: { target: ts.ScriptTarget.ES2020 },
-    }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
+    }).outputText).runInNewContext({applyQueueEditReinsert: async () => false,lastSubmissionAtRef:{current:-Infinity},performance,
+      pendingImagesForOwner: () => 0,
       queuedSubmissionPendingRef: { current: false }, queuedPreviewVisible:false,
       setQueuedSubmissionPending() {},
       value: "preserve this text and 11 images",
+      draftKey: "fixture",
       valueRef: {current: "preserve this text and 11 images"},
       draftKeyRef: {current: "fixture"},
+      attachedFiles: [],
+      attachedFilesRef: {current: []},
       directSubmissionPendingRef: {current: false},
       attachedImages: attachedEleven,
       attachedImagesRef: { current: attachedEleven },
@@ -1233,14 +1270,18 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
       },
     });
 
-    const sendQueuedFn = new Script(ts.transpileModule(findCallback("sendQueued").getText(source), {
+    const sendQueuedFn = new Script(ts.transpileModule(findCallbackCode("sendQueued"), {
       compilerOptions: { target: ts.ScriptTarget.ES2020 },
-    }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
+    }).outputText).runInNewContext({applyQueueEditReinsert: async () => false,lastSubmissionAtRef:{current:-Infinity},performance,
+      pendingImagesForOwner: () => 0,
       queuedSubmissionPendingRef: { current: false }, queuedPreviewVisible:false,
       setQueuedSubmissionPending() {},
       value: "preserve this text and 11 images",
+      draftKey: "fixture",
       valueRef: {current: "preserve this text and 11 images"},
       draftKeyRef: {current: "fixture"},
+      attachedFiles: [],
+      attachedFilesRef: {current: []},
       directSubmissionPendingRef: {current: false},
       attachedImages: attachedEleven,
       attachedImagesRef: { current: attachedEleven },
@@ -1274,12 +1315,15 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
 
     // Once user removes 1 image (down to 10), handleSend succeeds
     const attachedTen = attachedEleven.slice(0, 10);
-    const handleSendTenFn = new Script(ts.transpileModule(findCallback("handleSend").getText(source), {
+    const handleSendTenFn = new Script(ts.transpileModule(findCallbackCode("handleSend"), {
       compilerOptions: { target: ts.ScriptTarget.ES2020 },
-    }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
+    }).outputText).runInNewContext({applyQueueEditReinsert: async () => false,lastSubmissionAtRef:{current:-Infinity},performance,
+      pendingImagesForOwner: () => 0,
       value: "preserve this text and 11 images",
       valueRef: {current: "preserve this text and 11 images"},
       draftKeyRef: {current: "fixture"},
+      attachedFiles: [],
+      attachedFilesRef: {current: []},
       directSubmissionPendingRef: {current: false},
       attachedImages: attachedTen,
       attachedImagesRef: { current: attachedTen },
@@ -1304,22 +1348,35 @@ test("over-limit draft (>10 images) renders all previews and warning banner, blo
     let currentAttached = attachedTen.slice(0, 8);
     const attachedImagesRef = { current: currentAttached };
     const pendingImageCountRef = { current: 0 };
-    const processImageFilesFn = new Script(ts.transpileModule(findCallback("processImageFiles").getText(source), {
-      compilerOptions: { target: ts.ScriptTarget.ES2020 },
-    }).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,
+    const pendingImageOwnersRef = { current: new Set() };
+    const fileOpsSrc = ts.createSourceFile("runChatInputFileOps.ts", readFileSync(new URL("./chat-input/runChatInputFileOps.ts", import.meta.url), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const runProcessDecl = fileOpsSrc.statements.find(n => ts.isFunctionDeclaration(n) && n.name?.text === "runProcessImageFiles");
+    const runProcessJs = ts.transpileModule(runProcessDecl.getText(fileOpsSrc).replace(/^export\s+/, ""), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
+    const fileOpsCtx = {lastSubmissionAtRef:{current:-Infinity},performance,
       compact: false,
       MAX_ATTACHED_IMAGES,
       MAX_ATTACHED_IMAGE_BYTES,
       attachedImagesRef,
       pendingImageCountRef,
+      pendingImageOwnersRef,
+      pendingImagesForOwner: (key) => [...pendingImageOwnersRef.current].filter(item => item.key === key).reduce((sum, item) => sum + item.count, 0),
+      draftKeyRef: { current: "fixture" },
+      committedImageOwnerRef: { current: { key: "fixture", mounted: true } },
+      attachedFilesRef: { current: [] }, valueRef: { current: "" },
+      imageToDraftImage: image => ({ data: image.data, mimeType: image.mimeType }),
+      setDraft() {}, setImageProcessingRevision() {},
       preloadImageCapabilities() {},
       compressImageFile: async (file) => ({ data: file.data, mimeType: file.type }),
       URL: { createObjectURL: (file) => `blob:${file.name}`, revokeObjectURL() {} },
       revokeImagePreview() {},
-      setAttachedImages(updater) {
-        currentAttached = updater(currentAttached);
+      setAttachedImages(next) {
+        currentAttached = next;
       },
-    });
+    
+    };
+    const processImageFilesFn = new Script(
+      runProcessJs + "\n" + ts.transpileModule(findCallbackCode("processImageFiles"), { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText
+    ).runInNewContext({applyQueueEditReinsert: async () => false, ...fileOpsCtx, fileOpsCtx });
 
     await processImageFilesFn([
       { name: "a.png", type: "image/png", size: 100, data: makeImg(21).data },
@@ -1339,7 +1396,7 @@ test("queued submission immediately shows pending, clears once and blocks duplic
  const source=ts.createSourceFile("ChatInput.tsx",readFileSync(new URL("./ChatInput.tsx",import.meta.url),"utf8"),ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
  let callback;function visit(n){if(ts.isVariableDeclaration(n)&&n.name.getText(source)==="sendQueued")callback=n.initializer.arguments[0];ts.forEachChild(n,visit);}visit(source);assert(callback);
  let release;const held=new Promise(r=>release=r),pending=[],ref={current:false};let cleared=0,sends=0,preview=null,registered;
- const run=new Script(ts.transpileModule(callback.getText(source),{compilerOptions:{target:ts.ScriptTarget.ES2020}}).outputText).runInNewContext({lastSubmissionAtRef:{current:-Infinity},performance,valueRef:{current:"引导内容"},draftKeyRef:{current:'fixture'},queuedMessages:{steering:[],followUp:[]},setQueuedSubmissionPreview:value=>preview=typeof value==='function'?value(preview):value,value:"引导内容",attachedImages:[],attachedImagesRef:{current:[]},MAX_ATTACHED_IMAGES:10,queuedPreviewVisible:false,queuedSubmissionPendingRef:ref,setQueuedSubmissionPending:v=>pending.push(v),onAudioUnlock:undefined,onBuiltinCommand:undefined,onPromptWithStreamingBehavior:undefined,clearInput:()=>cleared++,onSteer:(_text,_images,onRegistered)=>{sends++;registered=onRegistered;return held;},onFollowUp:undefined});
+ const run=new Script(ts.transpileModule(callback.getText(source),{compilerOptions:{target:ts.ScriptTarget.ES2020}}).outputText).runInNewContext({applyQueueEditReinsert: async () => false,lastSubmissionAtRef:{current:-Infinity},performance,pendingImagesForOwner:()=>0,valueRef:{current:"引导内容"},draftKey:"fixture",draftKeyRef:{current:'fixture'},queuedMessages:{steering:[],followUp:[]},setQueuedSubmissionPreview:value=>preview=typeof value==='function'?value(preview):value,value:"引导内容",attachedImages:[],attachedImagesRef:{current:[]},attachedFiles:[],attachedFilesRef:{current:[]},MAX_ATTACHED_IMAGES:10,queuedPreviewVisible:false,queuedSubmissionPendingRef:ref,setQueuedSubmissionPending:v=>pending.push(v),onAudioUnlock:undefined,onBuiltinCommand:undefined,onPromptWithStreamingBehavior:undefined,clearInput:()=>cleared++,onSteer:(_text,_images,onRegistered)=>{sends++;registered=onRegistered;return held;},onFollowUp:undefined});
  const first=run("steer");assert.equal(preview.text,'引导内容');assert.equal(preview.draftKey,'fixture');assert.equal(preview.kind,'steering');assert.deepEqual(pending,[true]);assert.equal(cleared,0,'draft remains until durable outbox registration');assert.equal(sends,1);registered({requestId:'synthetic-request',durable:false});assert.equal(cleared,0,'identity alone does not clear the draft');registered({requestId:'synthetic-request',durable:true});assert.equal(cleared,1);
  await run("steer");assert.equal(sends,1);release();await first;assert.deepEqual(pending,[true,false]);assert.equal(ref.current,false);assert.equal(preview.text,"引导内容","HTTP acknowledgement alone must not retire the only visible queue copy");
 });
@@ -1347,14 +1404,14 @@ test("queued submission immediately shows pending, clears once and blocks duplic
 
 test("native extension payload sends once and clears through the native callback", async () => {
   const calls=[];let commits=0,clears=0;
-  const window={__PI_ENH_PREPARE_COMPOSER_SUBMISSION__(kind,body){assert.equal(kind,"send");assert.equal(body,"");return {text:"annotation and attachment payload",commit(){commits++;}};}};
-  const send=chatInputCallback("handleSend",{window,value:"",attachedImages:[],isStreaming:false,runBuiltinCommand:async()=>false,onAudioUnlock(){},clearInput(){clears++;},onSend(text){calls.push(text);}});
+  const prepareNativeAnnotationSubmission=(kind,body)=>{assert.equal(kind,"send");assert.equal(body,"");return {text:"annotation and attachment payload",commit(){commits++;}};};
+  const send=chatInputCallback("handleSend",{prepareNativeAnnotationSubmission,value:"",attachedImages:[],isStreaming:false,runBuiltinCommand:async()=>false,onAudioUnlock(){},clearInput(){clears++;},onSend(text){calls.push(text);}});
   await send();assert.deepEqual(calls,["annotation and attachment payload"]);assert.equal(clears,1);assert.equal(commits,1);
 });
 test("native queued extension payload commits only after acceptance, preserving rejected payload", async () => {
   for(const rejected of [false,true]){
-    let commits=0,seen;const window={__PI_ENH_PREPARE_COMPOSER_SUBMISSION__(kind){assert.equal(kind,"followup");return {text:"queued annotation",commit(){commits++;}};}};
-    const send=chatInputCallback("sendQueued",{window,value:"",attachedImages:[],onBuiltinCommand:null,onAudioUnlock(){},clearInput(){},onFollowUp:async text=>{seen=text;if(rejected)throw new Error("rejected");}});
+    let commits=0,seen;const prepareNativeAnnotationSubmission=(kind)=>{assert.equal(kind,"followup");return {text:"queued annotation",commit(){commits++;}};};
+    const send=chatInputCallback("sendQueued",{prepareNativeAnnotationSubmission,value:"",attachedImages:[],onBuiltinCommand:null,onAudioUnlock(){},clearInput(){},onFollowUp:async text=>{seen=text;if(rejected)throw new Error("rejected");}});
     if(rejected)await assert.rejects(send("followup"),/rejected/);else await send("followup");
     assert.equal(seen,"queued annotation");assert.equal(commits,rejected?0:1);
   }
@@ -1369,18 +1426,16 @@ test("retired more controls menu has no composer render, state or styles", () =>
 });
 
 test("goal and plan controls share neutral mode icons and expose an accessible exit", () => {
-  const input = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
-  const module = readFileSync(new URL("../enhancements/modules/05-composer-and-input-workflow.js", import.meta.url), "utf8");
+  const input = readFileSync(new URL("./chat-input/NativeComposerModeControls.tsx", import.meta.url), "utf8");
+  const menu = readFileSync(new URL("./NativeComposerAddMenu.tsx", import.meta.url), "utf8");
   const sprite = readFileSync(new URL("../public/icons/composer-mode-icons.svg", import.meta.url), "utf8");
   const styles = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
-  assert.match(input, /switchMode\("normal", snapshot\.sessionId \?\? undefined\)/);
+  assert.match(input, /switchMode\("normal", snapshot\.sessionId \?\? undefined(?:, \{ draftKey \})?\)/);
   assert.match(input, /aria-label=\{`退出\$\{modeLabel\}模式`\}/);
   assert.match(input, /title=\{modePending \? "尚未启用：[^"\n]+" : `退出\$\{modeLabel\}模式`\}/);
-  assert.match(module, /SVG_GOAL_ICON/);
-  assert.match(module, /SVG_PLAN_ICON/);
-  assert.doesNotMatch(module, /composer-mode-icons\.svg#(?:goal|plan)/);
-  assert.match(module, /goalItem\.title = "设置要持续追求的目标"/);
-  assert.match(module, /planItem\.title = "开启计划模式/);
+  assert.match(menu, /import composerModeIcons from "\.\.\/lib\/composer-mode-icons\.json"/);
+  assert.match(menu, /composerModeIcons\[item\]\.map/);
+  assert.match(menu, /item === "goal" \? "设置要持续追求的目标" : "开启计划模式；快捷键 Shift\+Tab"/);
   assert.match(sprite, /<symbol id="goal"[^>]*><g[^>]*stroke-width="1\.7"/);
   assert.match(sprite, /<symbol id="plan"[^>]*><g[^>]*stroke-width="1\.7"/);
   const chip = styles.match(/\.chat-composer-card \.chat-composer-mode-chip\s*\{([^}]+)\}/)?.[1];
@@ -1392,7 +1447,10 @@ test("goal and plan controls share neutral mode icons and expose an accessible e
 });
 
 test("streaming steer stays an accessible icon-only queue action in both layouts", () => {
-  const input = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+  const input = [
+    readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./chat-input/ChatInputComposerActionsBar.tsx", import.meta.url), "utf8"),
+  ].join("\n");
   const styles = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
   assert.match(input, /aria-label="将消息加入引导队列"/);
   assert.match(input, /title="将消息加入引导队列"/);
@@ -1402,12 +1460,100 @@ test("streaming steer stays an accessible icon-only queue action in both layouts
   assert.doesNotMatch(styles, /chat-composer-steer-label|chat-composer-card button\.chat-composer-steer/);
   const steer = styles.match(/\.chat-composer-steer\s*\{([^}]+)\}/)?.[1];
   assert.ok(steer);
-  assert.match(steer, /width: 24px/);
+  assert.match(steer, /width: 28px/);
   assert.match(steer, /background: transparent/);
   assert.doesNotMatch(steer, /#eab308|234, 179, 8/);
   assert.match(styles, /\.chat-composer-steer:disabled\s*\{[^}]*opacity: \.45/);
 });
 
+
+test("a single Escape only arms the stop; the second press inside the window aborts", () => {
+  let aborts = 0;
+  const armedRef = { current: false };
+  let timer = null;
+  const setArmed = () => {};
+  const clearArm = () => { if (timer) { clearTimeout(timer); timer = null; } armedRef.current = false; };
+  const handle = chatInputCallback("handleKeyDown", {
+    Date: { now: () => 1000 },
+    COMPOSITION_END_ENTER_GRACE_MS: 100,
+    isMobile: false, isStreaming: true, isComposingRef: { current: false },
+    lastCompositionEndAtRef: { current: 0 },
+    historyMenuOpen: false, inputHistory: [], slashMenuOpen: false, slashQuery: null,
+    atMenuOpen: false, atQuery: null, value: "", visibleSuggestion: null, suggestionKey: null,
+    awaitingContinuation: false, extensionUiWaiting: false, retryInfo: undefined,
+    atPluginEnabled: false, atPluginMenuOpen: false,
+    escapeStopArmedRef: armedRef,
+    setEscapeStopArmed: setArmed,
+    clearEscapeStopArm: clearArm,
+    escapeStopTimerRef: { get current() { return timer; }, set current(v) { timer = v; } },
+    setTimeout: (fn, ms) => { timer = { fn, ms }; return timer; },
+    clearTimeout: () => { timer = null; },
+    onAbort: () => { aborts += 1; },
+    setHistoryMenuOpen() {}, setAtMenuOpen() {}, setSlashMenuOpen() {}, setAtPluginMenuOpen() {},
+    setConsumedSuggestionKey() {}, cancelSuggestionTouch() {},
+    acceptInlineSuggestion: () => false,
+    getArgumentCompletionTarget: () => null,
+    argumentCompletionSnapshotKey: () => null,
+    argumentCompletionOwnsEscape: () => false,
+    invalidateArgumentCompletion() {}, applyArgumentCompletion() {}, applySlashCommand() {},
+    applyAtCompletion() {}, applyAtPluginCompletion() {}, applyHashCompletion() {}, applyHistoryInput() {},
+    onBuiltinCommand: undefined, onSteer: undefined, onFollowUp: undefined,
+    displayedSlashCommands: [], slashActiveIndex: 0, atMatches: [], atActiveIndex: 0,
+    atPluginMatches: [], atPluginActiveIndex: 0, hashMenuOpen: false, hashQuery: null,
+    hashMatches: [], hashActiveIndex: 0, historyActiveIndex: 0, handleSend() {},
+    handleUndoRedoShortcut: () => false, getNextSlashIndex: () => 0, sendQueued() {},
+  });
+  const escape = () => ({ key: "Escape", shiftKey: false, ctrlKey: false, metaKey: false, altKey: false,
+    nativeEvent: {}, preventDefault() {} });
+
+  handle(escape());
+  assert.equal(aborts, 0, "the first Escape must never abort the run");
+  assert.equal(armedRef.current, true, "the first Escape arms the stop");
+  handle(escape());
+  assert.equal(aborts, 1, "a confirming Escape aborts exactly once");
+  assert.equal(armedRef.current, false, "the arm is cleared after aborting");
+  handle(escape());
+  assert.equal(aborts, 1, "a later single Escape only arms again");
+});
+
+test("esc-guard disabled restores single-press Escape abort", () => {
+  let aborts = 0;
+  const armedRef = { current: false };
+  let timer = null;
+  const handle = chatInputCallback("handleKeyDown", {
+    Date: { now: () => 1000 },
+    COMPOSITION_END_ENTER_GRACE_MS: 100,
+    isEnhancementPluginFastActive: () => false,
+    isMobile: false, isStreaming: true, isComposingRef: { current: false },
+    lastCompositionEndAtRef: { current: 0 },
+    historyMenuOpen: false, inputHistory: [], slashMenuOpen: false, slashQuery: null,
+    atMenuOpen: false, atQuery: null, value: "", visibleSuggestion: null, suggestionKey: null,
+    awaitingContinuation: false, extensionUiWaiting: false, retryInfo: undefined,
+    atPluginEnabled: false, atPluginMenuOpen: false,
+    escapeStopArmedRef: armedRef,
+    setEscapeStopArmed: () => {},
+    clearEscapeStopArm: () => { if (timer) { clearTimeout(timer); timer = null; } armedRef.current = false; },
+    escapeStopTimerRef: { get current() { return timer; }, set current(v) { timer = v; } },
+    setTimeout: (fn, ms) => { timer = { fn, ms }; return timer; },
+    clearTimeout: () => { timer = null; },
+    onAbort: () => { aborts += 1; },
+    setHistoryMenuOpen() {}, setAtMenuOpen() {}, setSlashMenuOpen() {}, setAtPluginMenuOpen() {},
+    setConsumedSuggestionKey() {}, cancelSuggestionTouch() {},
+    acceptInlineSuggestion: () => false,
+    getArgumentCompletionTarget: () => null,
+    argumentCompletionSnapshotKey: () => null,
+    argumentCompletionOwnsEscape: () => false,
+    invalidateArgumentCompletion() {}, applyArgumentCompletion() {}, applySlashCommand() {},
+    applyAtCompletion() {}, applyAtPluginCompletion() {}, applyHashCompletion() {}, applyHistoryInput() {},
+    onBuiltinCommand: undefined, onSteer: undefined, onFollowUp: undefined,
+    displayedSlashCommands: [], slashActiveIndex: 0, atMatches: [], atActiveIndex: 0,
+    atPluginMatches: [], atPluginActiveIndex: 0, hashMenuOpen: false, hashQuery: null,
+    hashMatches: [], hashActiveIndex: 0, historyActiveIndex: 0, handleSend() {},
+    handleUndoRedoShortcut: () => false, getNextSlashIndex: () => 0, sendQueued() {},
+  });
+  handle({ key: "Escape", shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, nativeEvent: {}, preventDefault() {} });
+  assert.equal(aborts, 1);
+});
 
 test("Send-to-Stop pointer gesture cannot abort, while keyboard and a later deliberate Stop still work", () => {
   let now = 1000, calls = 0;
@@ -1444,14 +1590,14 @@ test('Tab accepts only a visible suggestion after native menus; modifiers and IM
 
 test('native empty-send continuation preserves the old action without substituting enhanced payloads',async()=>{
  for(const [allowed,payload,expected] of [[true,null,'继续'],[false,null,null],[true,'annotation payload','annotation payload']]){
-  const calls=[];const send=chatInputCallback('handleSend',{value:'',attachedImages:[],allowEmptyContinue:allowed,isStreaming:false,runBuiltinCommand:async()=>false,window:{__PI_ENH_PREPARE_COMPOSER_SUBMISSION__:()=>payload?{text:payload,commit(){}}:null},onAudioUnlock(){},clearInput(){},onSend(text){calls.push(text)}});await send({type:'click'});assert.deepEqual(calls,expected?[expected]:[]);
+  const calls=[];const send=chatInputCallback('handleSend',{value:'',attachedImages:[],allowEmptyContinue:allowed,isStreaming:false,runBuiltinCommand:async()=>false,prepareNativeAnnotationSubmission:()=>payload?{text:payload,commit(){}}:null,onAudioUnlock(){},clearInput(){},onSend(text){calls.push(text)}});await send({type:'click'});assert.deepEqual(calls,expected?[expected]:[]);
   if(!payload){calls.length=0;await send();assert.deepEqual(calls,[],'an empty textarea Enter must not become an implicit continuation');}
  }
 });
 
 test('explicit rejected queue callback does not commit the quote payload',async()=>{
- let commits=0,preview;const window={__PI_ENH_PREPARE_COMPOSER_SUBMISSION__:()=>({text:'引用正文',commit(){commits++;}})};
- const run=chatInputCallback('sendQueued',{window,value:'',attachedImages:[],queuedPreviewVisible:false,onFollowUp:async()=>false,onAudioUnlock(){},onBuiltinCommand:null,onPromptWithStreamingBehavior:undefined,onSteer:undefined,clearInput(){},setQueuedSubmissionPreview:v=>preview=typeof v==='function'?v(preview):v});
+ let commits=0,preview;const prepareNativeAnnotationSubmission=()=>({text:'引用正文',commit(){commits++;}});
+ const run=chatInputCallback('sendQueued',{prepareNativeAnnotationSubmission,value:'',attachedImages:[],queuedPreviewVisible:false,onFollowUp:async()=>false,onAudioUnlock(){},onBuiltinCommand:null,onPromptWithStreamingBehavior:undefined,onSteer:undefined,clearInput(){},setQueuedSubmissionPreview:v=>preview=typeof v==='function'?v(preview):v});
  await run('followup');assert.equal(commits,0);assert.equal(preview,null);
 });
 
@@ -1489,7 +1635,8 @@ test("actual ChatInput React fixture queues 0/1/3/99: empty/populated/running ha
         )
       );
       assert.match(idleHtml, /aria-label="发送"/);
-      assert.match(idleHtml, /<path d="M8 13V3M3 8l5-5 5 5"/);
+      assert.match(idleHtml, /<path d="M12 19V5"/);
+      assert.match(idleHtml, /<path d="m5 12 7-7 7 7"/);
       assert.doesNotMatch(idleHtml, /pi-enh-queue-count-badge/);
       if (count > 0) {
         assert.doesNotMatch(idleHtml, new RegExp(`>${count}<`));
@@ -1510,23 +1657,24 @@ test("actual ChatInput React fixture queues 0/1/3/99: empty/populated/running ha
         )
       );
       assert.match(runningHtml, /aria-label="后续消息"/);
-      assert.match(runningHtml, /<path d="M8 13V3M3 8l5-5 5 5"/);
+      assert.match(runningHtml, /<path d="M12 19V5"/);
+      assert.match(runningHtml, /<path d="m5 12 7-7 7 7"/);
       assert.doesNotMatch(runningHtml, /pi-enh-queue-count-badge/);
       if (count > 0) {
         const followupMatch = runningHtml.match(/<button[^>]*aria-label="后续消息"[^>]*>([\s\S]*?)<\/button>/);
         assert.ok(followupMatch);
         assert.doesNotMatch(followupMatch[1], new RegExp(`\\b${count}\\b`));
         assert.doesNotMatch(followupMatch[1], /pi-enh-queue-count-badge/);
-        assert.match(followupMatch[1], /<svg[^>]*>[\s\S]*?<path d="M8 13V3M3 8l5-5 5 5"[\s\S]*?<\/svg>/);
+        assert.match(followupMatch[1], /<svg[^>]*>[\s\S]*?<path d="M12 19V5"[\s\S]*?<path d="m5 12 7-7 7 7"[\s\S]*?<\/svg>/);
       }
     }
   }
 
-  // 3. Topology check: styles ensure >= 32px touch/box geometry, circle border-radius, without icon clipping
+  // 3. Topology check: styles ensure constant 28px circle geometry, 15px arrow, and layered rgba disabled state
   const composerCss = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
   assert.match(composerCss, /\.chat-composer-card button\.chat-composer-send\s*\{[^}]*border-radius:\s*50%/);
   assert.match(composerCss, /\.chat-composer-card button\.chat-composer-followup\s*\{[^}]*border-radius:\s*50%/);
-  assert.match(composerCss, /\.chat-composer-card button\.chat-composer-followup:disabled\s*\{[^}]*opacity:\s*0\.55/);
+  assert.match(composerCss, /\.chat-composer-card button\.chat-composer-followup:disabled\s*\{[^}]*background:\s*rgba\(255,\s*255,\s*255,\s*0\.12\)/);
   assert.doesNotMatch(composerCss, /pi-enh-queue-count-badge/);
   const enhCss = readFileSync(new URL("../app/enhancements.css", import.meta.url), "utf8");
   assert.doesNotMatch(enhCss, /\.pi-enh-queue-count-badge\b/);
@@ -1598,6 +1746,8 @@ test("ChatInput handlePaste routes SVG to processNativeFiles, PNG to processImag
 
   const pasteHandler = chatInputCallback("handlePaste", {
     compact: false,
+    isComposingRef: { current: false },
+    isEnhancementPluginEnabled: () => false,
     processImageFiles: (files) => { processedImages.push(...files); },
     processNativeFiles: (files) => { processedNative.push(...files); },
     updateAtQuery: () => {},
@@ -1686,4 +1836,332 @@ test("ChatInput paste consumes one clipboard file source without losing equal-me
   paste([a], []);
   assert.deepEqual(images, [a, a], "separate intentional paste events are not suppressed");
   assert.equal(prevented, 4);
+});
+
+test("registers /durable and /swarm built-in slash commands with trilingual copy and streaming support", () => {
+  const durable = BUILTIN_SLASH_COMMANDS.find((cmd) => cmd.name === "durable");
+  const swarm = BUILTIN_SLASH_COMMANDS.find((cmd) => cmd.name === "swarm");
+
+  assert.deepEqual(durable, {
+    name: "durable",
+    description: "chat.commandDurable",
+    source: "builtin",
+    availableWhileStreaming: true,
+  });
+  assert.deepEqual(swarm, {
+    name: "swarm",
+    description: "chat.commandSwarm",
+    source: "builtin",
+    availableWhileStreaming: true,
+  });
+
+  const zhCN = zhCNLocale.messages;
+  const zhTW = zhTWLocale.messages;
+  const en = enLocale.messages;
+  assert.equal(zhCN["chat.commandDurable"], "持久化长任务（独立进程断点续跑）：/durable <任务> | status | resume | cancel");
+  assert.equal(zhCN["chat.commandSwarm"], "多代理并行协作面板与调度：/swarm [目标] | status | stop | steer");
+  assert.ok(zhTW["chat.commandDurable"] && zhTW["chat.commandSwarm"]);
+  assert.ok(en["chat.commandDurable"] && en["chat.commandSwarm"]);
+
+  const tZh = (key) => zhCN[key] ?? key;
+  const durMatches = BUILTIN_SLASH_COMMANDS.filter((cmd) =>
+    cmd.name.toLowerCase().includes("dur") || getSlashDescription(cmd, tZh).toLowerCase().includes("dur"),
+  );
+  const swaMatches = BUILTIN_SLASH_COMMANDS.filter((cmd) =>
+    cmd.name.toLowerCase().includes("swa") || getSlashDescription(cmd, tZh).toLowerCase().includes("swa"),
+  );
+  assert.deepEqual(durMatches.map((c) => c.name), ["durable"]);
+  assert.deepEqual(swaMatches.map((c) => c.name), ["swarm"]);
+  assert.equal(slashMatchRank(durable, "dur", tZh), 1);
+  assert.equal(slashMatchRank(swarm, "swarm", tZh), 0);
+
+  // Prefix /dur and /swa complete to `/durable ` / `/swarm `, while exact `/swarm` submits directly (also while streaming)
+  assert.equal(submitsSlashCommandOnEnter("/dur", durable, false), false);
+  assert.equal(submitsSlashCommandOnEnter("/swa", swarm, false), false);
+  assert.equal(submitsSlashCommandOnEnter("/durable", durable, true), true);
+  assert.equal(submitsSlashCommandOnEnter("/swarm", swarm, true), true);
+  assert.equal(offersBuiltinSlashCommandWhileStreaming("/durable status"), true);
+  assert.equal(offersBuiltinSlashCommandWhileStreaming("/swarm"), true);
+});
+
+test("lazy-loads heavy overlays and menus via next/dynamic without static imports", () => {
+  const source = [
+    readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./chat-input/ChatInputLazyControls.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./chat-input/useChatInputUndoAndEffects.ts", import.meta.url), "utf8"),
+  ].join("\n");
+  for (const mod of ["ImagePreview", "ComposerQueue", "SavedPromptMenu", "NativeComposerAddMenu", "ModelSelector"]) {
+    assert.doesNotMatch(source, new RegExp(`^import\\s+\\{[^}]*\\}\\s+from\\s+["']\\.{1,2}/${mod}["']`, "m"));
+    assert.match(source, new RegExp(`dynamic\\(\\s*\\(\\)\\s*=>\\s*import\\(["']\\.{1,2}/${mod}["']\\)`));
+  }
+  assert.match(source, /recoverableSubmissions\.some\(needsPromptRecovery\)/);
+  assert.match(source, /pi:composer-preferences-change/);
+});
+
+test("handleKeyDown guards undo/redo against IME composition and delegates Ctrl+Z outside composition", () => {
+  let undoCalls = 0;
+  const run = (overrides) => chatInputCallback("handleKeyDown", {
+    Date: { now: () => 1000 },
+    COMPOSITION_END_ENTER_GRACE_MS: 100,
+    isComposingRef: { current: false },
+    lastCompositionEndAtRef: { current: 0 },
+    isMobile: false,
+    isStreaming: false,
+    awaitingContinuation: false,
+    slashMenuOpen: false,
+    slashQuery: null,
+    atPluginEnabled: false,
+    atPluginMenuOpen: false,
+    atMenuOpen: false,
+    atQuery: null,
+    historyMenuOpen: false,
+    inputHistory: [],
+    value: "abc",
+    handleUndoRedoShortcut: () => { undoCalls += 1; return true; },
+    ...overrides,
+  });
+
+  run({ isComposingRef: { current: true } })({
+    key: "z", ctrlKey: true, shiftKey: false, altKey: false, metaKey: false,
+    nativeEvent: { isComposing: false, keyCode: 90 }, preventDefault() {},
+  });
+  assert.equal(undoCalls, 0, "IME composition must block undo shortcut");
+
+  run({})({
+    key: "z", ctrlKey: true, shiftKey: false, altKey: false, metaKey: false,
+    nativeEvent: { isComposing: false, keyCode: 90 }, preventDefault() {},
+  });
+  assert.equal(undoCalls, 1, "Ctrl+Z outside composition triggers undo/redo handler");
+});
+
+test("continue icon button omits visible label while centering icon and model selector preserves descender clearance", () => {
+  const input = [
+    readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./chat-input/ChatInputLazyControls.tsx", import.meta.url), "utf8"),
+  ].join("\n");
+  const selector = readFileSync(new URL("./ModelSelector.tsx", import.meta.url), "utf8");
+  const composerCss = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
+
+  assert.match(input, /data-pi-continue-button=\{allowEmptyContinue \? "true" : undefined\}/);
+  assert.match(input, /chat-composer-send--continue/);
+  assert.doesNotMatch(input, /<span className="chat-composer-send-label">继续<\/span>/);
+  assert.match(composerCss, /\.chat-composer-card button\.chat-composer-send\.chat-composer-send--continue\s*\{[^}]*align-items:\s*center;[^}]*justify-content:\s*center;/);
+  assert.doesNotMatch(composerCss, /\.chat-composer-card button\.chat-composer-send\.chat-composer-send--continue\s*>\s*svg/);
+  assert.match(composerCss, /\.chat-composer-card button\.chat-composer-send\s*>\s*svg,\s*\.chat-composer-card button\.chat-composer-followup\s*>\s*svg\s*\{[^}]*width:\s*15px;[^}]*height:\s*15px;/);
+  assert.match(composerCss, /\.chat-composer-card \.chat-composer-model-controls \.model-selector > button,\s*\.chat-composer-card \.chat-composer-model-controls \.thinking-selector > button\s*\{[^}]*line-height:\s*1\.45;/);
+  assert.match(input, /lineHeight:\s*1\.45[^>]*>\{currentName\}</);
+  assert.match(selector, /lineHeight:\s*1\.45[^>]*>\{renderLabel\?\.\(currentName, value\?\.modelId\) \?\? currentName\}</);
+});
+
+test("high-context warning banner removed in favor of silent background compaction", () => {
+  const input = [
+    readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./chat-input/ChatInputBanners.tsx", import.meta.url), "utf8"),
+  ].join("\n");
+  const windowSrc = readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8") + "\n" + readFileSync(new URL("./chat-window/useChatWindowSwarmAndStats.ts", import.meta.url), "utf8");
+  const composerCss = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
+  const eventHandlerSrc = readFileSync(new URL("../hooks/use-agent-session/processAgentEvent.ts", import.meta.url), "utf8");
+
+  assert.match(windowSrc, /onCompact=\{\(session \|\| isNew\) \? handleCompact : undefined\}/);
+  assert.doesNotMatch(input, /data-pi-high-context-banner/);
+  assert.doesNotMatch(input, /data-pi-high-context-compact-btn/);
+  assert.doesNotMatch(input, /chat-high-context-banner/);
+  assert.doesNotMatch(input, /showHighContextBanner/);
+  assert.doesNotMatch(composerCss, /\.chat-high-context-banner\s*\{/);
+  assert.doesNotMatch(composerCss, /\.chat-high-context-compact-btn\s*\{/);
+  assert.match(eventHandlerSrc, /if \(event\.background === true\) break;/);
+  assert.match(eventHandlerSrc, /if \(event\.background === true\) \{\s*if \(!event\.errorMessage && !event\.aborted && ctx\.sessionIdRef\.current\) \{\s*ctx\.loadSession\(ctx\.sessionIdRef\.current\);\s*\}\s*break;/);
+});
+
+test("Pi Durable composer toggle & on-demand popover contract keeps zero idle polling and lives in add menu when idle", () => {
+  const input = [
+    readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./NativeComposerAddMenu.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./chat-input/NativeComposerModeControls.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./chat-input/ChatInputDurableControl.tsx", import.meta.url), "utf8"),
+    readFileSync(new URL("./chat-input/useDurableComposerControls.ts", import.meta.url), "utf8"),
+  ].join("\n");
+  const windowSrc = readFileSync(new URL("./ChatWindow.tsx", import.meta.url), "utf8") + "\n" + readFileSync(new URL("./chat-window/useChatWindowSwarmAndStats.ts", import.meta.url), "utf8");
+  const composerCss = readFileSync(new URL("../app/composer.css", import.meta.url), "utf8");
+
+  assert.match(input, /data-pi-durable-toggle="true"/);
+  assert.match(input, /data-pi-durable-status-btn="true"/);
+  assert.match(input, /data-pi-durable-reload-btn="true"/);
+  assert.match(input, /createPortal\(/);
+  assert.match(input, /executionEngine === "pi" && onDurableModeChange/);
+  assert.match(windowSrc, /wrapPromptForDurableMode\(message, true\)/);
+  assert.match(composerCss, /\.chat-composer-durable-popover\s*\{[^}]*position:\s*fixed;/);
+});
+
+test("draft-store persists session references alone and preserves them across attachment and imperative updates", async () => {
+  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const previousStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const storageMap = new Map();
+  storageMap.set("pi-enh-plugin-composer-draft-cache", "true");
+  const storage = {
+    get length() { return storageMap.size; },
+    key(i) { return Array.from(storageMap.keys())[i] ?? null; },
+    getItem(k) { return storageMap.get(String(k)) ?? null; },
+    setItem(k, v) { storageMap.set(String(k), String(v)); },
+    removeItem(k) { storageMap.delete(String(k)); },
+  };
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: {
+      location: { origin: "http://127.0.0.1:30141", search: "" },
+      sessionStorage: storage,
+      addEventListener() {},
+      removeEventListener() {},
+    },
+  });
+
+  try {
+    const draftStoreMod = await jiti.import("@/lib/draft-store.ts");
+    const refTarget = { id: "sess-ref-1", title: "Referenced Session", cwd: "/proj/a" };
+    const key = "new:tab-1:/proj/a";
+    draftStoreMod.clearDraft(key);
+    draftStoreMod.setDraft(key, { value: "", images: [], references: [refTarget] });
+    assert.equal(draftStoreMod.persistDraftNow(key), true, "reference-only draft must persist cleanly");
+
+    const rawStored = JSON.parse(storage.getItem("pi-enh-composer-draft-v3:" + encodeURIComponent(key)));
+    assert.deepEqual(rawStored.references, [refTarget]);
+
+    const restoredScoped = draftStoreMod.getDraft("new:tab-2:/proj/a");
+    assert.deepEqual(restoredScoped?.references, [refTarget]);
+
+    const { createImperativeComposerHelpers } = await jiti.import("./chat-input/chatInputImperativeOps.ts");
+    const attachedRefs = { current: [refTarget] };
+    const valueRef = { current: "hello" };
+    const attachedImagesRef = { current: [] };
+    const attachedFilesRef = { current: [] };
+    const ops = createImperativeComposerHelpers({
+      textareaRef: { current: null },
+      valueRef,
+      value: "hello",
+      draftKeyRef: { current: "sess-op-1" },
+      attachedImagesRef,
+      attachedFilesRef,
+      attachedReferencesRef: attachedRefs,
+      buildCurrentDraft: (overrides = {}) => ({
+        value: "value" in overrides ? (overrides.value ?? "") : valueRef.current,
+        images: "images" in overrides ? (overrides.images ?? []) : [],
+        ...("files" in overrides ? (overrides.files?.length ? { files: overrides.files } : {}) : {}),
+        ...("references" in overrides ? (overrides.references?.length ? { references: overrides.references } : {}) : { references: attachedRefs.current }),
+      }),
+      pendingImageCountRef: { current: 0 },
+      draftHydrationPromiseRef: { current: Promise.resolve() },
+      pendingImageOwnersRef: { current: new Set() },
+      pendingImagesForOwner: () => 0,
+      setValue() {},
+      setAtQuery() {},
+      setHistoryMenuOpen() {},
+      setAttachedImages() {},
+      setAttachedFiles() {},
+      setAttachedReferences() {},
+      consumeDocumentFiles() {},
+      processImageFiles: async () => false,
+    });
+    assert.equal(ops.appendAttachedImage({
+      data: Buffer.from("tiny-png").toString("base64"),
+      mimeType: "image/png",
+    }), true);
+    assert.deepEqual(draftStoreMod.getDraft("sess-op-1")?.references, [refTarget]);
+    draftStoreMod.clearDraft(key);
+    draftStoreMod.clearDraft("new:tab-2:/proj/a");
+    draftStoreMod.clearDraft("sess-op-1");
+  } finally {
+    if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+    else delete globalThis.window;
+    if (previousStorage) Object.defineProperty(globalThis, "localStorage", previousStorage);
+    else delete globalThis.localStorage;
+  }
+});
+
+test("ComposerQueue menu uses delete icon and two-step confirmation; ChatWindow drop respects composer-file-paste preference", () => {
+  const queueSrc = readFileSync(new URL("./ComposerQueue.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(queueSrc, /关闭排队/);
+  assert.match(queueSrc, /<QueueIcon kind="delete" \/>\s*\{menuConfirmDelete \? "确认删除排队消息" : "删除排队消息"\}/);
+
+  const swarmStatsSrc = readFileSync(new URL("./chat-window/useChatWindowSwarmAndStats.ts", import.meta.url), "utf8");
+  assert.match(swarmStatsSrc, /isComposerFilePasteEnabled\(\)/);
+  assert.match(swarmStatsSrc, /file\.type\.startsWith\("image\/"\)/);
+});
+
+test("processAgentSessionEvent connected does not mark rpcPromptPendingRef solely from !isStreaming and useSessionReconciliation guards sessionPending", async () => {
+  const { processAgentSessionEvent } = await jiti.import("../hooks/use-agent-session/processAgentEvent.ts");
+  const rpcPromptPendingRef = { current: false };
+  const ctx = {
+    sessionIdRef: { current: "sess-conn" },
+    nativeTaskClockRef: { current: null },
+    optimisticUserMessageRef: { current: null },
+    extensionUiRevisionRef: { current: 0 },
+    agentStateRevisionRef: { current: 0 },
+    notifiedPromptRunIdRef: { current: 0 },
+    rememberConsumedQueueRequest: () => {},
+    stopRequestedRef: { current: false },
+    executionEngine: "pi",
+    observeNativeTaskStart: () => {},
+    recordNativeTaskTiming: () => {},
+    syncLiveModel: () => {},
+    scheduleEventStreamClose: () => {},
+    notifyPromptStage: () => false,
+    reconcileAgentState: async () => {},
+    setRetryInfo: () => {},
+    setIsCompacting: () => {},
+    settleUiStage: () => false,
+    setContextUsage: () => {},
+    setData: () => {},
+    loadSession: async () => null,
+    sseConnectedOnceRef: { current: "sess-conn" },
+    refreshPromptInbox: async () => {},
+    setWebCardsRevision: () => {},
+    dispatch: () => {},
+    agentRunningRef: { current: false },
+    sdkAgentActiveRef: { current: false },
+    rpcPromptPendingRef,
+    setAgentRunning: () => {},
+    setAgentPhase: () => {},
+    cancelEventStreamGrace: () => {},
+    setExtensionDialogs: () => {},
+    setExtensionCustomUis: () => {},
+    assistantRunIdentityRef: { current: null },
+    dataRef: { current: null },
+    activeLeafIdRef: { current: null },
+    promptRunIdRef: { current: 1 },
+  };
+  processAgentSessionEvent({ type: "connected", isRunning: true, isStreaming: false }, ctx);
+  assert.equal(rpcPromptPendingRef.current, false, "non-streaming connected snapshot must not assume rpcPromptPendingRef");
+
+  const reconSrc = readFileSync(new URL("../hooks/use-agent-session/useSessionReconciliation.ts", import.meta.url), "utf8");
+  const hookSrc = readFileSync(new URL("../hooks/useAgentSession.ts", import.meta.url), "utf8");
+  assert.match(hookSrc, /sessionPending:\s*isPendingLocalOnly/);
+  assert.match(reconSrc, /sessionPending\?: boolean/);
+  assert.doesNotMatch(reconSrc, /!state\.isStreaming/);
+  assert.doesNotMatch(hookSrc, /!liveState\?\.isStreaming/);
+});
+
+test("ModelSelector keeps filter input visible above threshold without auto-focusing or triggering soft keyboard", () => {
+  const selectorSrc = readFileSync(new URL("./ModelSelector.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(selectorSrc, /\bautoFocus\b/);
+  assert.match(selectorSrc, /placeholder=\{t\("chat\.filterModels"\)\}/);
+  assert.doesNotMatch(selectorSrc, /autoFocus=\{!isMobile\}/);
+});
+
+test("extractSlashQuery triggers with existing text and preserves prefix on apply", async () => {
+  const { createJiti } = await import("jiti");
+  const jiti = createJiti(import.meta.url, { alias: { "@": new URL("..", import.meta.url).pathname } });
+  const { extractSlashQuery, applySlashCommandToValue } = await jiti.import("./chat-input/chat-input-helpers.tsx");
+  assert.deepEqual(extractSlashQuery("/swa"), { start: 0, query: "swa" });
+  assert.deepEqual(extractSlashQuery("／"), { start: 0, query: "" });
+  assert.deepEqual(extractSlashQuery("你好 /swa"), { start: 3, query: "swa" });
+  assert.deepEqual(extractSlashQuery("已有内容/"), { start: 4, query: "" });
+  assert.deepEqual(extractSlashQuery("第一行\n/comp"), { start: 4, query: "comp" });
+  assert.equal(extractSlashQuery("已有内容 /swarm "), null);
+  assert.equal(extractSlashQuery("http://10.0.0.2:30140/api"), null);
+  assert.equal(extractSlashQuery("components/ChatInput.tsx"), null);
+  assert.equal(extractSlashQuery("你好 /swa", true), null);
+  assert.equal(applySlashCommandToValue("/swa", "swarm"), "/swarm ");
+  assert.equal(applySlashCommandToValue("先分析一下 /swa", "swarm"), "先分析一下 /swarm ");
+  assert.equal(applySlashCommandToValue("先分析一下/swa", "swarm"), "先分析一下/swarm ");
 });

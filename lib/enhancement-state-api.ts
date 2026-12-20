@@ -1,7 +1,10 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { NextResponse } from "next/server";
+import { retryOnLockBusy } from "./lock-busy-retry";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { getMemberStateDir } from "./member-ui-state";
+import { resolveRequestWebUser } from "./web-users";
 import {
   isApiRequestAllowed,
   isApiRequestOriginAllowed,
@@ -9,6 +12,7 @@ import {
 } from "./request-security";
 import {
   createStateStore,
+  getSharedStateStore,
   type EnhancementStateCommitResult,
   type EnhancementStateReadResult,
   type EnhancementStateStoreInstance,
@@ -443,8 +447,18 @@ export function validateEnhancementOperation(op: unknown): string | null {
  * Any client-supplied instance/path selector is ignored so instances never cross-contaminate
  * and every GET reads the latest committed journal state from disk without writing.
  */
-export function createEnhancementStateStore(): EnhancementStateStoreInstance {
-  return createStateStore({ agentDir: getAgentDir() });
+export function resolveEnhancementStateAgentDir(request?: Request): string {
+  if (request) {
+    const user = resolveRequestWebUser(request);
+    if (user && user.role === "member") {
+      return getMemberStateDir(user.username);
+    }
+  }
+  return getAgentDir();
+}
+
+export function createEnhancementStateStore(agentDir = getAgentDir()): EnhancementStateStoreInstance {
+  return createStateStore({ agentDir });
 }
 
 export function getEnhancementStatePresence(agentDir = getAgentDir()): EnhancementStatePresence {
@@ -454,14 +468,16 @@ export function getEnhancementStatePresence(agentDir = getAgentDir()): Enhanceme
   return hasJournal || hasCurrent ? "present" : "absent";
 }
 
-export function readEnhancementState(): EnhancementStateReadResult {
-  return createEnhancementStateStore().read();
+export function readEnhancementState(agentDir = getAgentDir()): EnhancementStateReadResult {
+  return getSharedStateStore({ agentDir }).read();
 }
 
 export async function commitEnhancementOperations(
   operations: unknown[],
+  agentDir = getAgentDir(),
 ): Promise<EnhancementStateCommitResult> {
-  const store = createEnhancementStateStore();
+  if (!existsSync(agentDir)) mkdirSync(agentDir, { recursive: true });
+  const store = createEnhancementStateStore(agentDir);
   return store.withLock(async () => {
     store.ensureInitializedFromLegacyLocked();
     return store.commitLocked(operations);
@@ -573,7 +589,8 @@ export async function handleEnhancementStateHead(request?: Request): Promise<Nex
     });
   }
 
-  const presence = getEnhancementStatePresence();
+  const agentDir = resolveEnhancementStateAgentDir(request);
+  const presence = getEnhancementStatePresence(agentDir);
   return new NextResponse(null, {
     status: 200,
     headers: {
@@ -591,8 +608,26 @@ export async function handleEnhancementStateGet(request?: Request): Promise<Next
     );
   }
 
+  const user = request ? resolveRequestWebUser(request) : null;
+  const agentDir = user && user.role === "member" ? getMemberStateDir(user.username) : getAgentDir();
+  if (user && user.role === "member" && getEnhancementStatePresence(agentDir) === "absent") {
+    return jsonResponseWithNoStore(
+      {
+        ok: true,
+        revision: 0,
+        state: {
+          sessionTagsDefinitions: [],
+          sessionTagMappings: {},
+          sessionColors: {},
+          enhancementSettingsByClient: {},
+        },
+        storageVersion: 1,
+      },
+      200,
+    );
+  }
   try {
-    const result = readEnhancementState();
+    const result = await retryOnLockBusy(() => readEnhancementState(agentDir));
     return jsonResponseWithNoStore(
       {
         ok: true,
@@ -770,7 +805,9 @@ export async function handleEnhancementStateOperationsPost(request: Request): Pr
   }
 
   try {
-    const commitResult = await commitEnhancementOperations(bodyRecord.operations);
+    const operations = bodyRecord.operations;
+    const agentDir = resolveEnhancementStateAgentDir(request);
+    const commitResult = await retryOnLockBusy(() => commitEnhancementOperations(operations, agentDir));
     return jsonResponseWithNoStore(
       {
         ok: true,

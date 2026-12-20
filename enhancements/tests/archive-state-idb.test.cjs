@@ -4,9 +4,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
+const { createJiti } = require('jiti');
 
-const source = fs.readFileSync(path.join(__dirname, '../modules/02-plugin-registry-and-settings-schema.js'), 'utf8');
+const source = fs.readFileSync(path.join(__dirname, '../../lib/sidebar/archive-idb.ts'), 'utf8');
 function sourcePart(start, end) {
   const from = source.indexOf(start);
   const to = source.indexOf(end, from + start.length);
@@ -14,10 +14,10 @@ function sourcePart(start, end) {
   return source.slice(from, to);
 }
 
-const archiveRuntime = sourcePart(
-  '  function normalizeArchivedEntry(item) {',
-  '  let pendingPersistArchivedTimer = null;',
-).replace('  void refreshArchiveStateCache();', '');
+const jiti = createJiti(__filename, { tsconfigPaths: true });
+const { createArchiveIdbRuntime } = jiti(
+  path.join(__dirname, '../../lib/sidebar/archive-idb.ts'),
+);
 
 function clone(value) {
   return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
@@ -108,21 +108,22 @@ function fakeStorage(initial = {}) {
   };
 }
 
-function createArchiveContext(indexedDB = fakeIndexedDb(), storage = fakeStorage(), fetch = null) {
+function createArchiveContext(indexedDB = fakeIndexedDb(), storage = fakeStorage(), fetch = null, BroadcastChannelType = undefined) {
+  const events = [];
   const window = {
     indexedDB,
     fetch,
     addEventListener() {},
-    dispatchEvent() {},
+    dispatchEvent(event) { events.push(event.type); },
   };
-  const context = vm.createContext({
+  const api = createArchiveIdbRuntime({
     window,
     localStorage: storage,
     document: { visibilityState: 'hidden', addEventListener() {} },
     CustomEvent: class CustomEvent { constructor(type) { this.type = type; } },
-    BroadcastChannel: undefined,
-    ARCHIVED_SESSION_STORAGE_KEY: 'pi-enh-session-archived',
-    ARCHIVED_REVISION_STORAGE_KEY: 'pi-enh-session-archived-rev',
+    BroadcastChannel: BroadcastChannelType,
+    archivedSessionStorageKey: 'pi-enh-session-archived',
+    archivedRevisionStorageKey: 'pi-enh-session-archived-rev',
     knownSessionTitles: new Map(),
     markSessionAsRecentlyArchived() {},
     unmarkSessionAsRecentlyArchived() {},
@@ -130,7 +131,7 @@ function createArchiveContext(indexedDB = fakeIndexedDb(), storage = fakeStorage
     unmarkSessionAsRecentlyRestored() {},
     getRecentlyRestoredArchivedIds() {
       try {
-        const parsed = JSON.parse(localStorage.getItem('pi-enh-recently-restored-archived-v1') || '{}');
+        const parsed = JSON.parse(storage.getItem('pi-enh-recently-restored-archived-v1') || '{}');
         return new Set(Object.entries(parsed)
           .filter(([, at]) => Date.now() - Number(at) < 120000)
           .map(([id]) => id));
@@ -138,23 +139,48 @@ function createArchiveContext(indexedDB = fakeIndexedDb(), storage = fakeStorage
         return new Set();
       }
     },
-    console: { error() {}, warn() {}, log() {} },
   });
-  vm.runInContext(
-    archiveRuntime + '\nthis.archiveApi = {' +
-      'readArchiveStateFresh, readStoredArchivedEntries, applyPendingArchiveIntents,' +
-      'beginPendingArchiveIntents, setPendingArchiveOutcome, clearPendingArchiveIntents,' +
-      'postArchiveOperations, retryPendingArchiveIntents, archiveSessions,' +
-      'performArchiveIntentMutation};',
-    context,
-    { filename: '02-plugin-registry-and-settings-schema.js#archive-state' },
-  );
-  return { context, api: context.archiveApi, window, storage, indexedDB };
+  return { context: { window }, api, window, storage, indexedDB, events };
 }
 
 function plain(value) {
   return JSON.parse(JSON.stringify(value));
 }
+
+test('unchanged archive reads do not repeatedly notify the panel', async () => {
+  const {api, events} = createArchiveContext();
+  const initial = await api.readArchiveStateFresh();
+  assert.equal(events.filter(e => e === 'pi-enh:archive-state-changed').length, 1);
+  for (let i = 0; i < 5; i++) await api.readArchiveStateFresh();
+  assert.equal(events.filter(e => e === 'pi-enh:archive-state-changed').length, 1);
+  api.markArchiveStateUnreadyForTest();
+  await api.readArchiveStateFresh();
+  assert.equal(events.filter(e => e === 'pi-enh:archive-state-changed').length, 2);
+  await api.beginPendingArchiveIntents([{id:'synthetic-event',action:'archive',entry:{id:'synthetic-event',name:'event',cwd:'',archivedAt:123}}], initial.generation);
+  assert.equal(events.filter(e => e === 'pi-enh:archive-state-changed').length, 3);
+});
+
+test('changed archive state still broadcasts to a second tab, including snapshot and pending changes', async () => {
+  const peers = new Set();
+  class Channel {
+    constructor() { peers.add(this); }
+    postMessage(data) { for (const peer of peers) if (peer !== this) queueMicrotask(() => peer.onmessage?.({data})); }
+  }
+  const db = fakeIndexedDb(), storage = fakeStorage();
+  const first = createArchiveContext(db,storage,null,Channel), second = createArchiveContext(db,storage,null,Channel);
+  const initial = await first.api.readArchiveStateFresh();
+  await second.api.readArchiveStateFresh();
+  const entry = {id:'synthetic-archived',name:'Archived',cwd:'',archivedAt:42};
+  const committed = await first.api.commitArchiveSnapshotAndBase(initial.generation,[entry],[entry],4);
+  assert.equal(committed.ok,true);
+  const waitFor = async (predicate) => { for (let i=0;i<50;i++) { if (predicate()) return; await new Promise(resolve=>setTimeout(resolve,1)); } assert.fail('cross-tab update not delivered'); };
+  await waitFor(() => second.api.getArchiveIntentStoreStatus()?.generation === committed.state.generation);
+  assert.equal(second.api.readStoredArchivedEntries()[0].id,entry.id);
+  const beforePending = await first.api.readArchiveStateFresh();
+  const begun = await first.api.beginPendingArchiveIntents([{id:'synthetic-pending',action:'archive',entry:{id:'synthetic-pending',name:'Pending',cwd:'',archivedAt:123}}],beforePending.generation);
+  await waitFor(() => second.api.getArchiveIntentStoreStatus()?.generation === begun.state.generation);
+  assert.equal(second.api.getArchiveIntentStoreStatus().operations[0].sessionId,'synthetic-pending');
+});
 
 test('IndexedDB serializes competing tabs and never reuses an operation identity', async () => {
   const db = fakeIndexedDb();
@@ -269,7 +295,7 @@ test('legacy snapshot, base, and pending intent migrate without deleting or rewr
 test('Pi batch archive component routes through the IndexedDB owner', async () => {
   const component = fs.readFileSync(path.join(__dirname, '../../components/SessionRowMenu.tsx'), 'utf8');
   assert.equal(component.includes('archiveSelectedSessions'), false);
-  assert.equal(component.includes('__PI_ENH_ARCHIVE_SESSIONS__'), true);
+  assert.equal(component.includes('archiveSessionsNative'), true);
 
   let remoteEntries = [];
   let revision = 0;
@@ -306,12 +332,12 @@ test('Pi batch archive component routes through the IndexedDB owner', async () =
 
 
 test('pending archive does not hide its session before authoritative snapshot commit', () => {
-  const start = source.indexOf('  async function performArchiveIntentMutation(inputSpecs) {');
+  const start = source.indexOf('  async function performArchiveIntentMutation(inputSpecs: any[])');
   const commit = source.indexOf('const committed = await commitArchiveSnapshotAndBase(', start);
-  const visibilityMarker = source.indexOf('markSessionAsRecentlyArchived(spec.id);', start);
+  const visibilityMarker = source.indexOf('markSessionAsRecentlyArchived?.(spec.id);', start);
   assert.ok(start >= 0 && commit > start);
   assert.ok(visibilityMarker > commit);
-  const pendingProjection = sourcePart('  function applyPendingArchiveIntents(entries) {', '  function readStoredArchivedEntries()');
+  const pendingProjection = sourcePart('  function applyPendingArchiveIntents(entries: ArchiveEntry[])', '  function readStoredArchivedEntries()');
   assert.equal(pendingProjection.includes('result.unshift(operation.entry)'), false);
 });
 
@@ -358,4 +384,66 @@ test('failed restore stays visible in the confirmed archive list and retry is GE
   assert.equal(state.operations.length, 1);
   assert.equal(state.operations[0].outcome, 'unknown');
   assert.equal(initial.snapshot.entries[0].id, entry.id);
+});
+
+
+test('unknown archive fence uses the same stable identity as the original POST and releases only its own intent', async () => {
+  const db = fakeIndexedDb(); let original; const calls=[];
+  const fetch = async (url, options={}) => {
+    calls.push([url,options.method || 'GET']);
+    if (url === '/api/models-config') return {ok:true, json:async()=>({providers:{},archivedSessions:[],archivedRevision:5})};
+    if (url === '/api/archive-operations') { original=JSON.parse(options.body).operations[0]; return {ok:false,status:503}; }
+    if (url === '/api/archive-intent-fence') { const body=JSON.parse(options.body); assert.equal(body.id,original.id); assert.equal(body.archivedAt,original.desired.archivedAt); return {ok:true,json:async()=>({ok:true,...body,current:null,revision:5})}; }
+    throw Error('unexpected path');
+  };
+  const {api,indexedDB}=createArchiveContext(db,fakeStorage(),fetch);
+  const attempted=await api.archiveSessions([{id:'session-a',name:'A',cwd:'/a',archivedAt:123}]);assert.equal(attempted.pending,true);
+  let state=plain(await api.readArchiveStateFresh());const op=state.operations[0];assert.equal(op.entry.archivedAt,original.desired.archivedAt);
+  // A second tab can hold a separate pending operation; preserve it byte-for-byte.
+  const record=indexedDB.records.get('archive');record.sequence++;record.generation++;record.operations.push({...clone(record.operations[0]),id:'session-b',sessionId:'session-b',operationId:'archive-intent-'+record.sequence,version:record.sequence,entry:{id:'session-b',name:'B',cwd:'/b',archivedAt:456}});indexedDB.records.set('archive',record);
+  state=plain(await api.readArchiveStateFresh());const other=clone(state.operations[1]);
+  const result=await api.fencePendingArchiveIntent('session-a',op.operationId);assert.equal(result.ok,true);
+  state=plain(await api.readArchiveStateFresh());assert.deepEqual(state.operations,[other]);
+  assert.equal(calls.filter(x=>x[0]==='/api/archive-operations').length,1);
+});
+
+test('fence receipt cannot clear a changed generation or a different intent', async () => {
+ const db=fakeIndexedDb();let api;
+ const fetch=async(url,options={})=>{
+  if(url==='/api/models-config')return {ok:true,json:async()=>({providers:{},archivedSessions:[],archivedRevision:0})};
+  if(url==='/api/archive-operations')return {ok:false,status:503};
+  if(url==='/api/archive-intent-fence'){const body=JSON.parse(options.body);const record=db.records.get('archive');record.generation++;db.records.set('archive',record);return {ok:true,json:async()=>({ok:true,...body,current:null,revision:0})};}
+  throw Error('unexpected');
+ };
+ ({api}=createArchiveContext(db,fakeStorage(),fetch));await api.archiveSessions([{id:'session-a',name:'A',cwd:'',archivedAt:123}]);
+ let state=plain(await api.readArchiveStateFresh());assert.equal((await api.fencePendingArchiveIntent('session-a','wrong-id')).ok,false);
+ assert.equal((await api.fencePendingArchiveIntent('session-a',state.operations[0].operationId)).ok,false);
+ state=plain(await api.readArchiveStateFresh());assert.equal(state.operations.length,1);assert.equal(state.operations[0].outcome,'unknown');
+});
+
+test('recovery capability is shown only for the identity the server confirms', async () => {
+  const calls=[];
+  const {api}=createArchiveContext(fakeIndexedDb(),fakeStorage(),async (url,options={})=>{
+    calls.push({url,options});const u=new URL(url,'http://fixture');
+    return {ok:true,json:async()=>({available:u.searchParams.get('id')==='target' && u.searchParams.get('archivedAt')==='123'})};
+  });
+  assert.equal(await api.archiveFenceCapability('other',123),false);
+  assert.equal(await api.archiveFenceCapability('target',124),false);
+  assert.equal(await api.archiveFenceCapability('target',123),true);
+  assert(calls.every(x=>x.options.cache==='no-store'));
+});
+
+test('a nonempty authoritative archive receipt preserves the unknown intent and snapshot', async () => {
+  const entry={id:'session-a',name:'A',cwd:'',archivedAt:123};
+  const fetch=async(url,options={})=>{
+    if(url==='/api/models-config')return {ok:true,json:async()=>({providers:{},archivedSessions:[],archivedRevision:0})};
+    if(url==='/api/archive-operations')return {ok:false,status:503};
+    if(url==='/api/archive-intent-fence'){const body=JSON.parse(options.body);return {ok:true,json:async()=>({ok:true,...body,current:entry,revision:3})};}
+    throw Error('unexpected');
+  };
+  const {api}=createArchiveContext(fakeIndexedDb(),fakeStorage(),fetch);
+  await api.archiveSessions([entry]);const before=plain(await api.readArchiveStateFresh());
+  const result=await api.fencePendingArchiveIntent(entry.id,before.operations[0].operationId);
+  const after=plain(await api.readArchiveStateFresh());
+  assert.equal(result.ok,false);assert.deepEqual(after.operations,before.operations);assert.deepEqual(after.snapshot,before.snapshot);assert.equal(after.generation,before.generation);
 });

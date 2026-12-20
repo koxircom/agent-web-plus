@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { retryOnLockBusy } from "@/lib/lock-busy-retry";
 import {
   ModelsConfigConflictError,
   ModelsConfigReadError,
@@ -6,6 +7,7 @@ import {
   readModelsConfig,
   writeModelsConfig,
 } from "@/lib/models-config-store";
+import { invalidateModelsCache } from "@/lib/models-cache";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";
@@ -51,7 +53,10 @@ export async function PUT(req: Request) {
   }
 
   try {
-    writeModelsConfig(body, undefined, { protectArchive: true });
+    await retryOnLockBusy(() => {
+      writeModelsConfig(body, undefined, { protectArchive: true });
+    });
+    invalidateModelsCache();
     return NextResponse.json({ success: true });
   } catch (error) {
     if (error instanceof ModelsConfigConflictError) {

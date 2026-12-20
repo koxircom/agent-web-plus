@@ -378,7 +378,8 @@ export function editMcpConfigFile<T>(
       let text: string | undefined;
       let existingMode: number | undefined;
       if (read.ok) {
-        text = read.text;
+        // A leading byte-order mark is dropped, as the SDK's editMcpServers() drops it.
+        text = read.text.replace(/^\uFEFF/, "");
         existingMode = read.mode;
       } else if (read.code !== "ENOENT") {
         throw new McpConfigWriteError(read.reason, resolved.path, `${resolved.path}: ${read.error}`);

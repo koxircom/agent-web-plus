@@ -3,3 +3,17 @@ node_modules/
 .env*
 .awp-wsl-forward/
 *.log
+
+__pycache__/
+*.pyc
+/qa/
+tmp/
+node_modules
+tsconfig.tsbuildinfo
+scripts/qa/.quality-runs/
+*.key
+test-results/
+.awp-deploy-meta.json
+output/
+*.tsbuildinfo
+coverage/

@@ -2,6 +2,9 @@ import { codexBridgeJson } from "@/lib/execution-engines/codex-bridge-client";
 import { codexConnectionIdentity } from "@/lib/execution-engine-settings";
 import { codexBridgeConnectionIdentity } from "@/lib/execution-engines/codex-bridge-client";
 import { inspectCodexCompatibility, CodexCompatibilityError } from "@/lib/execution-engines/codex-compatibility";
+import { isNativeCodexPreferred } from "@/lib/execution-engines/codex-native-settings";
+import { probeNativeCodexEnvironment } from "@/lib/execution-engines/codex-native-engine";
+import { codexProjects } from "@/lib/execution-engines/codex-engine";
 import { isApiRequestAllowed } from "@/lib/request-security";
 export const dynamic = "force-dynamic";
 export async function POST(request: Request) {
@@ -10,6 +13,18 @@ export async function POST(request: Request) {
     const rawConnectionId = new URL(request.url).searchParams.get("connectionId");
     if (rawConnectionId !== null && !rawConnectionId.trim()) return Response.json({ connected: false, projects: [], error: "connectionId 无效" }, { status: 400 });
     const connectionId = rawConnectionId || undefined;
+    if (!connectionId && (await isNativeCodexPreferred(connectionId))) {
+      const [status, projects] = await Promise.all([
+        probeNativeCodexEnvironment(false),
+        codexProjects(undefined),
+      ]);
+      return Response.json({
+        connected: status.installed && status.authenticated,
+        mode: "native",
+        projects,
+        ...(status.authReason ? { error: status.authReason } : {}),
+      });
+    }
     const connectionIdentity = connectionId ? await codexBridgeConnectionIdentity(connectionId) : await codexConnectionIdentity();
     const read = async (path: string) => {
       try { return await codexBridgeJson(path, undefined, { connectionIdentity, ...(connectionId ? { connectionId } : {}) }); }

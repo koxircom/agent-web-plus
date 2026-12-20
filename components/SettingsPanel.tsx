@@ -17,7 +17,9 @@ import dynamic from "next/dynamic";
 import { useI18n } from "@/hooks/useI18n";
 import { useTheme } from "@/hooks/useTheme";
 import { useIsMobile } from "@/hooks/useIsMobile";
+import { useLiquidGlassMenu } from "@/hooks/useLiquidGlassMenu";
 import { THEME_OPTIONS } from "@/lib/theme";
+import { hasEngineCapability, type ExecutionEngine } from "@/lib/execution-engine-capabilities";
 import { ThemeIcon } from "./ThemeIcon";
 import {
   CHAT_CONTENT_WIDTH_DEFAULT,
@@ -42,6 +44,9 @@ import {
 } from "@/lib/thinking-expansion-preference";
 import { setupPushSubscription } from "@/lib/push-client";
 import { ConfigButton, ConfigSwitch } from "./SettingsUi";
+import { HttpProxyForm } from "./HttpProxyForm";
+import { SETTINGS_BUILTIN_TOOLS } from "@/lib/tool-presets";
+import { NOTICE_SETTING_KEYS, type NoticeSettingKey, type NoticeSettings } from "@/lib/transcript-notices";
 import { SettingsGroup } from "./SettingsGroup";
 import {
   readInitialSettingsLayout,
@@ -66,11 +71,33 @@ import {
   LEGACY_SETTINGS_EXTENSIONS,
   isExtensionEnabled,
   isSettingsPluginEnabled,
-  type SettingsExtensionDefinition,
 } from "@/lib/settings-extensions";
-import { IsolatedSettingsHost } from "./IsolatedSettingsHost";
 import { CodexArchivedPanel } from "./CodexArchivedPanel";
+import { GeneralMaintenanceSection } from "./settings/GeneralMaintenanceSection";
+import { ChangePasswordForm } from "./settings/ChangePasswordForm";
+import { NotificationsSettingsPanel } from "./settings/NotificationsSettingsPanel";
+import { TagsSettingsPanel } from "./settings/TagsSettingsPanel";
 import { focusModalPanel, listenForPanelEscape } from "@/lib/stacked-dialog";
+import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
+import {
+  loadModelsConfig,
+  loadSkillsConfig,
+  loadAgentsConfig,
+  loadPluginsConfig,
+  loadMcpConfig,
+  loadExecutionEngineSettings,
+  loadCollaborationSettings, loadLearningSettings,
+  loadUsersSettings,
+  loadLspPolicySection,
+  preloadSettingsSection,
+  SettingsSectionIcon,
+} from "./SettingsSectionMeta";
+import {
+  invalidateSettingsPrefetch,
+  prefetchModelsTabData,
+  prefetchPluginsTabData,
+  prefetchSkillsTabData,
+} from "@/lib/settings-tab-prefetch";
 
 function SettingsSectionLoading({ section, error, retry }: {
   section: SettingsSection;
@@ -78,12 +105,22 @@ function SettingsSectionLoading({ section, error, retry }: {
   retry?: () => void;
 }) {
   const { t } = useI18n();
-  const labels = { models: t("common.models"), skills: t("common.skills"), agents: t("common.agents"), plugins: t("common.plugins"), mcp: t("settings.mcp"), "execution-engine": "执行引擎", collaboration: "协作接力" };
+  const labels = {
+    models: t("common.models"),
+    skills: t("common.skills"),
+    agents: t("common.agents"),
+    plugins: t("common.plugins"),
+    mcp: t("settings.mcp"),
+    "execution-engine": t("settings.executionEngine"),
+    collaboration: t("settings.collaboration"),
+    notifications: t("settings.notifications"),
+    tags: t("settings.tags"),
+  };
   return (
     <div className="settings-section-loading" role={error ? "alert" : "status"} aria-busy={!error}>
       <h2>{labels[section as keyof typeof labels]}</h2>
-      <p>{error ? "此设置页加载失败，请重试。" : t("i18n.loading")}</p>
-      {error ? <ConfigButton onClick={retry}>重试加载</ConfigButton> : (
+      <p>{error ? t("settings.loadSectionFailed") : t("i18n.loading")}</p>
+      {error ? <ConfigButton onClick={retry}>{t("settings.retryLoad")}</ConfigButton> : (
         <div className="settings-loading-skeleton" aria-hidden="true">
           <div /><div /><div />
         </div>
@@ -92,13 +129,6 @@ function SettingsSectionLoading({ section, error, retry }: {
   );
 }
 
-const loadModelsConfig = () => import("./ModelsConfig").then((module) => module.ModelsConfig);
-const loadSkillsConfig = () => import("./SkillsConfig").then((module) => module.SkillsConfig);
-const loadAgentsConfig = () => import("./AgentsConfig").then((module) => module.AgentsConfig);
-const loadPluginsConfig = () => import("./PluginsConfig").then((module) => module.PluginsConfig);
-const loadMcpConfig = () => import("./McpConfig").then((module) => module.McpConfig);
-const loadExecutionEngineSettings = () => import("./ExecutionEngineSettings").then((module) => module.ExecutionEngineSettings);
-const loadCollaborationSettings = () => import("./CollaborationSettings").then((module) => module.CollaborationSettings);
 const ModelsConfig = dynamic(loadModelsConfig, { loading: (props) => <SettingsSectionLoading section="models" {...props} /> });
 const SkillsConfig = dynamic(loadSkillsConfig, { loading: (props) => <SettingsSectionLoading section="skills" {...props} /> });
 const AgentsConfig = dynamic(loadAgentsConfig, { loading: (props) => <SettingsSectionLoading section="agents" {...props} /> });
@@ -106,16 +136,17 @@ const PluginsConfig = dynamic(loadPluginsConfig, { loading: (props) => <Settings
 const McpConfig = dynamic(loadMcpConfig, { loading: (props) => <SettingsSectionLoading section="mcp" {...props} /> });
 const ExecutionEngineSettings = dynamic(loadExecutionEngineSettings, { loading: (props) => <SettingsSectionLoading section="execution-engine" {...props} /> });
 const CollaborationSettings = dynamic(loadCollaborationSettings, { loading: (props) => <SettingsSectionLoading section="collaboration" {...props} /> });
+const LearningSettings = dynamic(loadLearningSettings, { loading: (props) => <SettingsSectionLoading section="learning" {...props} /> });
+const UsersSettingsPanel = dynamic(loadUsersSettings, { ssr: false });
+const LspPolicySection = dynamic(loadLspPolicySection, { ssr: false });
+const OmpCapabilitiesSection = dynamic(() => import("./settings/OmpCapabilitiesSection").then((m) => ({ default: m.OmpCapabilitiesSection })), { ssr: false });
+const EnhancementsSettingsTab = dynamic(() => import("./settings/EnhancementsSettingsTab").then((m) => ({ default: m.EnhancementsSettingsTab })), { ssr: false });
+const PiArchivedSessionsTab = dynamic(() => import("./settings/PiArchivedSessionsTab").then((m) => ({ default: m.PiArchivedSessionsTab })), { ssr: false });
+const UsageDashboardTab = dynamic(() => import("./settings/UsageDashboardTab").then((m) => ({ default: m.UsageDashboardTab })), { ssr: false });
 
-const sectionLoaders = { models: loadModelsConfig, skills: loadSkillsConfig, agents: loadAgentsConfig, plugins: loadPluginsConfig, mcp: loadMcpConfig, "execution-engine": loadExecutionEngineSettings, collaboration: loadCollaborationSettings };
-export function preloadSettingsSection(section: SettingsSection) {
-  const loader = sectionLoaders[section as keyof typeof sectionLoaders];
-  // Warm only the hovered/focused code chunk; no component/data request is mounted.
-  if (loader) void loader().catch(() => {});
-}
 
 interface Props {
-  browserTabContext?: { cwd: string | null; engine: "pi" | "codex" };
+  browserTabContext?: { cwd: string | null; engine: ExecutionEngine };
   resolveReturnFocus?: (opener: Element) => Element | null;
   cwd: string | null;
   sessionId: string | null;
@@ -126,44 +157,14 @@ interface Props {
   onQuoteSelectionChange: (enabled: boolean) => void;
   explorerVisible: boolean;
   onExplorerVisibilityChange: (visible: boolean) => void;
+  topbarGitVisible?: boolean;
+  onTopbarGitVisibilityChange?: (visible: boolean) => void;
   /** The page's trust status for `cwd`; Settings › MCP reloads when it changes. */
   projectTrust?: ProjectTrustStatus | null;
   /** Opens the page's trust dialog for `cwd`. */
   onOpenTrustDialog?: () => void;
   /** Settings › MCP changed `cwd`'s project trust. */
   onProjectTrustChanged?: (cwd: string, status: ProjectTrustStatus) => void;
-}
-
-export function SettingsSectionIcon({ section, size = 16, strokeWidth = 1.8 }: { section: SettingsSection; size?: number; strokeWidth?: number }) {
-  const common = {
-    width: size,
-    height: size,
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth,
-    strokeLinecap: "round" as const,
-    strokeLinejoin: "round" as const,
-    "aria-hidden": true,
-    className: "settings-section-icon",
-  };
-
-  if (section === "help") return <svg {...common}><circle cx="12" cy="12" r="9" /><path d="M9.5 9a2.5 2.5 0 0 1 5 0c0 2-2.5 2-2.5 4M12 16h.01" /></svg>;
-  if (section === "general") return <svg {...common}><path d="M20 7h-9M14 17H5" /><circle cx="7" cy="7" r="3" /><circle cx="17" cy="17" r="3" /></svg>;
-  if (section === "browser-tab") return <svg {...common}><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 9h18M7 6.5h.01M10 6.5h.01" /></svg>;
-  if (section === "models") return <svg {...common}><rect x="4" y="4" width="16" height="16" rx="2" /><rect x="9" y="9" width="6" height="6" /><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 15h3M1 9h3M1 15h3" /></svg>;
-  if (section === "skills") return <svg {...common}><path d="m12 2-10 5 10 5 10-5-10-5Z" /><path d="m2 12 10 5 10-5M2 17l10 5 10-5" /></svg>;
-  if (section === "agents") return <svg {...common} className="settings-section-icon is-agent"><rect x="5" y="7" width="14" height="11" rx="2" /><path d="M9 11h.01M15 11h.01M9 15h6M12 7V4M10 4h4" /></svg>;
-  if (section === "plugins") return <svg {...common}><path d="M9 7V2M15 7V2M6 13V8a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v5a6 6 0 0 1-12 0ZM12 19v3" /></svg>;
-  if (section === "mcp") return <svg {...common}><rect x="3" y="3" width="18" height="7" rx="2" /><rect x="3" y="14" width="18" height="7" rx="2" /><path d="M7 6.5h.01M7 17.5h.01M11 6.5h6M11 17.5h6" /></svg>;
-  if (section === "execution-engine") return <svg {...common}><rect x="3" y="4" width="7" height="6" rx="1.5" /><rect x="14" y="14" width="7" height="6" rx="1.5" /><path d="M10 7h3a2 2 0 0 1 2 2v5M14 17h-3a2 2 0 0 1-2-2v-5" /></svg>;
-  if (section === "collaboration") return <svg {...common}><path d="M17 3v4a2 2 0 0 1-2 2H5M9 5 5 9l4 4M7 21v-4a2 2 0 0 1 2-2h10M15 19l4-4-4-4" /></svg>;
-  if (section === "enhancements") return <svg {...common}><path d="M12 2v4m0 12v4M2 12h4m12 0h4m-3.5-6.5 2.5-2.5m-15 15 2.5-2.5m0-10-2.5-2.5m15 15-2.5-2.5" /><circle cx="12" cy="12" r="4" /></svg>;
-  if (section === "notifications") return <svg {...common}><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" /><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" /></svg>;
-  if (section === "archived") return <svg {...common}><rect width="20" height="5" x="2" y="3" rx="1" /><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" /><path d="M10 12h4" /></svg>;
-  if (section === "usage") return <svg {...common}><path d="M3 3v18h18" /><path d="m19 9-5 5-4-4-3 3" /></svg>;
-  if (section === "tags") return <svg {...common}><path d="m12 2 8 8-9.5 9.5a2.12 2.12 0 0 1-3 0l-5-5a2.12 2.12 0 0 1 0-3L12 2Z" /><circle cx="16" cy="6" r="1.5" /></svg>;
-  return <svg {...common}><circle cx="12" cy="12" r="9" /></svg>;
 }
 
 interface NavGroupDef {
@@ -181,7 +182,7 @@ const SETTINGS_NAV_GROUPS: readonly NavGroupDef[] = [
   {
     id: "agent",
     titleKey: "settings.groupAgents",
-    sectionIds: ["models", "skills", "agents", "plugins", "mcp", "execution-engine", "collaboration", "enhancements"],
+    sectionIds: ["models", "skills", "agents", "plugins", "mcp", "execution-engine", "collaboration", "learning", "enhancements"],
   },
   {
     id: "data",
@@ -231,18 +232,31 @@ interface SettingsHostContextProps {
   sessionId: string | null;
 }
 
-function MaintenanceHost(props: SettingsHostContextProps) {
-  return <IsolatedSettingsHost {...props} id="maintenance" sectionId="general"
-    className="settings-general-maintenance-host settings-extension-host" hideWhenEmpty />;
+function MaintenanceHost(_props: SettingsHostContextProps) {
+  return <GeneralMaintenanceSection />;
 }
 
 const subscribeSettingsPreferences = (listener: () => void) =>
   settingsExtensionRegistry.subscribePreferences(listener);
 const readDashboardPreference = () => isSettingsPluginEnabled("general-settings-dashboard");
 
+type QueueMode = "one-at-a-time" | "all";
+type QueueModes = { steeringMode: QueueMode; followUpMode: QueueMode };
+const QUEUE_MODE_SETTINGS = [
+  ["steeringMode", "settings.steeringMode"],
+  ["followUpMode", "settings.followUpMode"],
+] as const;
+const QUEUE_MODES = [
+  ["one-at-a-time", "settings.queueModeOneAtATime"],
+  ["all", "settings.queueModeAll"],
+] as const;
+const MEMBER_ALLOWED_SETTINGS_SECTIONS = new Set<string>(["general", "help", "tags", "archived", "usage"]);
+
 function GeneralSettings({
   explorerVisible,
   onExplorerVisibilityChange,
+  topbarGitVisible = false,
+  onTopbarGitVisibilityChange,
   sessionId,
   onSessionReloaded,
   quoteSelectionEnabled,
@@ -251,13 +265,15 @@ function GeneralSettings({
   activateSection,
   availableSections,
   cwd,
-}: Pick<Props, "sessionId" | "onSessionReloaded" | "quoteSelectionEnabled" | "onQuoteSelectionChange" | "explorerVisible" | "onExplorerVisibilityChange"> & {
+}: Pick<Props, "sessionId" | "onSessionReloaded" | "quoteSelectionEnabled" | "onQuoteSelectionChange" | "explorerVisible" | "onExplorerVisibilityChange" | "topbarGitVisible" | "onTopbarGitVisibilityChange"> & {
   onClose: () => void;
   activateSection: (id: string) => boolean;
   availableSections: readonly string[];
   cwd: string | null;
 }) {
   const { locale, setLocale, supportedLocales, t } = useI18n();
+  const webUserCaps = useWebUserCapabilities();
+  const showAdminSettings = webUserCaps.loaded && webUserCaps.canManage;
   const { preference, setThemePreference } = useTheme();
   const dashboardEnabled = useSyncExternalStore(
     subscribeSettingsPreferences, readDashboardPreference, readDashboardPreference,
@@ -266,18 +282,43 @@ function GeneralSettings({
   const [shellSettings, setShellSettings] = useState<ToolSettingsResponse | null>(null);
   const [shellSaving, setShellSaving] = useState(false);
   const [shellError, setShellError] = useState<string | null>(null);
+  const [builtinToolsSaving, setBuiltinToolsSaving] = useState(false);
+  const [builtinToolsError, setBuiltinToolsError] = useState<string | null>(null);
+  const [notices, setNotices] = useState<NoticeSettings | null>(null);
+  const [noticeSaving, setNoticeSaving] = useState<NoticeSettingKey | null>(null);
+  const [noticesError, setNoticesError] = useState<string | null>(null);
   const [thinkingExpanded, setThinkingExpanded] = useState(false);
   const [pushRegistering, setPushRegistering] = useState(false);
   const [pushStatus, setPushStatus] = useState<{ kind: "ok" | "error"; message: string } | null>(null);
   const [webAuthEnabled, setWebAuthEnabled] = useState(false);
+  const [webAuthUser, setWebAuthUser] = useState<{
+    username: string;
+    displayName: string;
+    role: "admin" | "member";
+    isLegacyAdmin?: boolean;
+  } | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState("");
+  const [queueModes, setQueueModes] = useState<QueueModes | null>(null);
+  const [queueModesSaving, setQueueModesSaving] = useState(false);
+  const [queueModesError, setQueueModesError] = useState<string | null>(null);
 
   useEffect(() => {
     setThinkingExpanded(isThinkingExpandedByDefault());
     void fetch("/api/web-auth")
       .then((response) => response.ok ? response.json() : null)
-      .then((data: { enabled?: boolean } | null) => setWebAuthEnabled(data?.enabled === true))
+      .then((data: {
+        enabled?: boolean;
+        user?: {
+          username: string;
+          displayName: string;
+          role: "admin" | "member";
+          isLegacyAdmin?: boolean;
+        } | null;
+      } | null) => {
+        setWebAuthEnabled(data?.enabled === true);
+        setWebAuthUser(data?.user ?? null);
+      })
       .catch(() => {});
   }, []);
 
@@ -285,6 +326,7 @@ function GeneralSettings({
     setLoggingOut(true);
     setLogoutError("");
     try {
+      invalidateSettingsPrefetch();
       const response = await fetch("/api/web-auth", { method: "DELETE" });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       window.location.replace("/login");
@@ -296,6 +338,7 @@ function GeneralSettings({
   };
 
   useEffect(() => {
+    if (!showAdminSettings) return;
     let cancelled = false;
     void fetch("/api/tools/settings")
       .then(async (response) => {
@@ -307,7 +350,99 @@ function GeneralSettings({
         if (!cancelled) setShellError(cause instanceof Error ? cause.message : String(cause));
       });
     return () => { cancelled = true; };
-  }, []);
+  }, [showAdminSettings]);
+
+  useEffect(() => {
+    if (!showAdminSettings) return;
+    let cancelled = false;
+    void fetch("/api/queue-modes")
+      .then(async (response) => {
+        const data = await response.json() as QueueModes & { error?: string };
+        if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
+        if (!cancelled) setQueueModes({ steeringMode: data.steeringMode, followUpMode: data.followUpMode });
+      })
+      .catch((cause) => {
+        if (!cancelled) setQueueModesError(cause instanceof Error ? cause.message : String(cause));
+      });
+    return () => { cancelled = true; };
+  }, [showAdminSettings]);
+
+  useEffect(() => {
+    if (!showAdminSettings) return;
+    let cancelled = false;
+    void fetch("/api/notices")
+      .then(async (response) => {
+        const data = await response.json() as { notices?: NoticeSettings; error?: string };
+        if (!response.ok || !data.notices) throw new Error(data.error ?? `HTTP ${response.status}`);
+        if (!cancelled) setNotices(data.notices);
+      })
+      .catch((cause) => {
+        if (!cancelled) setNoticesError(cause instanceof Error ? cause.message : String(cause));
+      });
+    return () => { cancelled = true; };
+  }, [showAdminSettings]);
+
+  const toggleNotice = async (key: NoticeSettingKey, shown: boolean) => {
+    setNoticeSaving(key);
+    setNoticesError(null);
+    try {
+      const response = await fetch("/api/notices", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ key, shown }),
+      });
+      const data = await response.json() as { notices?: NoticeSettings; error?: string };
+      if (!response.ok || !data.notices) throw new Error(data.error ?? `HTTP ${response.status}`);
+      setNotices(data.notices);
+      if (sessionId && hasEngineCapability(sessionId, "supportsReload")) onSessionReloaded();
+    } catch (cause) {
+      setNoticesError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setNoticeSaving(null);
+    }
+  };
+
+  const toggleBuiltinTool = async (name: string, enabled: boolean) => {
+    if (!shellSettings || !Array.isArray(shellSettings.builtinTools)) return;
+    setBuiltinToolsSaving(true);
+    setBuiltinToolsError(null);
+    try {
+      const builtinTools = enabled
+        ? [...shellSettings.builtinTools, name]
+        : shellSettings.builtinTools.filter((tool) => tool !== name);
+      const response = await fetch("/api/tools/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ builtinTools }),
+      });
+      const data = await response.json() as ToolSettingsResponse & { error?: string };
+      if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
+      setShellSettings(data);
+    } catch (cause) {
+      setBuiltinToolsError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBuiltinToolsSaving(false);
+    }
+  };
+
+  const chooseQueueMode = async (key: keyof QueueModes, mode: QueueMode) => {
+    setQueueModesSaving(true);
+    setQueueModesError(null);
+    try {
+      const response = await fetch("/api/queue-modes", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ [key]: mode }),
+      });
+      const data = await response.json() as QueueModes & { error?: string };
+      if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
+      setQueueModes({ steeringMode: data.steeringMode, followUpMode: data.followUpMode });
+    } catch (cause) {
+      setQueueModesError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setQueueModesSaving(false);
+    }
+  };
 
   const togglePowerShell = async (enabled: boolean) => {
     setShellSaving(true);
@@ -321,7 +456,7 @@ function GeneralSettings({
       const data = await response.json() as ToolSettingsResponse & { error?: string };
       if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
       setShellSettings(data);
-      if (sessionId && !sessionId.startsWith("codex:")) {
+      if (sessionId && hasEngineCapability(sessionId, "supportsReload")) {
         await sendAgentCommand(sessionId, { type: "reload" });
         onSessionReloaded();
       }
@@ -361,7 +496,7 @@ function GeneralSettings({
       {/* 常规设置卡片 */}
       <SettingsGroup divided={false} className="settings-general-section settings-card" data-settings-area="appearance">
         <div className="settings-card-header">
-          <h3 className="settings-card-title">{t("settings.general")}</h3>
+          <h3 className="settings-card-title">{t("settings.appearanceAndLanguage")}</h3>
         </div>
         <div className="settings-card-body">
           {/* 原生语言选择 */}
@@ -425,6 +560,14 @@ function GeneralSettings({
           <SettingsRow label={t("settings.showFileExplorer")} isSwitch>
             <ConfigSwitch checked={explorerVisible} label={t("settings.showFileExplorer")} onChange={onExplorerVisibilityChange} />
           </SettingsRow>
+
+          <SettingsRow label={t("settings.showTopbarGitDelivery")} isSwitch>
+            <ConfigSwitch
+              checked={Boolean(topbarGitVisible)}
+              label={t("settings.showTopbarGitDelivery")}
+              onChange={(checked) => onTopbarGitVisibilityChange?.(checked)}
+            />
+          </SettingsRow>
         </div>
       </SettingsGroup>
 
@@ -481,6 +624,30 @@ function GeneralSettings({
               </label>
             </div>
             <div className="settings-row-control settings-chat-range-control">
+              <div
+                data-font-size-preview="true"
+                className="settings-font-size-preview"
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  padding: "10px 12px",
+                  marginBottom: 8,
+                  borderRadius: 10,
+                  background: "rgba(255, 255, 255, 0.035)",
+                  border: "1px solid rgba(255, 255, 255, 0.08)",
+                  fontFamily: "var(--font-sans)",
+                  fontSize: `${fontSize}px`,
+                  lineHeight: 1.65,
+                  letterSpacing: "-0.006em",
+                  color: "var(--text)",
+                  fontVariantNumeric: "tabular-nums",
+                  overflowWrap: "break-word",
+                }}
+              >
+                这是当前字号下的中文排版预览，搭配 English 与{" "}
+                <code className="markdown-inline-code">code_sample</code>{" "}
+                123.45。
+              </div>
               <div className="settings-chat-range-track">
                 <output htmlFor="settings-chat-content-font-size">{fontSize}px</output>
                 <ConfigButton
@@ -540,6 +707,33 @@ function GeneralSettings({
               />
             </div>
           </div>
+
+          {showAdminSettings && QUEUE_MODE_SETTINGS.map(([key, heading]) => (
+            <div key={key} className="settings-row" role="radiogroup" aria-label={t(heading)}>
+              <div className="settings-row-info">
+                <span className="settings-row-label">{t(heading)}</span>
+              </div>
+              <div className="settings-row-control">
+                <div className="settings-send-mode-options">
+                  {QUEUE_MODES.map(([mode, label]) => (
+                    <label key={mode} className="settings-send-mode-option">
+                      <input
+                        type="radio"
+                        name={key}
+                        value={mode}
+                        checked={queueModes?.[key] === mode}
+                        disabled={queueModes === null || queueModesSaving}
+                        onChange={() => void chooseQueueMode(key, mode)}
+                        className="sr-only"
+                      />
+                      <span className="settings-send-mode-label">{t(label)}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </div>
+          ))}
+          {showAdminSettings && queueModesError && <p role="alert" className="settings-general-error">{queueModesError}</p>}
         </div>
       </SettingsGroup>
 
@@ -549,7 +743,7 @@ function GeneralSettings({
           <h3 className="settings-card-title">{t("settings.systemPermissions")}</h3>
         </div>
         <div className="settings-card-body">
-          {shellSettings?.isWindows && (
+          {shellSettings?.isWindows && showAdminSettings && (
             <div className="settings-row is-switch-row" data-settings-area="shell">
               <div className="settings-row-info">
                 <span className="settings-row-label">{t("settings.shellTool")}</span>
@@ -592,8 +786,32 @@ function GeneralSettings({
               </button>
             </div>
           </div>
+        </div>
+      </SettingsGroup>
 
-          {webAuthEnabled && (
+      {/* 账号与密码卡片 */}
+      {webAuthEnabled && (
+        <SettingsGroup divided={false} className="settings-general-section settings-card" data-settings-area="account-security">
+          <div className="settings-card-header settings-account-card-header">
+            <h3 className="settings-card-title">{t("settings.accountSecurity")}</h3>
+            {webAuthUser && (
+              <span
+                className="settings-account-identity-badge"
+                title={`${webAuthUser.displayName} (@${webAuthUser.username})`}
+              >
+                {webAuthUser.displayName} · @{webAuthUser.username}
+              </span>
+            )}
+          </div>
+          <div className="settings-card-body">
+            <div className="settings-password-block" data-settings-area="change-password">
+              <div className="settings-row-info">
+                <span className="settings-row-label">{t("auth.changePassword")}</span>
+                <div className="settings-row-description">{t("auth.changePasswordDescription")}</div>
+              </div>
+              <ChangePasswordForm />
+            </div>
+
             <div className="settings-row" data-settings-area="signout">
               <div className="settings-row-info">
                 <span className="settings-row-label">{t("auth.logOut")}</span>
@@ -608,57 +826,135 @@ function GeneralSettings({
                 </ConfigButton>
               </div>
             </div>
-          )}
+          </div>
+        </SettingsGroup>
+      )}
+
+      {/* 内置工具粒度开关 */}
+      {showAdminSettings && shellSettings && Array.isArray(shellSettings.builtinTools) && (
+        <SettingsGroup divided={false} className="settings-general-section settings-card" data-settings-area="builtin-tools">
+          <div className="settings-card-header">
+            <h3 className="settings-card-title">{t("settings.builtinTools")}</h3>
+            <p id="settings-builtin-tools-description" className="settings-general-description">{t("settings.builtinToolsDescription")}</p>
+          </div>
+          <div className="settings-card-body">
+            <div className="settings-send-mode-options settings-builtin-tools" role="group" aria-label={t("settings.builtinTools")} aria-describedby="settings-builtin-tools-description">
+              {SETTINGS_BUILTIN_TOOLS.map((name) => (
+                <label key={name} className="settings-send-mode-option">
+                  <input
+                    type="checkbox"
+                    checked={shellSettings.builtinTools.includes(name)}
+                    disabled={builtinToolsSaving}
+                    onChange={(event) => void toggleBuiltinTool(name, event.target.checked)}
+                    className="sr-only"
+                  />
+                  <span className="settings-send-mode-label">{name === "bash" && shellSettings.powerShellEnabled ? "powershell" : name}</span>
+                </label>
+              ))}
+            </div>
+            {builtinToolsError && <p role="alert" className="settings-general-error">{builtinToolsError}</p>}
+          </div>
+        </SettingsGroup>
+      )}
+
+      {/* Pi 1.6.1+ 通知分类分组开关 */}
+      {showAdminSettings && (
+      <SettingsGroup divided={false} className="settings-general-section settings-card" data-settings-area="notices">
+        <div className="settings-card-header">
+          <h3 className="settings-card-title">{t("settings.notices")}</h3>
+          <p id="settings-notices-description" className="settings-general-description">{t("settings.noticesDescription")}</p>
+        </div>
+        <div className="settings-card-body">
+          {NOTICE_SETTING_KEYS.map((key) => (
+            <div key={key} className="settings-row is-switch-row">
+              <div className="settings-row-info">
+                <span className="settings-row-label">{t(`settings.notice.${key}`)}</span>
+              </div>
+              <div className="settings-row-control">
+                <ConfigSwitch
+                  checked={notices?.[key] === true}
+                  loading={(notices === null && !noticesError) || noticeSaving === key}
+                  disabled={noticeSaving !== null}
+                  label={t(`settings.notice.${key}`)}
+                  describedBy="settings-notices-description"
+                  onChange={(shown) => void toggleNotice(key, shown)}
+                />
+              </div>
+            </div>
+          ))}
+          {noticesError && <p role="alert" className="settings-general-error">{noticesError}</p>}
         </div>
       </SettingsGroup>
+      )}
 
-      {/* 原生 General 提供的独占维护卡片宿主（React 拥有且无孩子） */}
-      <MaintenanceHost
-        onClose={onClose}
-        activateSection={activateSection}
-        availableSections={availableSections}
-        cwd={cwd}
-        sessionId={sessionId}
-      />
+      {/* 轻量多用户账号与目录白名单管理（仅管理员） */}
+      {showAdminSettings && <UsersSettingsPanel />}
+
+      {/* 独立全局 HTTP 网络代理与维护宿主（仅管理员） */}
+      {showAdminSettings && (
+        <>
+          <OmpCapabilitiesSection />
+          <LspPolicySection cwd={cwd} />
+          <SettingsGroup divided={false} className="settings-general-section settings-card" data-settings-area="http-proxy">
+            <div className="settings-card-body">
+              <HttpProxyForm label={t("settings.httpProxy")} />
+            </div>
+          </SettingsGroup>
+
+          {/* 原生 General 提供的独占维护卡片宿主（React 拥有且无孩子） */}
+          <MaintenanceHost
+            onClose={onClose}
+            activateSection={activateSection}
+            availableSections={availableSections}
+            cwd={cwd}
+            sessionId={sessionId}
+          />
+        </>
+      )}
     </div>
   );
 }
 
-function ExtensionSectionHost({ definition, ...props }: SettingsHostContextProps & {
-  definition: SettingsExtensionDefinition;
-}) {
-  return (
-    <div className="settings-extension-host-container">
-      <IsolatedSettingsHost {...props} id={definition.id} sectionId={definition.id}
-        className={`settings-extension-host settings-${definition.id}-host`} showLoading fill />
-    </div>
-  );
-}
-
-function ArchivedSettingsSection({ definition, ...props }: SettingsHostContextProps & {
-  definition: SettingsExtensionDefinition;
+function ArchivedSettingsSection({
+  active,
+  sessionId,
+  onSessionReloaded,
+}: {
+  active: boolean;
+  sessionId: string | null;
+  onSessionReloaded: () => void;
 }) {
   const [engine, setEngine] = useState<"pi" | "codex">("pi");
+  const handleTabKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+      event.preventDefault();
+      setEngine((prev) => (prev === "pi" ? "codex" : "pi"));
+    }
+  };
   return (
-    <div style={{ display: "flex", flexDirection: "column", width: "100%", height: "100%", minHeight: 0 }}>
-      <div role="tablist" aria-label="已归档会话来源" style={{ display: "flex", flex: "0 0 auto", gap: 8, padding: "10px 16px 0" }}>
-        {(["pi", "codex"] as const).map((value) => (
-          <button
-            key={value}
-            type="button"
-            role="tab"
-            aria-selected={engine === value}
-            data-action="switch-archived-engine"
-            data-engine={value}
-            onClick={() => setEngine(value)}
-          >
-            {value === "pi" ? "Pi Agent" : "Codex"}
-          </button>
-        ))}
+    <div className="settings-archived-shell">
+      <div className="settings-segmented-bar">
+        <div role="tablist" aria-label="已归档会话来源" className="settings-segmented-tabs" onKeyDown={handleTabKeyDown}>
+          {(["pi", "codex"] as const).map((value) => (
+            <button
+              key={value}
+              type="button"
+              role="tab"
+              aria-selected={engine === value}
+              tabIndex={engine === value ? 0 : -1}
+              className={`settings-segmented-tab${engine === value ? " is-active" : ""}`}
+              data-action="switch-archived-engine"
+              data-engine={value}
+              onClick={() => setEngine(value)}
+            >
+              {value === "pi" ? "Pi Agent" : "Codex"}
+            </button>
+          ))}
+        </div>
       </div>
-      <div style={{ display: "flex", flex: "1 1 auto", minHeight: 0, width: "100%" }}>
+      <div className="settings-archived-body">
         {engine === "pi" ? (
-          <ExtensionSectionHost definition={definition} {...props} active />
+          <PiArchivedSessionsTab active={active} sessionId={sessionId} onSessionReloaded={onSessionReloaded} />
         ) : (
           <CodexArchivedPanel />
         )}
@@ -671,6 +967,8 @@ export function SettingsPanel({
   browserTabContext,
   explorerVisible,
   onExplorerVisibilityChange,
+  topbarGitVisible = false,
+  onTopbarGitVisibilityChange,
   resolveReturnFocus,
   cwd,
   sessionId,
@@ -727,9 +1025,15 @@ export function SettingsPanel({
   const [extVersion, setExtVersion] = useState(0);
 
   useEffect(() => {
-    return settingsExtensionRegistry.subscribePreferences(() => {
-      setExtVersion((v) => v + 1);
-    });
+    const bump = () => setExtVersion((v) => v + 1);
+    const unsubscribe = settingsExtensionRegistry.subscribePreferences(bump);
+    window.addEventListener("pi-enh-settings-changed", bump);
+    window.addEventListener("storage", bump);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("pi-enh-settings-changed", bump);
+      window.removeEventListener("storage", bump);
+    };
   }, []);
 
   const enabledExtensions = useMemo(() => {
@@ -737,25 +1041,33 @@ export function SettingsPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [extVersion]);
 
-  const nativeSections: { id: SettingsSection; label: string; requiresProject: boolean }[] = useMemo(
+  const tagsSectionEnabled = useMemo(() => {
+    void extVersion;
+    return isSettingsPluginEnabled("session-tags");
+  }, [extVersion]);
+
+  const nativeSections: { id: SettingsSection; label: string; requiresProject: boolean; legacyTabAttr?: string }[] = useMemo(
     () => [
       { id: "general", label: t("settings.general"), requiresProject: false },
       { id: "browser-tab", label: t("settings.browserTab"), requiresProject: false },
-      { id: "help", label: "帮助", requiresProject: false },
+      { id: "help", label: t("settings.help"), requiresProject: false },
+      { id: "notifications", label: t("settings.notifications"), requiresProject: false, legacyTabAttr: "notifications" },
       { id: "models", label: t("common.models"), requiresProject: false },
       { id: "skills", label: t("common.skills"), requiresProject: true },
       { id: "agents", label: t("common.agents"), requiresProject: true },
       { id: "plugins", label: t("common.plugins"), requiresProject: true },
       { id: "mcp", label: t("settings.mcp"), requiresProject: false },
-      { id: "execution-engine", label: "执行引擎", requiresProject: false },
-      { id: "collaboration", label: "协作接力", requiresProject: false },
+      { id: "execution-engine", label: t("settings.executionEngine"), requiresProject: false },
+      { id: "collaboration", label: t("settings.collaboration"), requiresProject: false },
+      { id: "learning", label: t("settings.learning"), requiresProject: false },
+      { id: "tags", label: t("settings.tags"), requiresProject: false, legacyTabAttr: "tags" },
     ],
     [t],
   );
 
   const sections = useMemo(() => {
     return [
-      ...nativeSections,
+      ...nativeSections.filter((item) => item.id !== "tags" || tagsSectionEnabled),
       ...enabledExtensions.map((ext) => ({
         id: ext.id as SettingsSection,
         label: ext.label,
@@ -763,12 +1075,22 @@ export function SettingsPanel({
         legacyTabAttr: ext.legacyTabAttr,
       })),
     ];
-  }, [nativeSections, enabledExtensions]);
+  }, [nativeSections, enabledExtensions, tagsSectionEnabled]);
+
+  const webUserCaps = useWebUserCapabilities();
+  const canManage = webUserCaps.loaded && webUserCaps.canManage;
+  const isRestrictedMember = webUserCaps.loaded && !webUserCaps.canManage;
+
+  const visibleSections = useMemo(() => {
+    return canManage
+      ? sections
+      : sections.filter((item) => MEMBER_ALLOWED_SETTINGS_SECTIONS.has(item.id));
+  }, [sections, canManage]);
 
   // 三类分组结构（常规设置、Agent与扩展、数据与记录）
   const groupedSections = useMemo(() => {
     return SETTINGS_NAV_GROUPS.map((group) => {
-      const items = sections.filter((s) => {
+      const items = visibleSections.filter((s) => {
         if (group.sectionIds.includes(s.id)) return true;
         if (group.id === "agent") {
           const inOtherGroup = SETTINGS_NAV_GROUPS[0].sectionIds.includes(s.id) || SETTINGS_NAV_GROUPS[2].sectionIds.includes(s.id);
@@ -782,7 +1104,7 @@ export function SettingsPanel({
         items,
       };
     }).filter((g) => g.items.length > 0);
-  }, [sections, t]);
+  }, [visibleSections, t]);
 
   // 3. 导航与激活状态
   const [section, setSection] = useState<SettingsSection>(initialSection);
@@ -792,10 +1114,27 @@ export function SettingsPanel({
 
   const cwdRef = useRef(cwd);
   cwdRef.current = cwd;
-  const sectionsRef = useRef(sections);
-  sectionsRef.current = sections;
+  const sectionsRef = useRef(visibleSections);
+  sectionsRef.current = visibleSections;
 
   useEffect(() => setLastSettingsSection(initialSection), [initialSection]);
+
+  // Warm heavy Settings sub-chunks & read-only GET payloads on next frame after Settings opens.
+  useEffect(() => {
+    if (!canManage) return;
+    const raf = window.requestAnimationFrame(() => {
+      void loadModelsConfig().catch(() => {});
+      prefetchModelsTabData(cwd);
+      if (cwd) {
+        void loadPluginsConfig().catch(() => {});
+        void loadSkillsConfig().catch(() => {});
+        prefetchPluginsTabData(cwd);
+        prefetchSkillsTabData(cwd);
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [cwd, canManage]);
+
 
   const activateSection = useCallback(
     (nextSection: SettingsSection): boolean => {
@@ -819,25 +1158,13 @@ export function SettingsPanel({
     [activateSection],
   );
 
-  // 4. 注册 Modal Runtime 到 ABI
   useEffect(() => {
-    settingsExtensionRegistry.setModalRuntime({
-      activateSection: (id) => activateSectionById(id),
-      getActiveSection: () => section,
-      isModalOpen: () => true,
-      onRendererRegistered: (id) => {
-        if (id === section) {
-          setMountedSections((current) => new Set(current).add(id as SettingsSection));
-        }
-      },
-    });
+    if (isRestrictedMember && !MEMBER_ALLOWED_SETTINGS_SECTIONS.has(section)) {
+      activateSection("general");
+    }
+  }, [isRestrictedMember, section, activateSection]);
 
-    return () => {
-      settingsExtensionRegistry.setModalRuntime(null);
-    };
-  }, [section, activateSectionById]);
-
-  // 5. 键盘 Escape 关闭与背景滚动穿透锁定
+  // 4. 键盘 Escape 关闭与背景滚动穿透锁定
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -856,11 +1183,16 @@ export function SettingsPanel({
       return;
     }
 
+    if (section === "tags" && !tagsSectionEnabled) {
+      activateSection("general");
+      return;
+    }
+
     const isExt = LEGACY_SETTINGS_EXTENSIONS.some((e) => e.id === section);
     if (isExt && !enabledExtensions.some((e) => e.id === section)) {
       activateSection("general");
     }
-  }, [cwd, section, enabledExtensions, activateSection]);
+  }, [cwd, section, enabledExtensions, tagsSectionEnabled, activateSection]);
 
   // 7. 折叠切换（纯 CSS 过渡，无多余状态）
   const toggleCollapse = useCallback(() => {
@@ -1074,19 +1406,31 @@ export function SettingsPanel({
 
   // 9. 渲染 Section 宿主
   const sectionHost = (id: SettingsSection, content: ReactNode) =>
-    mountedSections.has(id) ? (
+    mountedSections.has(id) && (canManage || MEMBER_ALLOWED_SETTINGS_SECTIONS.has(id)) ? (
       <div key={id} hidden={section !== id} className="settings-section-host" data-section-id={id}>
         {content}
       </div>
     ) : null;
 
-  const availableSectionIds = useMemo(() => sections.map((s) => s.id), [sections]);
+  const availableSectionIds = useMemo(() => visibleSections.map((s) => s.id), [visibleSections]);
 
   const dialogStyle: CSSProperties = {
     "--settings-sidebar-width": `${sidebarCollapsed ? SETTINGS_SIDEBAR_WIDTH_COLLAPSED : layout.sidebarWidth}px`,
     "--settings-dialog-width": `${layout.dialogSize.width}px`,
     "--settings-dialog-height": `${layout.dialogSize.height}px`,
   } as CSSProperties;
+
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const navTabsRef = useRef<HTMLElement>(null);
+  useLiquidGlassMenu({
+    open: true,
+    panelRef: surfaceRef,
+    listRef: navTabsRef,
+    itemSelector: "button.settings-section-tab:not(:disabled)",
+    selectedSelector: 'button.settings-section-tab[aria-current="page"]',
+    floatAmplitude: 0,
+    syncKey: `${section}:${sidebarCollapsed ? 1 : 0}`,
+  });
 
   const surfaceClassName = [
     "settings-dialog-surface",
@@ -1108,7 +1452,7 @@ export function SettingsPanel({
       }}
       className="settings-dialog-backdrop"
     >
-      <div className={surfaceClassName} style={dialogStyle}>
+      <div ref={surfaceRef} className={surfaceClassName} style={dialogStyle}>
         {/* 所有尺寸复用左侧竖向导航，内容区按自身宽度排版 */}
         <header className="settings-dialog-header">
           <div className="settings-dialog-title">
@@ -1138,7 +1482,27 @@ export function SettingsPanel({
             </button>
           </div>
 
-          <nav aria-label={t("settings.title")} className="settings-section-tabs">
+          <nav
+            ref={navTabsRef}
+            aria-label={t("settings.title")}
+            className="settings-section-tabs"
+            onKeyDown={(event) => {
+              if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+              const tabs = Array.from(
+                event.currentTarget.querySelectorAll<HTMLButtonElement>("button.settings-section-tab:not(:disabled)"),
+              );
+              if (tabs.length === 0) return;
+              const activeEl = document.activeElement as HTMLButtonElement | null;
+              const currentIdx = activeEl ? tabs.indexOf(activeEl) : -1;
+              if (currentIdx === -1 && (event.key === "ArrowDown" || event.key === "ArrowUp")) return;
+              event.preventDefault();
+              let nextIdx = 0;
+              if (event.key === "ArrowDown") nextIdx = (currentIdx + 1) % tabs.length;
+              else if (event.key === "ArrowUp") nextIdx = (currentIdx - 1 + tabs.length) % tabs.length;
+              else if (event.key === "End") nextIdx = tabs.length - 1;
+              tabs[nextIdx]?.focus();
+            }}
+          >
             {groupedSections.map((group) => (
               <div key={group.id} className="settings-nav-group">
                 <div className="settings-nav-group-title" title={group.label}>
@@ -1162,8 +1526,8 @@ export function SettingsPanel({
                           data-pi-enh-tab={legacyTabAttr}
                           onClick={() => activateSection(item.id)}
                           onDoubleClick={() => settingsExtensionRegistry.invokeTabAction(item.id)}
-                          onPointerEnter={() => { if (!disabled) preloadSettingsSection(item.id); }}
-                          onFocus={() => { if (!disabled) preloadSettingsSection(item.id); }}
+                          onPointerEnter={() => { if (!disabled) preloadSettingsSection(item.id, cwd, canManage); }}
+                          onFocus={() => { if (!disabled) preloadSettingsSection(item.id, cwd, canManage); }}
                         >
                           <SettingsSectionIcon section={item.id} />
                           <span>{item.label}</span>
@@ -1218,6 +1582,8 @@ export function SettingsPanel({
             <GeneralSettings
               explorerVisible={explorerVisible}
               onExplorerVisibilityChange={onExplorerVisibilityChange}
+              topbarGitVisible={topbarGitVisible}
+              onTopbarGitVisibilityChange={onTopbarGitVisibilityChange}
               sessionId={sessionId}
               onSessionReloaded={onSessionReloaded}
               quoteSelectionEnabled={quoteSelectionEnabled}
@@ -1229,6 +1595,7 @@ export function SettingsPanel({
             />,
           )}
           {sectionHost("help", <HelpSettings engine={browserTabContext?.engine ?? "pi"} />)}
+          {sectionHost("notifications", <NotificationsSettingsPanel />)}
           {sectionHost("browser-tab", <BrowserTabSettings cwd={browserTabContext?.cwd ?? cwd} engine={browserTabContext?.engine ?? "pi"} />)}
           {sectionHost("models", <ModelsConfig embedded cwd={cwd} onClose={onClose} />)}
           {cwd &&
@@ -1249,35 +1616,20 @@ export function SettingsPanel({
           {sectionHost("mcp", <McpConfig embedded key={cwd ?? ""} cwd={cwd} trust={projectTrust} onTrustProject={onOpenTrustDialog} onProjectTrustChanged={onProjectTrustChanged} onClose={onClose} />)}
           {sectionHost("execution-engine", <ExecutionEngineSettings />)}
           {sectionHost("collaboration", <CollaborationSettings />)}
-
-          {/* 5 个 legacy extension section host */}
-          {enabledExtensions.map((ext) =>
+          {sectionHost("learning", <LearningSettings cwd={cwd} engine={browserTabContext?.engine === "codex" ? "codex" : "pi"} preferredPiCwd={cwd} />)}
+          {tagsSectionEnabled && sectionHost("tags", <TagsSettingsPanel />)}
+          {sectionHost("enhancements", <EnhancementsSettingsTab cwd={cwd} sessionId={sessionId} />)}
+          {enabledExtensions.some((ext) => ext.id === "archived") &&
             sectionHost(
-              ext.id,
-              ext.id === "archived" ? (
-                <ArchivedSettingsSection
-                  key={ext.id}
-                  definition={ext}
-                  onClose={onClose}
-                  activateSection={activateSectionById}
-                  availableSections={availableSectionIds}
-                  cwd={cwd}
-                  sessionId={sessionId}
-                />
-              ) : (
-                <ExtensionSectionHost
-                  key={ext.id}
-                  definition={ext}
-                  active={section === ext.id}
-                  onClose={onClose}
-                  activateSection={activateSectionById}
-                  availableSections={availableSectionIds}
-                  cwd={cwd}
-                  sessionId={sessionId}
-                />
-              ),
-            ),
-          )}
+              "archived",
+              <ArchivedSettingsSection
+                active={section === "archived"}
+                sessionId={sessionId}
+                onSessionReloaded={onSessionReloaded}
+              />,
+            )}
+          {enabledExtensions.some((ext) => ext.id === "usage") &&
+            sectionHost("usage", <UsageDashboardTab active={section === "usage"} onClose={onClose} />)}
         </main>
 
 
@@ -1321,7 +1673,7 @@ export function SettingsPanel({
           onDoubleClick={handleDialogDoubleClick}
           onKeyDown={(e) => handleDialogResizerKeyDown("se", e)}
           role="separator"
-          aria-label="Resize settings dialog size"
+          aria-label={t("settings.resizeDialog")}
           aria-valuenow={layout.dialogSize.width}
           aria-valuemin={SETTINGS_DIALOG_WIDTH_MIN}
           tabIndex={0}

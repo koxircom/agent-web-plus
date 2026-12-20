@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { copyText } from "@/lib/clipboard";
 import { encodeFilePathForApi, joinFilePath } from "@/lib/file-paths";
+import { dispatchOpenArtifactCanvas } from "@/lib/artifact-preview";
 import { sanitizeSvgForImage, svgDownloadName } from "@/lib/svg-code-preview";
 import { CodeBlock, CodeBody } from "./MermaidBlock";
 
@@ -97,6 +98,7 @@ export function SvgCodeBlock({ code, lang, cwd, isStreaming }: {
         <div className="markdown-code-actions" style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
           <button type="button" className="markdown-code-action" onClick={() => void copy()}>{copyState === "copied" ? "已复制" : copyState === "failed" ? "复制失败" : "复制 SVG"}</button>
           <button type="button" className="markdown-code-action" disabled={saveState === "saving" || saveState === "unconfirmed"} onClick={() => void save()}>{saveState === "saving" ? "正在保存…" : saveState === "saved" ? "已保存" : "转存至工作区"}</button>
+          <button type="button" className="markdown-code-action" data-open-artifact-canvas="true" onClick={() => dispatchOpenArtifactCanvas({ kind: "svg", code, lang: lang || "svg", cwd })}>画布展开</button>
           <button type="button" className="markdown-code-action" onClick={download}>下载 .svg</button>
         </div>
       </div>

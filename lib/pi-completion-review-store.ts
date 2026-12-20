@@ -118,8 +118,13 @@ function writeJsonAtomic(path: string, value: unknown): void {
   }
 }
 
-function readRun(path: string, expectedSessionId: string | undefined, expectedRunId: string): RunReceipt {
-  const value = readJsonFile(path) as Partial<RunReceipt> | null;
+function readRun(
+  path: string,
+  expectedSessionId: string | undefined,
+  expectedRunId: string,
+  readJson: (filePath: string) => unknown = readJsonFile,
+): RunReceipt {
+  const value = readJson(path) as Partial<RunReceipt> | null;
   if (!value || value.version !== 1 || (expectedSessionId !== undefined && value.sessionId !== expectedSessionId) || value.runId !== expectedRunId ||
       !["running", "pending", "failed", "stopped", "suppressed", "incomplete", "unknown"].includes(String(value.state)) ||
       !Number.isSafeInteger(value.startedAt) || (value.startedAt as number) < 0 ||
@@ -130,7 +135,11 @@ function readRun(path: string, expectedSessionId: string | undefined, expectedRu
   return value as RunReceipt;
 }
 
-function readSessionRows(dir: string, expectedSessionId: string): SessionRows {
+function readSessionRows(
+  dir: string,
+  expectedSessionId: string,
+  readJson: (filePath: string) => unknown = readJsonFile,
+): SessionRows {
   const events: RunReceipt[] = [];
   const eventIds = new Set<string>();
   const viewedRunIds = new Set<string>();
@@ -142,12 +151,12 @@ function readSessionRows(dir: string, expectedSessionId: string): SessionRows {
       const runId = runMatch[1];
       if (eventIds.has(runId)) throw new Error("Duplicate Pi run receipt");
       eventIds.add(runId);
-      events.push(readRun(join(dir, file), expectedSessionId, runId));
+      events.push(readRun(join(dir, file), expectedSessionId, runId, readJson));
       continue;
     }
     const uncertainMatch = UNCERTAIN_FILE_PATTERN.exec(file);
     if (uncertainMatch) {
-      const value = readJsonFile(join(dir, file)) as { version?: unknown; sessionId?: unknown; runId?: unknown } | null;
+      const value = readJson(join(dir, file)) as { version?: unknown; sessionId?: unknown; runId?: unknown } | null;
       const runId = uncertainMatch[1];
       if (!value || value.version !== 1 || value.sessionId !== expectedSessionId || value.runId !== runId) {
         throw new Error("Invalid Pi uncertain-run receipt");
@@ -156,7 +165,7 @@ function readSessionRows(dir: string, expectedSessionId: string): SessionRows {
       continue;
     }
     if (file === VIEWED_FILE) {
-      const value = readJsonFile(join(dir, file)) as { version?: unknown; sessionId?: unknown; runIds?: unknown } | null;
+      const value = readJson(join(dir, file)) as { version?: unknown; sessionId?: unknown; runIds?: unknown } | null;
       if (!value || value.version !== 1 || value.sessionId !== expectedSessionId || !Array.isArray(value.runIds) ||
           value.runIds.some(id => !validRunId(id)) || new Set(value.runIds).size !== value.runIds.length) {
         throw new Error("Invalid Pi completion review marker");
@@ -203,7 +212,48 @@ export function createPiCompletionReviewStore(agentDir: string) {
     if (!runIds.size) locallyUncertainRunIdsBySession.delete(sessionId);
   }
 
+  const jsonFileCache = new Map<string, { sig: string; value: unknown }>();
+
+  function readJsonFileCached(filePath: string): unknown {
+    const stat = lstatSync(filePath);
+    if (!stat.isFile() || stat.isSymbolicLink()) throw new Error("Completion review record is not a regular file");
+    const sig = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+    const cached = jsonFileCache.get(filePath);
+    if (cached && cached.sig === sig) return cached.value;
+    const value = JSON.parse(readFileSync(filePath, "utf8"));
+    if (jsonFileCache.size >= 4096) jsonFileCache.clear();
+    jsonFileCache.set(filePath, { sig, value });
+    return value;
+  }
+
+  function tryValidateInitializedReadOnly(): boolean {
+    let hasMarker = false;
+    let hasRoot = false;
+    try {
+      const mStat = lstatSync(activeMarker);
+      if (!mStat.isFile() || mStat.isSymbolicLink()) throw new Error("Pi completion review store marker is invalid");
+      hasMarker = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    try {
+      const rStat = lstatSync(root);
+      if (!rStat.isDirectory() || rStat.isSymbolicLink()) throw new Error("Pi completion review store marker is invalid");
+      hasRoot = true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (!hasMarker && !hasRoot) return false;
+    if (!hasMarker || !hasRoot) throw new Error("Pi completion review store initialization is incomplete");
+    const marker = readJsonFileCached(activeMarker) as { version?: unknown; historyBackfill?: unknown } | null;
+    if (!marker || marker.version !== 1 || marker.historyBackfill !== false) {
+      throw new Error("Pi completion review store marker is invalid");
+    }
+    return true;
+  }
+
   function ensureInitialized(): void {
+    if (tryValidateInitializedReadOnly()) return;
     ensureDirectory(stateDir);
     mutex.withAgentStateLockSync(stateDir, () => {
       let hasMarker = false;
@@ -353,42 +403,53 @@ export function createPiCompletionReviewStore(agentDir: string) {
         const dir = join(root, name);
         const stat = lstatSync(dir);
         if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("Completion review session path is not a directory");
-        const result = mutex.withAgentStateReadLockSync(dir, () => {
-          const files = readdirSync(dir).filter(file => RUN_FILE_PATTERN.test(file));
-          const uncertainFiles = readdirSync(dir).filter(file => UNCERTAIN_FILE_PATTERN.test(file));
-          if (!files.length && !uncertainFiles.length && !existsSync(join(dir, VIEWED_FILE))) {
-            throw new Error("Pi completion session has no durable event");
-          }
-          let sessionId: string | null = null;
-          const viewedRunIds = new Set<string>();
-          const uncertainRunIds = new Set<string>();
-          for (const file of files) {
-            const match = RUN_FILE_PATTERN.exec(file)!;
-            const row = readRun(join(dir, file), undefined, match[1]);
-            if (sessionId && sessionId !== row.sessionId) throw new Error("Pi completion session hash collision");
-            sessionId = row.sessionId;
-          }
-          if (!sessionId) {
-            const marker = readJsonFile(join(dir, uncertainFiles[0])) as { sessionId?: unknown } | null;
-            if (!marker || !validSessionId(marker.sessionId) || sessionDirectoryName(marker.sessionId) !== name) {
-              throw new Error("Invalid Pi uncertain session identity");
+        const result = (() => {
+          const maxAttempts = 3;
+          for (let attempt = 1; ; attempt++) {
+            try {
+              const entries = readdirSync(dir);
+              const files = entries.filter(file => RUN_FILE_PATTERN.test(file));
+              const uncertainFiles = entries.filter(file => UNCERTAIN_FILE_PATTERN.test(file));
+              if (!files.length && !uncertainFiles.length && !entries.includes(VIEWED_FILE)) {
+                throw new Error("Pi completion session has no durable event");
+              }
+              let sessionId: string | null = null;
+              const viewedRunIds = new Set<string>();
+              const uncertainRunIds = new Set<string>();
+              for (const file of files) {
+                const match = RUN_FILE_PATTERN.exec(file)!;
+                const row = readRun(join(dir, file), undefined, match[1], readJsonFileCached);
+                if (sessionId && sessionId !== row.sessionId) throw new Error("Pi completion session hash collision");
+                sessionId = row.sessionId;
+              }
+              if (!sessionId) {
+                const marker = readJsonFileCached(join(dir, uncertainFiles[0])) as { sessionId?: unknown } | null;
+                if (!marker || !validSessionId(marker.sessionId) || sessionDirectoryName(marker.sessionId) !== name) {
+                  throw new Error("Invalid Pi uncertain session identity");
+                }
+                sessionId = marker.sessionId;
+              }
+              if (sessionDirectoryName(sessionId) !== name) throw new Error("Pi completion session identity does not match its path");
+              const rows = readSessionRows(dir, sessionId, readJsonFileCached);
+              for (const id of rows.viewedRunIds) viewedRunIds.add(id);
+              for (const id of rows.uncertainRunIds) uncertainRunIds.add(id);
+              const pending = rows.events.filter(row => row.state === "pending" && !viewedRunIds.has(row.runId));
+              const unknown = rows.events.some(row => row.state === "unknown" ||
+                (row.state === "running" && !runningKeys.has(runKey(sessionId!, row.runId)))) ||
+                [...uncertainRunIds].some(id => {
+                  const event = rows.events.find(row => row.runId === id);
+                  return !event || event.state === "unknown" ||
+                    (event.state === "running" && !runningKeys.has(runKey(sessionId!, id)));
+                });
+              return { sessionId, pending, unknown };
+            } catch (err) {
+              const code = (err as NodeJS.ErrnoException)?.code;
+              const msg = err instanceof Error ? err.message : "";
+              const transient = code === "ENOENT" || msg === "Uncommitted Pi completion review write";
+              if (!transient || attempt >= maxAttempts) throw err;
             }
-            sessionId = marker.sessionId;
           }
-          if (sessionDirectoryName(sessionId) !== name) throw new Error("Pi completion session identity does not match its path");
-          const rows = readSessionRows(dir, sessionId);
-          for (const id of rows.viewedRunIds) viewedRunIds.add(id);
-          for (const id of rows.uncertainRunIds) uncertainRunIds.add(id);
-          const pending = rows.events.filter(row => row.state === "pending" && !viewedRunIds.has(row.runId));
-          const unknown = rows.events.some(row => row.state === "unknown" ||
-            (row.state === "running" && !runningKeys.has(runKey(sessionId!, row.runId)))) ||
-            [...uncertainRunIds].some(id => {
-              const event = rows.events.find(row => row.runId === id);
-              return !event || event.state === "unknown" ||
-                (event.state === "running" && !runningKeys.has(runKey(sessionId!, id)));
-            });
-          return { sessionId, pending, unknown };
-        });
+        })();
         if (result.unknown) unknownSessionIds.add(result.sessionId);
         if (result.pending.length) {
           sessions.push({ sessionId: result.sessionId, pendingTurnIds: result.pending.map((row: RunReceipt) => row.runId) });

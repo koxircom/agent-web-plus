@@ -22,11 +22,11 @@ export function projectCodexPendingRequests(requests: CodexRequest[]) {
   });
 }
 export interface CodexRow {
-  key: string; requestId?: string; deliveryConfirmed?: boolean; turnId: string; order: number; version: string; role: string;
+  key: string; requestId?: string; nativeSubmissionId?: string; deliveryConfirmed?: boolean; turnId: string; order: number; version: string; role: string;
   /** Opaque native handoff identity; only present on a confirmed user echo. */
   nativeTurnId?: string; connectionGeneration?: string;
   kind?: string; status?: string; title?: string; text: string; truncated?: boolean; turnStatus?: string;
-  attachments?: { name?: string; type?: string; uploadId?: string; desktopId?: string; path?: string }[];
+  attachments?: { name?: string; type?: string; uploadId?: string; desktopId?: string; inlineId?: string; path?: string }[];
   timestamp?: number | string;
   editable?: boolean; forkable?: boolean;
 }
@@ -38,13 +38,14 @@ export interface CodexComposerState {
   goalElapsedMs?: number; goalActiveSinceMs?: number;
 }
 export interface CodexMeta {
+  queueRevision?: { epoch: string; sequence: number };
   syncObservation?: { source: string; observedAt: number | null; live: boolean; cached: boolean; authoritativeRuntime: boolean };
   nativeSettingsSnapshot?: { version: number; threadId: string; ready: boolean };
   taskTiming?: { taskId: string; startedAt: number } | null;
   composerState?: CodexComposerState;
   id: string; title: string; cwd: string; model?: string | null; provider?: string; effort?: string;
   status: string; connected: boolean; sequence: number;
-  submissions?: { id: string; clientRequestId?: string; text: string; status: string; mode?: string; error?: string }[];
+  submissions?: { id: string; nativeSubmissionId?: string; clientRequestId?: string; text: string; status: string; mode?: string; error?: string }[];
   requests?: CodexRequest[]; historyComplete?: boolean; userMessageCount?: number;
   contextUsage?: {usedTokens:number;contextWindow:number|null;cached?:boolean}|null;
   tokenUsage?: {inputTokens:number;cachedInputTokens:number;outputTokens:number;reasoningOutputTokens?:number;totalTokens:number}|null;
@@ -75,7 +76,11 @@ export function codexComposerStatuses(meta: CodexMeta, sessionId?: string) {
   const unknownText=observation
     ? `运行状态未核实：${source}${observed ? "；观察于 "+observed : ""}，正在等待实时状态。`
     : "运行状态未核实：当前仅有历史记录，正在等待实时状态。";
-  const nativeSettings={version:1,sessionId:sessionId??null,mode:!("nativeSettingsSnapshot" in meta)?"legacy-server-validated":"snapshot-required",ready:Boolean(sessionId && meta.connected===true && proof?.version===1 && proof.threadId===meta.id && proof.ready===true)};
+  const rawMetaThreadId = typeof meta.id === "string" && meta.id.includes(":")
+    ? meta.id.slice(meta.id.lastIndexOf(":") + 1)
+    : meta.id;
+  const threadMatches = Boolean(proof?.threadId && (proof.threadId === meta.id || proof.threadId === rawMetaThreadId));
+  const nativeSettings={version:1,sessionId:sessionId??null,mode:!("nativeSettingsSnapshot" in meta)?"legacy-server-validated":"snapshot-required",ready:Boolean(sessionId && meta.connected===true && proof?.version===1 && threadMatches && proof.ready===true)};
   return [{ key: "composer-modes", text: JSON.stringify({...projectCodexComposer(meta),nativeSettings}) },
     { key: "codex-live-status", text: codexRuntimeVerified(meta.status) ? "" : unknownText }];
 }
@@ -127,6 +132,7 @@ function codexImages(row: CodexRow, meta: CodexMeta): ImageContent[] {
     const query = new URLSearchParams({ thread: meta.id });
     if (attachment.uploadId) query.set("upload", attachment.uploadId);
     else if (attachment.desktopId) query.set("desktop", attachment.desktopId);
+    else if (attachment.inlineId) query.set("inline", attachment.inlineId);
     else return [];
     return [{ type: "image" as const, source: { type: "url" as const,
       url: `/api/execution-engines/codex-image?${query}` } }];
@@ -153,15 +159,16 @@ export function projectCodexRow(row: CodexRow, meta: CodexMeta, epoch?: string):
   }
   return [{ role: "custom", customType: "codex", display: true, content: row.text, ...timeProp }];
 }
-export function projectCodexPage(page: CodexPage, id: string) {
+export function projectCodexPage(page: CodexPage, id: string, resolveAttempt?: (row: CodexRow) => string | null) {
   const messages: AgentMessage[] = [], entryIds: string[] = [];
-  const promptEntryIds: Record<string, string> = {};
+  const promptEntryIds: Record<string, string> = {}, promptEntryAttempts: Record<string, string> = {};
   const last = page.rows.at(-1);
   for (const row of page.rows) {
     // The active assistant belongs to the existing native SSE snapshot. Putting
     // it in saved context as well would render the same bubble twice on resume.
     if (row === last && row.role === "assistant" && row.turnStatus === "inProgress" && page.meta.status === "active") continue;
-    if (row.role === "user" && row.requestId) promptEntryIds[row.requestId] = row.key + ":0";
+    const clientAttemptId = row.role === "user" && row.requestId ? resolveAttempt?.(row) : null;
+    if (row.requestId && clientAttemptId) { promptEntryIds[row.requestId] = row.key + ":0"; promptEntryAttempts[row.requestId] = clientAttemptId; }
     const projected = projectCodexRow(row, page.meta, page.epoch);
     projected.forEach((message, i) => { messages.push(message); entryIds.push(row.key + ":" + i); });
   }
@@ -174,9 +181,9 @@ export function projectCodexPage(page: CodexPage, id: string) {
     snapshotRevision: page.meta.status === "active" ? null : `codex:${page.epoch}:${page.sequence}`,
     navigationTotalTurns: page.meta.userMessageCount,
     usage: projectCodexUsage(page.meta),
-    promptEntryIds, executionEngine: "codex", capabilities: { branch: false, compact: false, tools: false },
+    promptEntryIds, promptEntryAttempts, executionEngine: "codex", capabilities: { branch: false, compact: false, tools: false },
     context: { messages, entryIds, oldestEntryId: page.before || null,
-      hasMore: Boolean(page.hasMore || page.meta.historyComplete === false), thinkingLevel: page.meta.effort || "high",
+      hasMore: Boolean(page.hasMore || page.meta.historyComplete === false), thinkingLevel: page.meta.effort === "none" ? "off" : (page.meta.effort || "high"),
       model: { provider: "codex", modelId: page.meta.model || "Codex" } },
   };
 }
@@ -189,5 +196,6 @@ export function projectCodexSession(row: { id: string; title: string; cwd: strin
     name: row.title, firstMessage: row.title, created: modified, modified, messageCount: 0,
     ...(typeof row.updatedAt === "number" && Number.isFinite(row.updatedAt) && row.updatedAt > 0 && row.updatedAt <= 8_640_000_000_000
       ? { nativeUpdatedAt: new Date(row.updatedAt * 1000).toISOString() } : {}),
-    detailsPending: true, projectRoot: root, projectKey: key };
+    detailsPending: true, projectRoot: root, projectKey: key,
+    ...(typeof row.projectKey === "string" && row.projectKey ? { codexWorkspaceKey: row.projectKey } : {}) };
 }

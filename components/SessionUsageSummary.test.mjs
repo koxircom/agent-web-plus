@@ -8,7 +8,7 @@ test('zero remains a real measurement while mobile overlays keep the shared cont
 
 
 test('statistics availability and message scope participate in top-bar invalidation even when counters stay zero',async()=>{
- const {readFileSync}=await import('node:fs');const s=readFileSync(new URL('./ChatWindow.tsx',import.meta.url),'utf8');const key=s.slice(s.indexOf('const statsKey ='),s.indexOf('const sessionStatsRef ='));assert.match(key,/sessionStats.tokenUsageAvailable/);assert.match(key,/sessionStats.messageCountsScope/);
+ const {readFileSync}=await import('node:fs');const s=readFileSync(new URL('./chat-window/useChatWindowSwarmAndStats.ts',import.meta.url),'utf8');const key=s.slice(s.indexOf('const statsKey ='),s.indexOf('const sessionStatsRef ='));assert.match(key,/sessionStats.tokenUsageAvailable/);assert.match(key,/sessionStats.messageCountsScope/);
 });
 
 test('shared details adapt columns to actual panel width instead of a desktop minimum wider than the content',async()=>{
@@ -23,4 +23,35 @@ test('explains unavailable historical context without confusing cumulative token
  assert.match(html,/上下文 不可获取/);assert.match(html,/历史会话没有保存/);assert.match(html,/Token 1M/);
  const partial=render({usage:{tokens:usage.tokens,contextUsage:{tokens:null,contextWindow:500000,percent:null}},contextUsageUnavailableReason:reason});
  assert.match(partial,/500k/);assert.match(partial,/历史会话没有保存/);
+});
+
+test('renders dollar cost badge beside token count when cost is positive',()=>{
+ const html=render({cost:12.345});
+ assert.match(html,/data-cost-usage="true"/);
+ assert.match(html,/\$12\.35/);
+ const small=render({cost:0.004});
+ assert.match(small,/(?:&lt;|<)\$0\.01/);
+});
+
+test('computeSessionStats provides contextUsageUnavailableReason once session tokens are loaded without live contextUsage',async()=>{
+ const {computeSessionStats}=await jiti.import('../hooks/use-agent-session/session-stats-and-cache.ts');
+ const piLoaded=computeSessionStats({sessionId:'s1',executionEngine:'pi',data:{sessionId:'s1',context:{messages:[],entryIds:[],oldestEntryId:null,hasMore:false,thinkingLevel:'off',model:null},leafId:null,stats:{userMessages:1,assistantMessages:1,toolCalls:0,toolResults:0,totalMessages:2,tokens:{input:100,output:50,cacheRead:0,cacheWrite:0,total:150},cost:0.01}},messages:[],sessionStatsOverride:null,contextUsage:null,contextUsageUnavailable:null});
+ assert.ok(piLoaded?.contextUsageUnavailableReason);
+ const acpLoaded=computeSessionStats({sessionId:'acp:1',executionEngine:'acp',data:{sessionId:'acp:1',context:{messages:[],entryIds:[],oldestEntryId:null,hasMore:false,thinkingLevel:'off',model:null},leafId:null,usage:{tokens:{input:10,output:20,cacheRead:0,cacheWrite:0,total:30},contextUsage:null}},messages:[],sessionStatsOverride:null,contextUsage:null,contextUsageUnavailable:null});
+ assert.ok(acpLoaded?.contextUsageUnavailableReason);
+ const acpPending=computeSessionStats({sessionId:'acp:1',executionEngine:'acp',data:{sessionId:'acp:1',context:{messages:[],entryIds:[],oldestEntryId:null,hasMore:false,thinkingLevel:'off',model:null},leafId:null,usage:{tokens:null,contextUsage:null}},messages:[],sessionStatsOverride:null,contextUsage:null,contextUsageUnavailable:null});
+ assert.equal(acpPending?.contextUsageUnavailableReason,undefined);
+});
+
+test('renders circular SVG context ring with color thresholds and responsive token/cost classes',()=>{
+  const low=render({cost:1.24});
+  assert.match(low,/data-context-ring="true"/);
+  assert.match(low,/class="session-usage-ring-svg"/);
+  assert.match(low,/stroke="var\(--text\)"/);
+  assert.match(low,/class="session-usage-token"/);
+  assert.match(low,/class="session-usage-cost"/);
+  const warn=render({usage:{...usage,contextUsage:{tokens:400000,contextWindow:500000,percent:80}}});
+  assert.match(warn,/stroke="#eab308"/);
+  const crit=render({usage:{...usage,contextUsage:{tokens:480000,contextWindow:500000,percent:96}}});
+  assert.match(crit,/stroke="#ef4444"/);
 });

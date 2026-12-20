@@ -24,7 +24,10 @@ module.exports = async function assertBrandLayout(page) {
   assert(geometry.fontPixels >= (geometry.viewport < 600 ? 16 : 22), 'Welcome wordmark is too small');
   assert(Math.abs(geometry.fontPixels / geometry.disc.height - 94 / 175) < .01, 'Native text/icon proportion changed');
   assert(geometry.lastWord.right <= geometry.svg.right + 1, 'Brand is clipped');
-  assert(geometry.svg.right <= geometry.version.left + 1, 'Brand overlaps version information');
+  assert(
+    geometry.svg.right <= geometry.version.left + 1 || geometry.svg.bottom <= geometry.version.top + 1,
+    'Brand overlaps version information',
+  );
   assert(geometry.text.bottom <= geometry.svg.bottom + 1, 'Brand exceeds SVG viewport');
   return geometry;
 };

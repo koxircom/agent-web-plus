@@ -16,9 +16,9 @@ const bundle=await esbuild.build({stdin:{resolveDir:root,loader:'tsx',contents:`
  const confirm=async row=>{const receipt=await readPromptReceipt(row.sessionId,row.requestId);if(receipt.status==='committed')store.releasePromptSubmission(row.requestId);else store.reconcilePromptSubmission(row.requestId,receipt)};
  window.fixture={send:message=>sendAgentCommand(owner,{type:'prompt',message}),setOwner,confirm:()=>confirm(store.getPendingPromptSubmissions()[0]),rows:()=>store.getPendingPromptSubmissions(),restore:store.mergeServerPromptSubmissions};
  return <><div id="history">Yesterday's history</div><ChatInput draftKey={owner} isStreaming={false} onSend={()=>{}} onAbort={()=>{}}
-   retainedSubmissions={rows.filter(row=>row.sessionId===owner)} onConfirmSubmission={confirm}/></>}
+   recoverableSubmissions={rows.filter(row=>row.sessionId===owner)} onConfirmSavedPrompt={confirm}/></>}
  createRoot(document.getElementById('root')).render(<I18nProvider><Fixture/></I18nProvider>);
- `},bundle:true,write:false,loader:{'.css':'empty'},format:'iife',alias:{'@':root},define:{'process.env.NODE_ENV':'"production"'}});
+ `},bundle:true,write:false,loader:{'.css':'empty'},plugins:[{name:'css-module-stub',setup(b){b.onLoad({filter:/\.css$/},()=>({contents:'export default new Proxy({},{get:(_,k)=>String(k)});',loader:'js'}));}}],format:'iife',alias:{'@':root},define:{'process.env.NODE_ENV':'"production"'}});
 let posts=0,reads=0,mode='accepted',records=new Map();
 const server=http.createServer(async(req,res)=>{
  if(req.url==='/bundle.js'){res.setHeader('content-type','text/javascript');res.end(bundle.outputFiles[0].text);return}

@@ -2,7 +2,7 @@ export interface EnhancementSidebarBridgeHandle<TSession = unknown> {
   refreshSessions: (showLoading?: boolean, force?: boolean) => unknown;
   getRawSessions: () => TSession[];
   getSessionGroups?: () => unknown[];
-  getExecutionEngine?: () => "pi" | "codex";
+  getExecutionEngine?: () => "pi" | "codex" | "acp";
   rerenderSessions: () => void;
   notifySessionDeleted: (sessionId: string) => void;
   setUnreadSession: (sessionId: string, isUnread: boolean, explicit?: boolean) => void;
@@ -18,6 +18,51 @@ export interface EnhancementSearchResultFields {
   isArchived?: boolean;
   isFirstArchived?: boolean;
   archivedSearchCount?: number;
+}
+
+export interface SearchTagFilterState {
+  enabled: boolean;
+  activeTagId: string;
+  tags: Array<{ id: string; name: string; color: string; bg: string; border: string }>;
+  mappings: Record<string, string[]>;
+}
+
+export interface EnhancementSessionSectionLayout {
+  pinnedCount: number;
+  pinnedHeaderHeight: number;
+  recentsTop: number | null;
+  recentsHeaderHeight: number;
+}
+
+const emptySearchTagFilter = (): SearchTagFilterState => ({ enabled: false, activeTagId: "all", tags: [], mappings: {} });
+
+/** The enhancement runtime owns tag storage and selection; React only reads its snapshot. */
+export function getSearchTagFilterState(): SearchTagFilterState {
+  try {
+    const win = getDefaultWindow();
+    const getter = win?.__PI_ENH_GET_SEARCH_TAG_FILTER__;
+    if (typeof getter !== "function") return emptySearchTagFilter();
+    const value = getter();
+    if (!value || typeof value !== "object" || !Array.isArray(value.tags) || !value.mappings || typeof value.mappings !== "object" || Array.isArray(value.mappings)) return emptySearchTagFilter();
+    const tags = value.tags.flatMap((tag: unknown) => {
+      if (!tag || typeof tag !== "object") return [];
+      const t = tag as Record<string, unknown>;
+      if (typeof t.id !== "string" || typeof t.name !== "string" || typeof t.color !== "string" || typeof t.bg !== "string" || typeof t.border !== "string") return [];
+      return [{ id: t.id, name: t.name, color: t.color, bg: t.bg, border: t.border }];
+    });
+    const mappings: Record<string, string[]> = Object.create(null);
+    for (const [id, list] of Object.entries(value.mappings)) {
+      if (Array.isArray(list)) mappings[id] = list.filter((entry): entry is string => typeof entry === "string");
+    }
+    return { enabled: value.enabled === true, activeTagId: typeof value.activeTagId === "string" ? value.activeTagId : "all", tags, mappings };
+  } catch { return emptySearchTagFilter(); }
+}
+
+export function setSearchTagFilter(id: string): void {
+  try {
+    const setter = getDefaultWindow()?.__PI_ENH_SET_SEARCH_TAG_FILTER__;
+    if (typeof setter === "function") setter(id);
+  } catch { /* The runtime remains the authority if it is unavailable. */ }
 }
 
 type WindowRecord = Record<string, unknown>;
@@ -132,7 +177,7 @@ function getOrCreateSidebarBridgeState(win: WindowRecord): SidebarBridgeState {
           const fn = list[i].getExecutionEngine;
           if (typeof fn === "function") {
             const engine = fn();
-            if (engine === "codex" || engine === "pi") return engine;
+            if (engine === "codex" || engine === "pi" || engine === "acp") return engine;
           }
         } catch {
           // Ignore faulty pane getter
@@ -340,6 +385,12 @@ export function createSidebarShortcutsFallbackHandler(
   };
 }
 
+export function hasEnhancementSessionGroupProcessor(
+  win: WindowRecord | undefined = getDefaultWindow(),
+): boolean {
+  return typeof win?.__PI_ENH_PROCESS_SESSION_GROUPS__ === "function";
+}
+
 export function processEnhancementSessionGroups<T>(
   groups: T[],
   win: WindowRecord | undefined = getDefaultWindow(),
@@ -392,6 +443,45 @@ export function getEnhancementSessionItemTop<T>(
     // Fallback to native coordinate on error
   }
   return fallback;
+}
+
+export function getEnhancementSessionSectionLayout(
+  groups: readonly unknown[],
+  win: WindowRecord | undefined = getDefaultWindow(),
+): EnhancementSessionSectionLayout {
+  const fallback: EnhancementSessionSectionLayout = {
+    pinnedCount: 0,
+    pinnedHeaderHeight: 28,
+    recentsTop: null,
+    recentsHeaderHeight: 34,
+  };
+  if (!win) return fallback;
+  try {
+    const hook = win.__PI_ENH_GET_SESSION_SECTION_LAYOUT__;
+    if (typeof hook !== "function") return fallback;
+    const value = hook(groups);
+    if (!value || typeof value !== "object") return fallback;
+    const layout = value as Record<string, unknown>;
+    const pinnedCount = layout.pinnedCount;
+    const pinnedHeaderHeight = layout.pinnedHeaderHeight;
+    const recentsHeaderHeight = layout.recentsHeaderHeight;
+    if (
+      typeof pinnedCount !== "number" || !Number.isInteger(pinnedCount) || pinnedCount < 0 || pinnedCount > groups.length
+      || typeof pinnedHeaderHeight !== "number" || !Number.isFinite(pinnedHeaderHeight) || pinnedHeaderHeight <= 0
+      || typeof recentsHeaderHeight !== "number" || !Number.isFinite(recentsHeaderHeight) || recentsHeaderHeight <= 0
+    ) return fallback;
+    const hasRecents = pinnedCount > 0 && pinnedCount < groups.length;
+    const recentsTop = layout.recentsTop;
+    if (hasRecents && (typeof recentsTop !== "number" || !Number.isFinite(recentsTop) || recentsTop < 0)) return fallback;
+    return {
+      pinnedCount,
+      pinnedHeaderHeight,
+      recentsTop: hasRecents ? recentsTop as number : null,
+      recentsHeaderHeight,
+    };
+  } catch {
+    return fallback;
+  }
 }
 
 export interface EnhancementSessionOdooAddon {
@@ -474,6 +564,28 @@ export function getEnhancementSessionItemHeight(
   return fallback;
 }
 
+export interface SearchArchiveSnapshot {
+  enabled: boolean;
+  ready: boolean;
+  blocked: boolean;
+  generation: number | null;
+  ids: string[];
+}
+
+/** Read the archive owner's current snapshot without taking over its writes. */
+export function getSearchArchiveSnapshot(win: WindowRecord | undefined = getDefaultWindow()): SearchArchiveSnapshot {
+  const unavailable: SearchArchiveSnapshot = { enabled: true, ready: false, blocked: true, generation: null, ids: [] };
+  try {
+    const read = win?.__PI_ENH_GET_SEARCH_ARCHIVE_SNAPSHOT__;
+    if (typeof read !== "function") return unavailable;
+    const value = read();
+    if (!value || typeof value !== "object" || typeof value.enabled !== "boolean" || typeof value.ready !== "boolean" || typeof value.blocked !== "boolean" || !Array.isArray(value.ids)
+      || !value.ids.every((id: unknown) => typeof id === "string" && id.length > 0)
+      || (value.generation !== null && (!Number.isSafeInteger(value.generation) || value.generation < 0))) return unavailable;
+    return { enabled: value.enabled, ready: value.ready, blocked: value.blocked, generation: value.generation, ids: [...new Set<string>(value.ids)] };
+  } catch { return unavailable; }
+}
+
 export function processEnhancementSearchResults<T>(
   results: T[] | undefined,
   win: WindowRecord | undefined = getDefaultWindow(),
@@ -532,7 +644,7 @@ export function getEnhancementProjectActivity(projectKey: string | null, others 
   } catch { return null; }
 }
 
-export function getEnhancementSessionStatus(sessionId: string): { status: string; unread?: boolean; unseenError?: boolean } | null {
+export function getEnhancementSessionStatus(sessionId: string): { status: string; execution?: string; syncState?: string; unread?: boolean; unseenError?: boolean } | null {
   const win = getDefaultWindow();
   try {
     if (typeof win?.__PI_ENH_IS_PLUGIN_ENABLED__ === "function" && win.__PI_ENH_IS_PLUGIN_ENABLED__("project-status-indicator") === false) return null;

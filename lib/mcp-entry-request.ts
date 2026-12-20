@@ -4,7 +4,7 @@ import { isAbsolute, resolve } from "node:path";
 import { getAgentDir, type McpServerConfig } from "@earendil-works/pi-coding-agent";
 import type { McpErrorResponse, McpRefusalReason, McpScope } from "./api-types";
 import { isMcpDisabledByOperator, MCP_DISABLE_VARIABLE } from "./builtin-extensions";
-import { getAllowedFileRoots, isExistingFilePathAllowed } from "./file-access";
+import { getAllowedFileRoots, getAllowedFileRootsForRequest, isExistingFilePathAllowed } from "./file-access";
 import { mcpEntryConfigKey } from "./mcp-config-key";
 import { readMcpServerConfigs, readMcpServerEntry } from "./mcp-config-read";
 import { findWebPasswordField } from "./mcp-transport";
@@ -78,11 +78,14 @@ export function isMcpEntryRefusal(value: unknown): value is McpEntryRefusal {
  * `cwd-denied`) — and only then a directory (400 `cwd-not-directory`), so a
  * folder outside the roots gets the same answer whether or not it exists.
  */
-export async function validateMcpProject(value: unknown): Promise<McpRequestProject | McpEntryRefusal> {
+export async function validateMcpProject(
+  value: unknown,
+  req?: Request,
+): Promise<McpRequestProject | McpEntryRefusal> {
   if (typeof value !== "string" || !value.trim() || !isAbsolute(value)) {
     return mcpEntryRefusal(400, "cwd-invalid", "cwd must be an absolute path");
   }
-  const allowedRoots = await getAllowedFileRoots();
+  const allowedRoots = req ? await getAllowedFileRootsForRequest(req) : await getAllowedFileRoots();
   if (!isExistingFilePathAllowed(value, allowedRoots)) return mcpEntryRefusal(403, "cwd-denied", "Access denied");
   const cwd = resolve(value);
   let directory = false;

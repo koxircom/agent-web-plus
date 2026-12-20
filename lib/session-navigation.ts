@@ -11,6 +11,6 @@ export function replaceSessionUrl(url: string): void {
 }
 
 /** A directory belongs to an execution host; persist both in shareable links. */
-export function newSessionUrl(cwd: string, engine: "pi" | "codex"): string {
+export function newSessionUrl(cwd: string, engine: "pi" | "codex" | "acp"): string {
   return `?engine=${engine}&cwd=${encodeURIComponent(cwd)}`;
 }

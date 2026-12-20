@@ -233,6 +233,24 @@ function startSubscription(): void {
   // per-tab long-lived connection competes with session events on HTTP/1.1.
 }
 
+export function hydrateBrowserTabTitleSnapshot(data: unknown): void {
+  if (hasAttemptedInitialFetch || !isValidPayload(data)) return;
+  hasAttemptedInitialFetch = true;
+  if (data.revision >= currentSnapshot.revision) {
+    currentSnapshot = {
+      ...currentSnapshot,
+      appearance: data.appearance ?? null,
+      rawTitle: data.title,
+      customTitle: data.customTitle ?? normalizeBrowserTabTitle(data.title),
+      revision: data.revision,
+      version: 1,
+      isLoading: false,
+      error: null,
+      isConflict: false,
+    };
+  }
+}
+
 export function receiveBrowserTabTitleStatus(data: unknown): void {
   if (!subscriptionActive || !isValidPayload(data) || data.revision < currentSnapshot.revision) return;
   updateSnapshot({

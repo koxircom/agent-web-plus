@@ -1,6 +1,6 @@
 import { clampModelThinkingLevel, type ModelThinkingLevel } from "./model-thinking-level";
 
-type Engine = "pi" | "codex";
+type Engine = "pi" | "codex" | "acp";
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
 type Preference = { provider: string; modelId: string; thinkingLevel: ModelThinkingLevel | null };
 const levels = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);

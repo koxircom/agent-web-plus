@@ -1,4 +1,14 @@
 import type { BrowserTabAppearance } from "./browser-tab-appearance";
+import {
+  BROWSER_TITLE_SNAPSHOT_URL,
+  LEGACY_BROWSER_TITLE_EVENTS_URL,
+  MULTIPLEX_BROWSER_TITLE_CHANNEL,
+  resetSharedClientEventMuxForTesting,
+  subscribeBrowserTitleViaMux,
+  type ClientBrowserTitleSubscribeOptions,
+  type ClientBrowserTitleSubscriber,
+  type ClientBrowserTitleSubscriptionHandle,
+} from "./client-event-mux";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -314,4 +324,28 @@ export function resetAllSubscriptionsForTesting(): void {
     cleanupHub(hub);
   }
   hubs.clear();
+  resetSharedClientEventMuxForTesting();
+}
+
+export {
+  BROWSER_TITLE_SNAPSHOT_URL,
+  LEGACY_BROWSER_TITLE_EVENTS_URL,
+  MULTIPLEX_BROWSER_TITLE_CHANNEL,
+  type ClientBrowserTitleSubscribeOptions,
+  type ClientBrowserTitleSubscriber,
+  type ClientBrowserTitleSubscriptionHandle,
+};
+
+/**
+ * Client-side browser-title subscription that prefers the shared multiplexed
+ * SSE channel (`/api/events/multiplex?channels=browser-title`, with cross-tab
+ * BroadcastChannel sharing and `gap` snapshot resync) and automatically falls
+ * back to legacy `/api/ui-settings/browser-title/events` when multiplex is
+ * unavailable.
+ */
+export function subscribeBrowserTitleClient(
+  subscriber: ClientBrowserTitleSubscriber,
+  options: ClientBrowserTitleSubscribeOptions = {},
+): ClientBrowserTitleSubscriptionHandle {
+  return subscribeBrowserTitleViaMux(subscriber, options);
 }

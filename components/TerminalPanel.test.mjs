@@ -107,3 +107,8 @@ test("failed or stopped delivery discards queued input without retrying commands
   await setImmediate();
   assert.equal(fetch.mock.callCount(), 1);
 });
+
+test("TerminalPanel wraps rendering in ErrorBoundary and rebuilds error-state tabs on restart", () => {
+  assert.match(panelSource, /class TerminalPanelErrorBoundary extends Component/);
+  assert.match(panelSource, /if \(tab\.closing === "restart" && statusRef\.current === "error"\) \{\s*callbacksRef\.current\.onClosed\(\);\s*return;\s*\}/);
+});

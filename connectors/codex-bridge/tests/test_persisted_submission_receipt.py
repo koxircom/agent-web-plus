@@ -47,7 +47,35 @@ class PersistedReceiptTests(unittest.TestCase):
         for status in ['queued','cancelled','recalled','failed']:
             bridge._record=lambda identifier,status=status:{'submissions':{token:{'status':status}}}
             self.assertFalse(StandaloneBridge.submission_receipt(bridge,sid,token)['deliveryConfirmed'])
-        history.confirmed_user_receipt.assert_not_called()
+        self.assertEqual(history.confirmed_user_receipt.call_count, 4)  # every status has an independent persisted-user proof
+
+    def test_terminal_status_can_expose_late_exact_persisted_user_without_changing_status(self):
+        from unittest.mock import Mock
+        sid='01901234-5678-7000-8000-000000000001';token='01901234-5678-7000-8000-000000000002'
+        history=SimpleNamespace(confirmed_user_receipt=Mock(return_value=True))
+        bridge=SimpleNamespace(_record=lambda _: {},live={},history=history)
+        for status in ['failed','cancelled','recalled']:
+            bridge._record=lambda _, status=status: {'submissions':{token:{'status':status}}}
+            result=StandaloneBridge.submission_receipt(bridge,sid,token)
+            self.assertEqual(result['status'],status)
+            self.assertTrue(result['persistedUserConfirmed'])
+            self.assertFalse(result['deliveryConfirmed'], 'legacy admission semantics remain unchanged')
+        history.confirmed_user_receipt.assert_called_with(sid,token)
+        history.confirmed_user_receipt.return_value=False
+        self.assertFalse(StandaloneBridge.submission_receipt(bridge,sid,token)['persistedUserConfirmed'])
+
+    def test_queue_admission_does_not_claim_a_persisted_user(self):
+        from unittest.mock import Mock
+        sid='01901234-5678-7000-8000-000000000001';token='01901234-5678-7000-8000-000000000002'
+        history=SimpleNamespace(confirmed_user_receipt=Mock(return_value=False))
+        bridge=SimpleNamespace(_record=lambda _: {'submissions':{token:{'status':'queued','nativeQueueConfirmed':True,'nativeQueueId':'queue-1'}}},live={},history=history)
+        before=StandaloneBridge.submission_receipt(bridge,sid,token)
+        self.assertTrue(before['deliveryConfirmed']);self.assertFalse(before['persistedUserConfirmed'])
+        history.confirmed_user_receipt.return_value=True
+        after=StandaloneBridge.submission_receipt(bridge,sid,token)
+        self.assertTrue(after['persistedUserConfirmed']);self.assertEqual(after['id'],token)
+        bridge._record=lambda _: {'submissions':{}}
+        self.assertTrue(StandaloneBridge.submission_receipt(bridge,sid,token)['persistedUserConfirmed'])
 
     def test_web_receipt_uses_its_own_home_and_unavailable_history_keeps_original(self):
         from unittest.mock import Mock
@@ -69,6 +97,6 @@ class PersistedReceiptTests(unittest.TestCase):
         bridge=SimpleNamespace(_record=lambda _: {'runtime':'history','submissions':{}},live={sid:live},history=SimpleNamespace(confirmed_user_receipt=lambda *_:True))
         result=StandaloneBridge.submission_receipt(bridge,sid,token)
         self.assertEqual(result,{'id':token,'status':'accepted','deliveryConfirmed':True,
-                                 'nativeQueueConfirmed':False,'nativeQueueRejected':False})
+                                 'persistedUserConfirmed':True,'nativeQueueConfirmed':False,'nativeQueueRejected':False})
 
 if __name__=='__main__':unittest.main()

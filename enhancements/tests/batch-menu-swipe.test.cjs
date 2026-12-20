@@ -1,25 +1,28 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 
-const assert = require("node:assert/strict");
-const fs = require("node:fs");
-const path = require("node:path");
-const vm = require("node:vm");
+const bundlePath = path.join(__dirname, '..', '..', 'public', 'pi-web-enhancements.js');
+const touchHookPath = path.join(__dirname, '..', '..', 'hooks', 'useSessionBatchTouch.ts');
+const rowMenuPath = path.join(__dirname, '..', '..', 'components', 'SessionRowMenu.tsx');
 
-console.log("=== Testing Batch Selection & Mobile Swipe Logic ===");
+test('public bundle compiles cleanly and retires legacy DOM batch menu/swipe globals', () => {
+  const code = fs.readFileSync(bundlePath, 'utf8');
+  assert.doesNotMatch(code, /\bisBatchTouchDragging\b/);
+  assert.doesNotMatch(code, /\bhandleBatchTouchAutoScroll\b/);
+  assert.doesNotMatch(code, /接力提示词仅支持单个会话|从磁盘重载仅支持单个会话/);
+  new vm.Script(code, { filename: 'pi-web-enhancements.js' });
+});
 
-const bundlePath = path.join(__dirname, "..", "..", "public", "pi-web-enhancements.js");
-const code = fs.readFileSync(bundlePath, "utf8");
-
-// Assert critical strings exist in the bundle
-assert(code.includes("isBatchTouchDragging"), "Bundle must contain isBatchTouchDragging");
-assert(code.includes("batchTouchTargetState"), "Bundle must contain batchTouchTargetState");
-assert(code.includes("pi-enh-menu-item-disabled"), "Bundle must contain pi-enh-menu-item-disabled");
-assert(code.includes("多选状态下不支持重命名"), "Bundle must contain rename disabled hint");
-assert(code.includes("接力提示词仅支持单个会话"), "Bundle must contain copy-prompt disabled hint");
-assert(code.includes("从磁盘重载仅支持单个会话"), "Bundle must contain reload-session disabled hint");
-assert(code.includes("handleBatchTouchAutoScroll"), "Bundle must contain edge auto-scroll handler");
-
-console.log("✓ Bundle static token verification passed.");
-
-// Check syntax and structure
-const script = new vm.Script(code);
-console.log("✓ Script compilation and vm.Script syntax test passed.");
+test('native React hooks and SessionRowMenu own batch touch swipe selection and batch actions', () => {
+  const touchHook = fs.readFileSync(touchHookPath, 'utf8');
+  const rowMenu = fs.readFileSync(rowMenuPath, 'utf8');
+  assert.match(touchHook, /export function installSessionBatchTouch\(/);
+  assert.match(touchHook, /\.pi-native-session-batch-checkbox/);
+  assert.match(touchHook, /el\.scrollTop \+= delta/);
+  assert.match(rowMenu, /批量操作 · 所选/);
+  assert.match(rowMenu, /EXECUTE_BATCH_DELETE_SESSIONS/);
+});

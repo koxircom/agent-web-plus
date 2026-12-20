@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -84,6 +85,10 @@ test("ProcessDurationBadge inline layout & styling in 390px and 1124px viewports
       isMobile: true,
     });
 
+  const ownTempDir = !process.env.AWP_SCREENSHOT_DIR;
+  const screenshotDir = process.env.AWP_SCREENSHOT_DIR || fs.mkdtempSync(path.join(os.tmpdir(), "process-duration-inline-"));
+  fs.mkdirSync(screenshotDir, { recursive: true });
+
   try {
     await page.goto(`${serverInfo.origin}/`, { waitUntil: "networkidle" });
 
@@ -158,9 +163,9 @@ test("ProcessDurationBadge inline layout & styling in 390px and 1124px viewports
     );
 
     // Save screenshot for 390px
-    fs.mkdirSync("/workspace/work", { recursive: true });
-    await page.screenshot({ path: "/workspace/work/process-duration-inline-390.png" });
-    fs.chmodSync("/workspace/work/process-duration-inline-390.png", 0o644);
+    const shot390 = path.join(screenshotDir, "process-duration-inline-390.png");
+    await page.screenshot({ path: shot390 });
+    fs.chmodSync(shot390, 0o644);
 
     // 2. Desktop viewport: 1124px
     await page.setViewportSize({ width: 1124, height: 800 });
@@ -182,8 +187,9 @@ test("ProcessDurationBadge inline layout & styling in 390px and 1124px viewports
       `On 1124px desktop, badge must follow label, not at far right (remaining right space is ${deskRightMargin}px)`,
     );
 
-    await page.screenshot({ path: "/workspace/work/process-duration-inline-1124.png" });
-    fs.chmodSync("/workspace/work/process-duration-inline-1124.png", 0o644);
+    const shot1124 = path.join(screenshotDir, "process-duration-inline-1124.png");
+    await page.screenshot({ path: shot1124 });
+    fs.chmodSync(shot1124, 0o644);
 
     // 3. Theme consistency (Light & Dark)
     const toggleBtn = page.locator('[data-testid="toggle-theme"]');
@@ -224,5 +230,8 @@ test("ProcessDurationBadge inline layout & styling in 390px and 1124px viewports
   } finally {
     await browser.close();
     await serverInfo.close();
+    if (ownTempDir) {
+      fs.rmSync(screenshotDir, { recursive: true, force: true });
+    }
   }
 });

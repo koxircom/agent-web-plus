@@ -225,3 +225,29 @@ test("profiles route rejects missing paths, malformed profiles, and unsafe names
   assert.equal(response.status, 400);
   assert.deepEqual(await response.json(), { error: "enabled required" });
 });
+
+test("profiles route clears stale subagentOverrides entries on PUT and DELETE", async (t) => {
+  const { readSubagentSettings, writeSubagentProfileOverride } = await jiti.import("../../../../lib/subagent-settings.ts");
+  const cwd = await mkdtemp(join(tmpdir(), "pi-web-subagent-override-clear-"));
+  allowFileRoot(cwd);
+  t.after(async () => {
+    writeSubagentProfileOverride("override-test-agent", null);
+    await rm(cwd, { recursive: true, force: true });
+  });
+
+  writeSubagentProfileOverride("override-test-agent", { model: "openai-codex/gpt-6-luna", thinking: "xhigh" });
+  assert.equal(readSubagentSettings().subagentOverrides["override-test-agent"].model, "openai-codex/gpt-6-luna");
+
+  const putRes = await PUT(jsonRequest("PUT", {
+    cwd,
+    scope: "project",
+    profile: profile({ name: "override-test-agent", model: "workbuddy2api/deepseek-v4.1-flash", thinking: "high" }),
+  }));
+  assert.equal(putRes.status, 200);
+  assert.equal(readSubagentSettings().subagentOverrides["override-test-agent"], undefined);
+
+  writeSubagentProfileOverride("override-test-agent", { model: "openai-codex/gpt-6-luna" });
+  const delRes = await DELETE(jsonRequest("DELETE", { cwd, scope: "project", name: "override-test-agent" }));
+  assert.equal(delRes.status, 200);
+  assert.equal(readSubagentSettings().subagentOverrides["override-test-agent"], undefined);
+});

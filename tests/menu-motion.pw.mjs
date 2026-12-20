@@ -10,7 +10,7 @@ const cssSource = fs.readFileSync(path.join(root, "app/globals.css"), "utf8");
 
 const nativeMenuOwners = [
   {
-    file: "components/SessionSidebar.tsx",
+    file: "components/session-sidebar/SessionSidebarPrimitives.tsx",
     pattern: /className="pi-native-menu-motion"\s+data-menu-motion-state=\{open \? "open" : "closed"\}\s+inert=\{!open\}\s+aria-hidden=\{!open\}/,
   },
   {

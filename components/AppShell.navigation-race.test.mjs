@@ -102,6 +102,7 @@ function makeHarness({ sessionCatalog = [], initialSession = { id: "initial", cw
     setRefreshKey() { context.refreshCount += 1; },
     setPendingQuotePrompt() {},
     handleSessionSubmissionChange() {},
+    noteSessionNavigation() {},
   });
   context.advanceNavigationIntent = () => ++context.navigationIntentRef.current;
   vm.runInContext(`${executableNavigation}\n${lifecycle}`, context);
@@ -275,4 +276,13 @@ test("reselecting the current session requests fresh history without remounting 
   assert.equal(context.sessionRefreshKey, 1);
   assert.equal(context.sessionRemounts, 0);
   assert.match(source, /sessionRefreshKey=\{sessionRefreshKey\}/);
+});
+
+test("pi-enh-open-session and pi-enh:session-reload events are wired and cleaned up in AppShell", () => {
+  assert.match(source, /window\.addEventListener\("pi-enh-open-session", onOpenSession\);/);
+  assert.match(source, /window\.removeEventListener\("pi-enh-open-session", onOpenSession\);/);
+  assert.match(source, /window\.addEventListener\("pi-enh:session-reload", onSessionReload\);/);
+  assert.match(source, /window\.removeEventListener\("pi-enh:session-reload", onSessionReload\);/);
+  assert.match(source, /onOpenSession[\s\S]*?handleOpenSession\(sessionId\.trim\(\)\)/);
+  assert.match(source, /onSessionReload[\s\S]*?selectedSessionIdRef\.current === trimmedId[\s\S]*?setRefreshKey\(\(k\) => k \+ 1\)[\s\S]*?setSessionRefreshKey\(\(k\) => k \+ 1\)[\s\S]*?hydrateSelectedSession\(trimmedId\)/);
 });

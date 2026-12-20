@@ -383,6 +383,37 @@ class SubagentViewsTests(unittest.TestCase):
 
         self.assertEqual(before_count, after_count)
 
+    def test_managed_worktree_parent_scope_allowed_when_store_authorizes(self):
+        managed_dir = self.home / "worktrees" / "wt-1" / "repo"
+        managed_dir.mkdir(parents=True)
+        parent_id = str(uuid.uuid4())
+        child_id = str(uuid.uuid4())
+        self._insert_thread(parent_id, name="托管工作树主任务", cwd=str(managed_dir))
+        self._insert_thread(
+            child_id,
+            parent_id=parent_id,
+            cwd=str(managed_dir),
+            nickname="工作树子任务",
+            rollout_content='{"type":"event_msg","payload":{"type":"task_completed"}}\n',
+        )
+
+        # Without store.workspace authorization, out-of-workspace managed worktree is rejected
+        with self.assertRaises(PermissionError):
+            subagents(self.bridge, parent_id)
+
+        # With store.workspace authorization matching WslHistory.workspace, list & detail succeed
+        self.store.workspace = (
+            lambda cwd: {"path": self.workspace_dir, "name": "test", "key": "test"}
+            if Path(cwd).resolve().is_relative_to((self.home / "worktrees").resolve())
+            else None
+        )
+        res = subagents(self.bridge, parent_id)
+        self.assertEqual(len(res["agents"]), 1)
+        self.assertEqual(res["agents"][0]["id"], child_id)
+        detail = subagents(self.bridge, parent_id, child_id)
+        self.assertEqual(detail["id"], child_id)
+        self.assertEqual(detail["status"], "completed")
+
 
 if __name__ == "__main__":
     unittest.main()

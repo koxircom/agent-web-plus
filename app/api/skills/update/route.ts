@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import { runNpx } from "@/lib/npx";
 import type { SkillInstallScope } from "@/lib/api-types";
 import { buildSkillUpdateArgs } from "@/lib/skill-updates";
-import { loadSkillsWithInstallInfo } from "@/lib/skills-service";
+import { clearAdminSkillsCatalogCache } from "@/lib/admin-skills-catalog";
+import { invalidateSkillsCache, loadSkillsWithInstallInfo } from "@/lib/skills-service";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 
 export const dynamic = "force-dynamic";
@@ -44,6 +45,8 @@ export async function POST(req: Request) {
       env: { ...process.env, FORCE_COLOR: "0" },
     });
 
+    invalidateSkillsCache();
+    clearAdminSkillsCatalogCache();
     const refreshed = await loadSkillsWithInstallInfo(cwd);
     const updatedSkill = refreshed.skills.find(
       (item) => item.install?.package === pkg && item.install.scope === scope,

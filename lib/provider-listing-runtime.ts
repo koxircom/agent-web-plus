@@ -22,6 +22,11 @@ export async function collectProviderListingInputs(
     // per-provider auth status only.
   }
 
+  const modelCountsByProvider = new Map<string, number>();
+  for (const model of models) {
+    modelCountsByProvider.set(model.provider, (modelCountsByProvider.get(model.provider) ?? 0) + 1);
+  }
+
   return modelRuntime.getProviders().map((provider) => ({
     id: provider.id,
     name: provider.name,
@@ -32,6 +37,6 @@ export async function collectProviderListingInputs(
     ...(credentialTypes.has(provider.id)
       ? { credentialType: credentialTypes.get(provider.id) }
       : {}),
-    modelCount: models.filter((model) => model.provider === provider.id).length,
+    modelCount: modelCountsByProvider.get(provider.id) ?? 0,
   }));
 }

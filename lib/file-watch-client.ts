@@ -15,7 +15,7 @@ export type FileWatchChangeReason = "connected" | "modified" | "deleted" | "recr
 export interface FileWatchClientOptions {
   filePath: string;
   sourceSessionId?: string | null;
-  executionEngine?: "pi" | "codex";
+  executionEngine?: "pi" | "codex" | "acp";
   connectionId?: string | null;
   watchEnabled?: boolean;
   isPageVisible?: boolean;
@@ -30,7 +30,7 @@ export interface FileWatchClientOptions {
 export function buildWatchMetaUrl(
   filePath: string,
   sourceSessionId?: string | null,
-  executionEngine?: "pi" | "codex",
+  executionEngine?: "pi" | "codex" | "acp",
   connectionId?: string | null,
 ): string {
   const encoded = encodeFilePathForApi(filePath);
@@ -294,7 +294,7 @@ export class FileWatchClient {
 export interface UseFileWatchParams {
   filePath: string;
   sourceSessionId?: string | null;
-  executionEngine?: "pi" | "codex";
+  executionEngine?: "pi" | "codex" | "acp";
   connectionId?: string | null;
   watchEnabled?: boolean;
   isPageVisible: boolean;
@@ -327,7 +327,7 @@ export function useFileWatch({
   onErrorRef.current = onError;
 
   useEffect(() => {
-    if (!watchEnabled || !isPageVisible) {
+    if (!watchEnabled || !isPageVisible || !filePath) {
       return;
     }
 

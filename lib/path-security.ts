@@ -47,6 +47,18 @@ export function hasParentDirectorySegment(target: string): boolean {
   return target.split(separator).includes("..");
 }
 
+/**
+ * Whether a Windows path carries an NTFS alternate data stream or attribute
+ * selector (`:...`, such as `::$INDEX_ALLOCATION`, `:$I30:$INDEX_ALLOCATION`,
+ * or `::$DATA`).
+ */
+export function hasWindowsStreamSegment(target: string): boolean {
+  if (process.platform !== "win32" && !isWindowsAbsolutePath(target)) return false;
+  const withoutPrefix = target.replace(/^[\\/]{2}[?.][\\/]/, "");
+  const afterDrive = /^[a-zA-Z]:/.test(withoutPrefix) ? withoutPrefix.slice(2) : withoutPrefix;
+  return afterDrive.includes(":");
+}
+
 export function isExistingPathWithinRoots(target: string, roots: Set<string>): boolean {
   if (hasParentDirectorySegment(target)) return false;
   let realTarget: string;

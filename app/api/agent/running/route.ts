@@ -5,6 +5,8 @@ import { readAgentWebSettings, normalizeBrowserTabTitle } from "@/lib/browser-ta
 import { readExecutionEngineSettings } from "@/lib/execution-engine-settings";
 import { NextResponse } from "next/server";
 import { getSessionListVersion } from "@/lib/session-reader";
+import { filterRunningStatusPayloadForUser } from "@/lib/web-session-access";
+import { resolveRequestWebUser } from "@/lib/web-users";
 import {
   getLocalMemoryMaintenanceSnapshot,
   getCompletionNotificationSuppressedRpcSessionIds,
@@ -26,8 +28,10 @@ async function handleGet(request: Request) {
   const rawConnectionId = params.get("connectionId");
   if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
   const connectionId = rawConnectionId || undefined;
-  if (connectionId && requestedEngine === "pi") return NextResponse.json({ error: "connectionId 仅支持 Codex" }, { status: 400 });
-  const engine = connectionId ? "codex" : requestedEngine === "pi" || requestedEngine === "codex" ? requestedEngine : (await readExecutionEngineSettings()).defaultEngine;
+  if (connectionId && (requestedEngine === "pi" || requestedEngine === "acp")) {
+    return NextResponse.json({ error: "connectionId 仅支持 Codex" }, { status: 400 });
+  }
+  const engine = connectionId ? "codex" : requestedEngine === "pi" || requestedEngine === "codex" || requestedEngine === "acp" ? requestedEngine : (await readExecutionEngineSettings()).defaultEngine;
   // Shared transport, independent errors: malformed title settings must not
   // turn a healthy task-status response into an outage.
   let titleFields: { browserTitle?: { version: number; revision: number; title: string; customTitle: string; appearance?: BrowserTabAppearance | null }; browserTitleError?: string };
@@ -37,10 +41,24 @@ async function handleGet(request: Request) {
   } catch {
     titleFields = { browserTitleError: "Failed to read browser title settings" };
   }
+  if (engine === "acp") {
+    const acpMod = await import("@/lib/execution-engines/acp-engine");
+    const rawAcpPayload = {
+      ...acpMod.getAcpProjectStatusSnapshot(),
+      ...titleFields,
+      sessionListVersion: getSessionListVersion(),
+      runningSessionIds: acpMod.getRunningAcpSessionIds(),
+      completionNotificationSuppressedSessionIds: [],
+    };
+    return NextResponse.json(await filterRunningStatusPayloadForUser(rawAcpPayload, resolveRequestWebUser(request)), {
+      headers: { "Cache-Control": "no-store" },
+    });
+  }
   if (engine === "codex") {
     try {
       const status = await (await import("@/lib/execution-engines/codex-engine")).codexRunningStatus(request.signal, connectionId);
-      return Response.json({ ...status, ...titleFields }, { headers: { "Cache-Control": "no-store" } });
+      const filtered = await filterRunningStatusPayloadForUser({ ...status, ...titleFields }, resolveRequestWebUser(request));
+      return Response.json(filtered, { headers: { "Cache-Control": "no-store" } });
     } catch (error) {
       if (request.signal.aborted || (error instanceof Error && error.name === "AbortError")) return new Response(null, { status: 204 });
       const status = error instanceof CodexBridgeError && Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 500;
@@ -49,18 +67,18 @@ async function handleGet(request: Request) {
     }
   }
   const waitingResult = await getRpcWaitingSessionsSnapshot();
-  return NextResponse.json(
-    {
-      ...getRpcProjectStatusSnapshot(),
-      ...titleFields,
-      sessionListVersion: getSessionListVersion(),
-      runningSessionIds: getRunningRpcSessionIds(),
-      completionNotificationSuppressedSessionIds: getCompletionNotificationSuppressedRpcSessionIds(),
-      collaborationWaitingSessions: waitingResult.sessions,
-      collaborationAuthorityAvailable: waitingResult.authorityAvailable,
-    },
-    { headers: { "Cache-Control": "no-store" } },
-  );
+  const user = resolveRequestWebUser(request);
+  const rawPayload = {
+    ...getRpcProjectStatusSnapshot(),
+    ...titleFields,
+    sessionListVersion: getSessionListVersion(),
+    runningSessionIds: getRunningRpcSessionIds(),
+    completionNotificationSuppressedSessionIds: getCompletionNotificationSuppressedRpcSessionIds(),
+    collaborationWaitingSessions: waitingResult.sessions,
+    collaborationAuthorityAvailable: waitingResult.authorityAvailable,
+  };
+  const payload = await filterRunningStatusPayloadForUser(rawPayload, user);
+  return NextResponse.json(payload, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function GET(request: Request) {

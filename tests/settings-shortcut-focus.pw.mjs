@@ -18,7 +18,7 @@ const bundle=await esbuild.build({stdin:{resolveDir:root,loader:'tsx',contents:`
   </>;
  }
  createRoot(document.getElementById('root')).render(<React.StrictMode><I18nProvider><App/></I18nProvider></React.StrictMode>);
- `},bundle:true,write:false,format:'iife',alias:{'@':root},define:{'process.env.NODE_ENV':'"development"'}});
+ `},bundle:true,write:false,plugins:[{name:'css-module-stub',setup(b){b.onLoad({filter:/\.css$/},()=>({contents:'export default new Proxy({},{get:(_,k)=>String(k)});',loader:'js'}));}}],format:'iife',alias:{'@':root},define:{'process.env.NODE_ENV':'"development"'}});
 const cssDir=root+'/.next/static/css';const css=fs.readdirSync(cssDir).filter(f=>f.endsWith('.css')).map(f=>fs.readFileSync(cssDir+'/'+f,'utf8')).join('\n');assert(css.length>1000);
 let browser;const requests=[],errors=[];
 const server=http.createServer((req,res)=>{

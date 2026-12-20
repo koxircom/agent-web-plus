@@ -105,7 +105,8 @@ const child = spawn(
 wireChildProcessLifecycle(child);
 
 let browserOpened = false;
-const url = `http://${hostname}:${port}`;
+const urlHost = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname;
+const url = `http://${urlHost}:${port}`;
 
 child.stdout.on("data", (chunk) => {
   const text = chunk.toString();

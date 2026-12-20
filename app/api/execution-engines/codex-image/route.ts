@@ -15,7 +15,7 @@ export async function GET(request: Request) {
       return Response.json({ error: "图片会话来源不正确" }, { status: 400 });
     }
   }
-  const path = codexImagePath(nativeThread, url.searchParams.get("upload"), url.searchParams.get("desktop"));
+  const path = codexImagePath(nativeThread, url.searchParams.get("upload"), url.searchParams.get("desktop"), url.searchParams.get("inline"));
   if (!path) return Response.json({ error: "图片标识不正确" }, { status: 400 });
   try {
     const result = await codexBridgeRequest(path, undefined, connectionId ? { connectionId } : undefined);

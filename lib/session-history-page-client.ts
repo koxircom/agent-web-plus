@@ -1,4 +1,6 @@
+import { NATIVE_HISTORY_HEADER } from "./history-page-merge.ts";
 import { beginConnectionAttempt } from "./connection-diagnostics-client.ts";
+import { classifySessionEngine } from "./execution-engine-capabilities.ts";
 import { isSessionMemoryCacheEnabled } from "./session-sync-client.ts";
 import type {
   CachedHistoryPage,
@@ -86,10 +88,10 @@ async function executeGuardedGet(
   if (signal?.aborted || (isCurrent && !isCurrent())) return null;
 
   const diagnostic = beginConnectionAttempt({ operation: "history_read", url, sessionId: params.sessionId,
-    engine: params.sessionId.startsWith("codex:") ? "codex" : "pi" });
+    engine: classifySessionEngine(params.sessionId) });
   let responseStatus: number | undefined;
   try {
-  const res = await fetchFn(url, { method: "GET", cache: "no-store", signal, headers: diagnostic.headers });
+  const res = await fetchFn(url, { method: "GET", cache: "no-store", signal, headers: { ...diagnostic.headers, [NATIVE_HISTORY_HEADER]: "1" } });
   responseStatus = res.status;
   if (signal?.aborted || (isCurrent && !isCurrent())) return null;
 
@@ -256,7 +258,7 @@ export async function fetchHistoryPageContext(
   // 2. Cache Hit Candidate: Send HEAD to verify authorization and fingerprint
   if (cached && cached.fingerprint) {
     const diagnostic = beginConnectionAttempt({ operation: "history_read", url, sessionId,
-      engine: sessionId.startsWith("codex:") ? "codex" : "pi" });
+      engine: classifySessionEngine(sessionId) });
     let headRes: Response;
     try {
       headRes = await fetchFn(url, { method: "HEAD", cache: "no-store", signal, headers: diagnostic.headers });

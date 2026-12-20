@@ -1,9 +1,11 @@
 import { subscribePromptDeliveries } from "./prompt-delivery";
 import {
+  AGENT_EVENT_HEARTBEAT_MS,
   isEventIncludedInSnapshot,
   toClientAgentEvent,
   type AgentEventLike,
 } from "./agent-event-wire";
+import type { DebugEventStream } from "./debug-types";
 import { acquireSessionLivenessLease } from "./session-liveness";
 import type { TaskTiming } from "./task-timing";
 
@@ -14,10 +16,11 @@ export interface AgentEventStreamSession {
   isRunning?(): boolean;
   getCurrentTaskTiming?(): TaskTiming | null;
   getPendingExtensionUiRequests?(): AgentEventLike[];
+  getSessionSettingsEvent?(): AgentEventLike | null;
   onEvent(listener: (event: AgentEventLike) => void): () => void;
 }
 
-const HEARTBEAT_INTERVAL_MS = 15_000;
+const HEARTBEAT_INTERVAL_MS = AGENT_EVENT_HEARTBEAT_MS;
 
 /**
  * Backpressure for one SSE connection. The client is often a phone: when it
@@ -51,6 +54,65 @@ let lastBackpressureLogAt = 0;
  * inside the window reaches the client as one event per tool call.
  */
 export const TOOL_UPDATE_COALESCE_MS = 150;
+
+/**
+ * How long high-frequency `message_update` `text_delta` / `thinking_delta`
+ * chunks wait to be string-concatenated per `(eventType, contentIndex)` key.
+ * Any non-matching delta or boundary event (`*_start`, `*_end`, `tool_execution_*`,
+ * `turn_end`, `agent_end`, etc.) flushes pending deltas immediately to preserve
+ * strict causal ordering.
+ */
+export const DELTA_COALESCE_MS = 50;
+const MAX_COALESCED_DELTA_CHUNKS = 512;
+const MAX_COALESCED_DELTA_CHARS = 64 * 1024;
+
+type CoalescibleDeltaType = "text_delta" | "thinking_delta";
+
+interface CoalescibleDeltaInfo {
+  key: string;
+  eventType: CoalescibleDeltaType;
+  hasContentIndex: boolean;
+  contentIndex: number | undefined;
+  delta: string;
+}
+
+interface PendingAssistantDelta {
+  key: string;
+  eventType: CoalescibleDeltaType;
+  hasContentIndex: boolean;
+  contentIndex: number | undefined;
+  delta: string;
+  chunks: number;
+}
+
+function extractCoalescibleDelta(event: AgentEventLike): CoalescibleDeltaInfo | null {
+  if (event.type !== "message_update") return null;
+  for (const key of Object.keys(event)) {
+    if (key !== "type" && key !== "assistantMessageEvent") return null;
+  }
+  const update = event.assistantMessageEvent;
+  if (typeof update !== "object" || update === null || Array.isArray(update)) return null;
+  const record = update as Record<string, unknown>;
+  const eventType = record.type;
+  if (eventType !== "text_delta" && eventType !== "thinking_delta") return null;
+  if (typeof record.delta !== "string") return null;
+  const hasContentIndex = Object.prototype.hasOwnProperty.call(record, "contentIndex");
+  const contentIndex = record.contentIndex;
+  if (hasContentIndex && (typeof contentIndex !== "number" || !Number.isFinite(contentIndex))) {
+    return null;
+  }
+  for (const key of Object.keys(record)) {
+    if (key !== "type" && key !== "contentIndex" && key !== "delta") return null;
+  }
+  const indexKey = hasContentIndex ? String(contentIndex) : "__none__";
+  return {
+    key: `${eventType}\u0000${indexKey}`,
+    eventType,
+    hasContentIndex,
+    contentIndex: hasContentIndex ? (contentIndex as number) : undefined,
+    delta: record.delta,
+  };
+}
 
 /**
  * Whether a later event repairs this one if it is dropped. A `*_delta` only
@@ -109,10 +171,51 @@ const activeStreamClosers: Set<StreamCloser> =
   ((globalThis as Record<symbol, Set<StreamCloser>>)[CLOSER_REGISTRY] ??= new Set<StreamCloser>());
 
 /** Close every live SSE stream (called on process shutdown signals). */
+const STREAM_INFO_REGISTRY: symbol = Symbol.for("pi-web.agentEventStreamInfos");
+interface AgentEventStreamInfo {
+  sessionId: string;
+  holder: string | null;
+  address: string | null;
+  client: string | null;
+  openedAt: number;
+  connectedAt: number | null;
+  lastWriteAt: number | null;
+  droppedEvents(): number;
+  queuedBytes(): number;
+}
+const streamInfos: Map<StreamCloser, AgentEventStreamInfo> =
+  ((globalThis as Record<symbol, Map<StreamCloser, AgentEventStreamInfo>>)[STREAM_INFO_REGISTRY] ??= new Map());
+
 export function closeAllAgentEventStreams(): void {
   for (const close of [...activeStreamClosers]) {
     try { close("error"); } catch { /* stream already closed */ }
   }
+}
+
+export function listAgentEventStreams(): (DebugEventStream & { sessionId: string })[] {
+  const listed: (DebugEventStream & { sessionId: string })[] = [];
+  for (const info of streamInfos.values()) {
+    try {
+      listed.push({
+        sessionId: info.sessionId,
+        holder: info.holder,
+        address: info.address,
+        client: info.client,
+        openedAt: info.openedAt,
+        connectedAt: info.connectedAt,
+        lastWriteAt: info.lastWriteAt,
+        droppedEvents: info.droppedEvents(),
+        queuedBytes: info.queuedBytes(),
+      });
+    } catch {
+      // Drop malformed records without breaking snapshot.
+    }
+  }
+  return listed;
+}
+
+export function countAgentEventStreams(): number {
+  return activeStreamClosers.size;
 }
 
 function errorMessage(error: unknown): string {
@@ -142,6 +245,7 @@ export function extractSessionSnapshotEvents(
     type: "connected",
     sessionId,
     isStreaming: session.isStreaming,
+    isRunning,
     taskTiming,
     taskTimingObservedAt: Date.now(),
     pendingExtensionUiIds: bufferedEvents
@@ -167,6 +271,11 @@ export function extractSessionSnapshotEvents(
     }
   }
 
+  // A reconnect or second subscriber needs the current value, not the
+  // settings that happened to be buffered while the hub first subscribed.
+  const settings = session.getSessionSettingsEvent?.();
+  if (settings) events.push(settings);
+
   if (snapshot !== undefined && snapshot !== null) {
     events.push({ type: "message_start", message: snapshot });
   }
@@ -182,6 +291,7 @@ export function createAgentEventStream(
   req: Request,
   sessionId: string,
   sessionPromise: Promise<AgentEventStreamSession>,
+  meta: { holder?: string | null; address?: string | null; client?: string | null } = {},
 ): ReadableStream<Uint8Array> {
   let cancelStream: (closeController: boolean | "error") => void = () => {};
   let releaseLease: () => void = () => {};
@@ -197,6 +307,9 @@ export function createAgentEventStream(
       // Latest `tool_execution_update` per tool call id, waiting for the flush.
       const pendingToolUpdates = new Map<unknown, AgentEventLike>();
       let toolUpdateTimer: ReturnType<typeof setTimeout> | null = null;
+      // Coalesced `text_delta` / `thinking_delta` buffer waiting for the 50ms flush window.
+      let pendingDelta: PendingAssistantDelta | null = null;
+      let deltaCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
 
       // "error": hard-terminate the response (SSE client sees a broken
       // stream and reconnects). Used on process shutdown: a plain close() is
@@ -209,9 +322,13 @@ export function createAgentEventStream(
         closed = true;
         releaseLease();
         releaseLease = () => {};
+        streamInfos.delete(cleanup);
         activeStreamClosers.delete(cleanup);
         if (heartbeat !== null) clearInterval(heartbeat);
         if (toolUpdateTimer !== null) clearTimeout(toolUpdateTimer);
+        if (deltaCoalesceTimer !== null) clearTimeout(deltaCoalesceTimer);
+        deltaCoalesceTimer = null;
+        pendingDelta = null;
         pendingToolUpdates.clear();
         unsubscribeInbox?.();
         unsubscribeInbox = null;
@@ -224,12 +341,25 @@ export function createAgentEventStream(
           try { controller.close(); } catch { /* stream already closed */ }
         }
       };
+      let lastDesiredSize: number = STREAM_HIGH_WATER_MARK_BYTES;
+      let droppedEvents = 0;
+      const streamInfo: AgentEventStreamInfo = {
+        sessionId,
+        holder: meta.holder ?? null,
+        address: meta.address ?? null,
+        client: meta.client ?? null,
+        openedAt: Date.now(),
+        connectedAt: null,
+        lastWriteAt: null,
+        droppedEvents: () => droppedEvents,
+        queuedBytes: () => Math.max(0, STREAM_HIGH_WATER_MARK_BYTES - (controller.desiredSize ?? STREAM_HIGH_WATER_MARK_BYTES)),
+      };
       cancelStream = cleanup;
       releaseLease = acquireSessionLivenessLease(sessionId).release;
+      streamInfos.set(cleanup, streamInfo);
       activeStreamClosers.add(cleanup);
 
       const backlogLimitBytes = resolveBacklogLimitBytes();
-      let droppedEvents = 0;
       const enqueueText = (text: string, options?: { droppable?: boolean }) => {
         if (closed) return;
         const desiredSize = controller.desiredSize;
@@ -237,6 +367,7 @@ export function createAgentEventStream(
           cleanup(false);
           return;
         }
+        lastDesiredSize = desiredSize;
         const queuedBytes = STREAM_HIGH_WATER_MARK_BYTES - desiredSize;
         if (options?.droppable && queuedBytes > STREAM_HIGH_WATER_MARK_BYTES) {
           droppedEvents += 1;
@@ -253,20 +384,80 @@ export function createAgentEventStream(
         }
         try {
           controller.enqueue(encoder.encode(text));
+          streamInfo.lastWriteAt = Date.now();
         } catch {
           cleanup(false);
         }
       };
       const encode = (data: unknown, options?: { droppable?: boolean }) => {
+        if (
+          streamInfo.connectedAt === null
+          && data
+          && typeof data === "object"
+          && (data as { type?: unknown }).type === "connected"
+        ) {
+          streamInfo.connectedAt = Date.now();
+        }
         enqueueText(`data: ${JSON.stringify(data)}\n\n`, options);
+      };
+      const flushPendingDelta = () => {
+        if (deltaCoalesceTimer !== null) {
+          clearTimeout(deltaCoalesceTimer);
+          deltaCoalesceTimer = null;
+        }
+        if (!pendingDelta) return;
+        const current = pendingDelta;
+        pendingDelta = null;
+        const assistantMessageEvent: Record<string, unknown> = {
+          type: current.eventType,
+          ...(current.hasContentIndex ? { contentIndex: current.contentIndex } : {}),
+          delta: current.delta,
+        };
+        encode({
+          type: "message_update",
+          assistantMessageEvent,
+        }, { droppable: true });
       };
       const flushToolUpdates = () => {
         toolUpdateTimer = null;
+        flushPendingDelta();
         const updates = [...pendingToolUpdates.values()];
         pendingToolUpdates.clear();
         for (const update of updates) encode(update, { droppable: true });
       };
       const sendClientEvent = (clientEvent: AgentEventLike) => {
+        const coalescible = extractCoalescibleDelta(clientEvent);
+        if (coalescible) {
+          if (pendingDelta && pendingDelta.key !== coalescible.key) {
+            flushPendingDelta();
+          }
+          if (pendingDelta) {
+            pendingDelta.delta += coalescible.delta;
+            pendingDelta.chunks += 1;
+          } else {
+            pendingDelta = {
+              key: coalescible.key,
+              eventType: coalescible.eventType,
+              hasContentIndex: coalescible.hasContentIndex,
+              contentIndex: coalescible.contentIndex,
+              delta: coalescible.delta,
+              chunks: 1,
+            };
+            deltaCoalesceTimer = setTimeout(flushPendingDelta, DELTA_COALESCE_MS);
+          }
+          if (
+            pendingDelta.chunks >= MAX_COALESCED_DELTA_CHUNKS
+            || pendingDelta.delta.length >= MAX_COALESCED_DELTA_CHARS
+          ) {
+            flushPendingDelta();
+          }
+          return;
+        }
+
+        // Flush any buffered assistant delta before emitting any boundary or
+        // non-matching event so stream ordering stays strictly causal.
+        flushPendingDelta();
+
         if (clientEvent.type === "tool_execution_update") {
           pendingToolUpdates.set(clientEvent.toolCallId, clientEvent);
           toolUpdateTimer ??= setTimeout(flushToolUpdates, TOOL_UPDATE_COALESCE_MS);
@@ -285,7 +476,11 @@ export function createAgentEventStream(
       const forwardEvent = (event: AgentEventLike, snapshot: unknown) => {
         if (isEventIncludedInSnapshot(event, snapshot)) return;
         const clientEvent = toClientAgentEvent(event);
-        if (clientEvent) sendClientEvent(clientEvent);
+        if (clientEvent) {
+          sendClientEvent(clientEvent);
+        } else if (event.type === "turn_start" || event.type === "turn_end") {
+          flushPendingDelta();
+        }
       };
 
       // Inbox admission is independent of native runtime readiness. Every web
@@ -308,6 +503,7 @@ export function createAgentEventStream(
           let currentSnapshot: unknown = session.streamingMessage;
           const handleEvent = (event: AgentEventLike) => {
             if (event.type === "session_shutdown") {
+              flushPendingDelta();
               cleanup(true);
               return;
             }
@@ -373,5 +569,8 @@ export function createAgentEventStream(
     cancel() {
       cancelStream(false);
     },
+  }, {
+    highWaterMark: STREAM_HIGH_WATER_MARK_BYTES,
+    size: (chunk) => chunk.byteLength,
   });
 }

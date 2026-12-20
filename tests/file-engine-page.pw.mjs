@@ -9,16 +9,16 @@ import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('..',import.meta.url)),require=createRequire(import.meta.url),{chromium}=require('playwright');
-const output=path.resolve(root,'../acceptance'),scratch=fs.mkdtempSync(path.join(os.tmpdir(),'pi-file-context-'));
-const origin='http://127.0.0.1:31365',password=crypto.randomUUID(),cwd='/isolated/shared-repo';
+const output=fs.mkdtempSync(path.join(os.tmpdir(),'pi-file-engine-page-')),scratch=fs.mkdtempSync(path.join(os.tmpdir(),'pi-file-context-'));
+const probe=net.createServer();await new Promise((res,rej)=>{probe.once('error',rej);probe.listen(0,'127.0.0.1',res);});const port=probe.address().port;await new Promise(res=>probe.close(res));
+const origin='http://127.0.0.1:'+port,password=crypto.randomUUID(),cwd='/isolated/shared-repo';
 const cases=[],pageErrors=[],requests=[],blocked=[];let browser,child,log='';
 fs.mkdirSync(output,{recursive:true});
 try{
  assert(fs.existsSync(root+'/.next/BUILD_ID'));
- await new Promise((resolve,reject)=>{const s=net.createServer();s.once('error',reject);s.listen(31365,'127.0.0.1',()=>s.close(resolve));});
- child=spawn(process.execPath,[require.resolve('next/dist/bin/next'),'start','-H','127.0.0.1','-p','31365'],{cwd:root,env:{...process.env,PI_CODING_AGENT_DIR:scratch,PI_AGENT_DIR:scratch,PI_WEB_PASSWORD:password,NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe']});
+ child=spawn(process.execPath,[require.resolve('next/dist/bin/next'),'start','-H','127.0.0.1','-p',String(port)],{cwd:root,env:{...process.env,PI_CODING_AGENT_DIR:scratch,PI_AGENT_DIR:scratch,PI_WEB_PASSWORD:password,NEXT_TELEMETRY_DISABLED:'1'},stdio:['ignore','pipe','pipe']});
  child.stdout.on('data',x=>log+=x);child.stderr.on('data',x=>log+=x);
- fs.writeFileSync(output+'/FILE_PAGE_PROCESS.json',JSON.stringify({pid:child.pid,startTicks:fs.readFileSync('/proc/'+child.pid+'/stat','utf8').split(' ')[21],port:31365}));
+ fs.writeFileSync(output+'/FILE_PAGE_PROCESS.json',JSON.stringify({pid:child.pid,startTicks:fs.readFileSync('/proc/'+child.pid+'/stat','utf8').split(' ')[21],port}));
  let ready=false;for(let i=0;i<100;i++){if(child.exitCode!==null)throw Error(log);try{if((await fetch(origin+'/login')).ok){ready=true;break;}}catch{}await new Promise(r=>setTimeout(r,250));}assert(ready,'Private Next fixture must be ready');
  browser=await chromium.launch({headless:true,args:['--no-sandbox']});
  for(const engine of ['codex','pi'])for(const width of [1280,390]){
@@ -44,6 +44,7 @@ try{
     return u.searchParams.has('q') ? json({matches:[{path:'shared.md',isDir:false}]}) : json({files:['preloaded.txt'],truncated:true});
    }
    if(p==='/api/execution-engines')return json({defaultEngine,codex:{enabled:true,url:origin+'/native'}});
+      if (p === '/api/execution-engines/connections') return json({ registry: { revision: 1, selectedConnectionId: 'legacy', connections: [{ id: 'legacy', name: 'Local Codex', enabled: true, url: origin + '/native' }] } });
    if(p==='/api/execution-engines/check')return json({connected:true,projects:[{cwd}]});
    if(p==='/api/cwd/validate')return json({valid:true,cwd,exists:true});
    if(p==='/api/sessions')return json({sessions:[]});
@@ -84,5 +85,5 @@ try{
  if(browser){const p=browser.contexts().flatMap(c=>c.pages()).at(-1);if(p){await p.screenshot({path:output+'/file-page-failure.png'});fs.writeFileSync(output+'/FILE_PAGE_FAILURE.json',JSON.stringify({error:error.message,text:await p.locator('body').innerText(),requests,pageErrors,blocked},null,2));}}throw error;
 }finally{
  if(browser)await browser.close();if(child&&child.exitCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve));}
- fs.writeFileSync(output+'/file-page-next.log',log);fs.rmSync(scratch,{recursive:true,force:true});
+ fs.writeFileSync(output+'/file-page-next.log',log);fs.rmSync(scratch,{recursive:true,force:true});fs.rmSync(output,{recursive:true,force:true});
 }

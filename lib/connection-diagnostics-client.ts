@@ -31,7 +31,7 @@ export interface BeginConnectionAttemptOptions {
   operation: ConnectionOperation;
   url: string;
   sessionId?: string;
-  engine?: "pi" | "codex";
+  engine?: "pi" | "codex" | "acp";
   timeoutMs?: number;
 }
 
@@ -53,7 +53,7 @@ interface StoredOutage {
   route: string;
   pageId: string;
   sessionId?: string;
-  engine?: "pi" | "codex";
+  engine?: "pi" | "codex" | "acp";
   startedAt: number;
   lastLoggedAt: number;
   signature: string;
@@ -137,7 +137,7 @@ function browserStateFields(): Pick<ConnectionDiagnostic, "online" | "visibility
   return fields;
 }
 
-function groupKey(operation: ConnectionOperation, route: string, sessionId: string | undefined, engine: "pi" | "codex" | undefined, pageId: string): string {
+function groupKey(operation: ConnectionOperation, route: string, sessionId: string | undefined, engine: "pi" | "codex" | "acp" | undefined, pageId: string): string {
   return JSON.stringify([operation, route, sessionId ?? "", engine ?? "", pageId]);
 }
 
@@ -377,7 +377,7 @@ interface AttemptContext {
   route: string;
   groupKey: string;
   sessionId?: string;
-  engine?: "pi" | "codex";
+  engine?: "pi" | "codex" | "acp";
   timeoutMs?: number;
   pageId: string;
   startedMono: number;

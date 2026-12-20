@@ -1,8 +1,11 @@
 import { resolveExecutionEngine } from "@/lib/execution-engine-context";
 import { readExecutionEngineSettings } from "@/lib/execution-engine-settings";
+import { isNativeCodexPreferred } from "@/lib/execution-engines/codex-native-settings";
 import { NextResponse } from "next/server";
 import { mkdirSync } from "fs";
+import { allowFileRoot } from "@/lib/allowed-roots";
 import { defaultCwdPath } from "@/lib/default-cwd";
+import { getMemberWhitelistRoots, resolveRequestWebUser } from "@/lib/web-users";
 
 // POST /api/default-cwd
 // Creates ~/pi-cwd/<YYYYMMDD> (local date) if it doesn't exist and returns the path.
@@ -18,14 +21,24 @@ export async function POST(req: Request) {
     engine = resolveExecutionEngine(connectionId ? "codex" : params.get("engine"), (await readExecutionEngineSettings()).defaultEngine);
   }
   catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 400 }); }
-  if (engine === "codex") {
+  if (engine === "codex" && !(await isNativeCodexPreferred(connectionId))) {
     const projects = await (await import("@/lib/execution-engines/codex-engine")).codexProjects(connectionId);
     if (!projects[0]) return Response.json({ error: "Codex 尚未配置工作区" }, { status: 409 });
     return Response.json({ cwd: projects[0].cwd });
   }
   try {
+    const user = resolveRequestWebUser(req);
+    if (user?.defaultCwd) {
+      return NextResponse.json({ cwd: user.defaultCwd });
+    }
+    if (user && user.role === "member") {
+      const whitelist = [...getMemberWhitelistRoots(user)];
+      if (whitelist[0]) return NextResponse.json({ cwd: whitelist[0] });
+      return NextResponse.json({ error: "当前账号尚未配置允许的工作目录" }, { status: 403 });
+    }
     const dir = defaultCwdPath();
     mkdirSync(dir, { recursive: true });
+    allowFileRoot(dir);
     return NextResponse.json({ cwd: dir });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });

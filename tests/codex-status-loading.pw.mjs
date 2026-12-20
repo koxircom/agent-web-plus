@@ -1,5 +1,6 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -9,7 +10,7 @@ const require = createRequire(import.meta.url);
 const { build } = require('esbuild');
 const { chromium } = require('playwright');
 const root = fileURLToPath(new URL('..', import.meta.url));
-const acceptanceDir = path.resolve(root, '..', 'acceptance');
+const acceptanceDir = process.env.AWP_ACCEPTANCE_DIR || path.join(os.tmpdir(), 'awp-codex-status-loading');
 
 if (!fs.existsSync(acceptanceDir)) {
   fs.mkdirSync(acceptanceDir, { recursive: true });

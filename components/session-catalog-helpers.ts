@@ -16,6 +16,8 @@ export function mergeCatalogRow(current: SessionInfo, refreshed: SessionInfo): S
     ...refreshed,
     nativeUpdatedAt: refreshed.nativeUpdatedAt,
     detailsPending: refreshed.detailsPending,
+    transient: refreshed.transient,
+    submissionPending: refreshed.submissionPending,
     relation: refreshed.relation,
     branch: refreshed.branch,
     isWorktree: refreshed.isWorktree,

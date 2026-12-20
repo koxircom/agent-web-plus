@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
+import { invalidateAuthProvidersCache } from "@/lib/auth-providers-cache";
 import { invalidateModelsCache } from "@/lib/models-cache";
 import { removeStoredCredentialIfType, storeProviderCredential } from "@/lib/provider-credential-store";
-import { createModelRuntimeWithExtensions } from "@/lib/model-runtime";
+import { createModelRuntimeWithExtensions, invalidateModelRuntimeCache } from "@/lib/model-runtime";
 
 export const dynamic = "force-dynamic";
 
@@ -42,6 +43,8 @@ export async function POST(req: Request, { params }: Params) {
     // directly so a slow catalog cannot leave the save request hanging.
     await storeProviderCredential(provider, credential);
     invalidateModelsCache();
+    invalidateModelRuntimeCache();
+    invalidateAuthProvidersCache();
     return NextResponse.json({ success: true });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });
@@ -60,6 +63,8 @@ export async function DELETE(_req: Request, { params }: Params) {
       );
     }
     invalidateModelsCache();
+    invalidateModelRuntimeCache();
+    invalidateAuthProvidersCache();
     return NextResponse.json({ success: true });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500 });

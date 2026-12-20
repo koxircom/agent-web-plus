@@ -1,4 +1,7 @@
 import type { ClientAssistantMessageEvent } from "./agent-event-wire";
+import type { LiveTurnSpeedMetrics } from "./native-model-speed";
+
+export type { LiveTurnSpeedMetrics };
 import { normalizeStreamingToolCalls } from "./normalize";
 import type {
   AgentMessage,
@@ -11,6 +14,8 @@ export type { ClientAssistantMessageEvent } from "./agent-event-wire";
 export interface StreamingState {
   isStreaming: boolean;
   streamingMessage: AssistantMessage | null;
+  /** Authoritative live turn metrics pushed by the ACP runtime from its SQLite step DB. */
+  liveTurnMetrics?: LiveTurnSpeedMetrics | null;
 }
 
 export type StreamAction =
@@ -18,28 +23,71 @@ export type StreamAction =
   | { type: "resume" }
   | { type: "snapshot"; message: AgentMessage }
   | { type: "delta"; event: ClientAssistantMessageEvent }
+  | { type: "turn_speed_metrics"; metrics: LiveTurnSpeedMetrics | null }
   | { type: "end" };
 
 export const INITIAL_STREAMING_STATE: StreamingState = {
   isStreaming: false,
   streamingMessage: null,
+  liveTurnMetrics: null,
 };
+
+const contentSlotsByMessage = new WeakMap<AssistantMessage, Map<number, AssistantContentBlock>>();
+
+function sanitizeContentBlocks(raw: unknown): AssistantContentBlock[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((b): b is AssistantContentBlock => (
+    Boolean(b) && typeof b === "object" && typeof (b as { type?: unknown }).type === "string"
+  ));
+}
+
+function slotsForMessage(message: AssistantMessage): Map<number, AssistantContentBlock> {
+  const existing = contentSlotsByMessage.get(message);
+  if (existing) return existing;
+  const map = new Map<number, AssistantContentBlock>();
+  const raw = Array.isArray(message.content) ? message.content : [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const block = raw[i];
+    if (block && typeof block === "object" && typeof (block as { type?: unknown }).type === "string") {
+      map.set(i, block);
+    }
+  }
+  return map;
+}
 
 function updateContentBlock(
   state: StreamingState,
   contentIndex: number,
   update: (current: AssistantContentBlock | undefined) => AssistantContentBlock | null,
+  stampFirstToken = false,
 ): StreamingState {
   const message = state.streamingMessage;
   if (!message || !Number.isInteger(contentIndex) || contentIndex < 0) return state;
 
-  const content = [...message.content];
-  const nextBlock = update(content[contentIndex]);
+  const prevSlots = slotsForMessage(message);
+  const nextBlock = update(prevSlots.get(contentIndex));
   if (!nextBlock) return state;
-  content[contentIndex] = nextBlock;
+
+  // Keep slot indexing in a side map so out-of-order contentIndex updates never
+  // create sparse `undefined` holes in `streamingMessage.content`.
+  const nextSlots = new Map(prevSlots);
+  nextSlots.set(contentIndex, nextBlock);
+  const content = [...nextSlots.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, block]) => block);
+  const stampedAt = Date.now();
+  const firstTokenAt = message.firstTokenAt === undefined && stampFirstToken ? stampedAt : message.firstTokenAt;
+  const lastTokenAt = stampFirstToken ? stampedAt : message.lastTokenAt;
+  const nextMessage: AssistantMessage = {
+    ...message,
+    content,
+    ...(firstTokenAt !== undefined ? { firstTokenAt } : {}),
+    ...(lastTokenAt !== undefined ? { lastTokenAt } : {}),
+  };
+  contentSlotsByMessage.set(nextMessage, nextSlots);
   return {
     isStreaming: true,
-    streamingMessage: { ...message, content },
+    streamingMessage: nextMessage,
   };
 }
 
@@ -61,7 +109,7 @@ function applyDelta(
         current?.type === "text"
           ? { ...current, text: current.text + event.delta }
           : null
-      ));
+      ), Boolean(event.delta));
     case "text_end":
       return updateContentBlock(state, event.contentIndex, (current) => ({
         ...(current?.type === "text" ? current : {}),
@@ -77,7 +125,7 @@ function applyDelta(
         current?.type === "thinking"
           ? { ...current, thinking: current.thinking + event.delta }
           : null
-      ));
+      ), Boolean(event.delta));
     case "thinking_end":
       return updateContentBlock(state, event.contentIndex, (current) => ({
         ...(current?.type === "thinking" ? current : {}),
@@ -114,7 +162,7 @@ function applyDelta(
             rawInput: (current.rawInput ?? "") + event.delta,
           }
           : null
-      ));
+      ), Boolean(event.delta));
     case "toolcall_end":
       return updateContentBlock(state, event.contentIndex, () => ({
         type: "toolCall",
@@ -133,19 +181,31 @@ export function streamReducer(
 ): StreamingState {
   switch (action.type) {
     case "start":
-      return { isStreaming: true, streamingMessage: null };
+      return { isStreaming: true, streamingMessage: null, liveTurnMetrics: null };
     case "resume":
       return { ...state, isStreaming: true };
     case "snapshot": {
       const message = normalizeStreamingToolCalls(action.message);
-      return message.role === "assistant"
-        ? { isStreaming: true, streamingMessage: message }
-        : state;
+      if (message.role !== "assistant") return state;
+      const sanitized: AssistantMessage = {
+        ...message,
+        content: sanitizeContentBlocks(message.content),
+        ...(message.lastTokenAt === undefined && Array.isArray(message.content) && message.content.length > 0
+          ? { lastTokenAt: Date.now() }
+          : {}),
+      };
+      return { ...state, isStreaming: true, streamingMessage: sanitized };
     }
     case "delta":
       return applyDelta(state, action.event);
+    case "turn_speed_metrics":
+      return { ...state, liveTurnMetrics: action.metrics };
     case "end":
-      return INITIAL_STREAMING_STATE;
+      // Keep live turn metrics across step boundaries: they are turn-scoped and
+      // reset explicitly by the runtime (turn_speed_metrics with null / start).
+      return state.liveTurnMetrics == null
+        ? INITIAL_STREAMING_STATE
+        : { ...INITIAL_STREAMING_STATE, liveTurnMetrics: state.liveTurnMetrics };
     default:
       return state;
   }

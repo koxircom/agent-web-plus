@@ -65,10 +65,11 @@ test("presentation-only: 基于 React 展示层输入契约验证 SessionSidebar
       resolveDir: root,
       loader: "tsx",
       contents: `
-        import React, { useState } from "react";
+        import React, { useEffect, useState } from "react";
         import { createRoot } from "react-dom/client";
         import { I18nProvider } from "./hooks/useI18n";
         import { SessionSidebar } from "./components/SessionSidebar";
+        import { markLocalActiveSessionAttention, clearSessionAttention, receiveProjectStatus } from "./lib/project-status-store";
 
         const initialSessions = [
           {
@@ -89,10 +90,35 @@ test("presentation-only: 基于 React 展示层输入契约验证 SessionSidebar
           return id === "codex:attention-session" ? window.__PRESENTATION_STATUS_INPUT__ : null;
         };
 
+        let statusRev = 1;
+        function applyLiveStatus(nextStatus) {
+          statusRev += 1;
+          receiveProjectStatus({
+            runningSessionIds: [],
+            interactionState: {
+              version: 1,
+              sessions: nextStatus === "attention"
+                ? [{ sessionId: "codex:attention-session", pendingRequests: [{ id: "local-ask", method: "select" }] }]
+                : [],
+            },
+            statusSnapshot: {
+              version: 1,
+              epoch: "codex-attention-fixture",
+              revision: statusRev,
+              executions: [],
+            },
+          }, null, "codex");
+          if (nextStatus === "attention") markLocalActiveSessionAttention("codex:attention-session", { notify: false });
+          else clearSessionAttention("codex:attention-session", "idle", ["local-ask"]);
+        }
         function App() {
           const [status, setStatus] = useState("attention");
+          useEffect(() => {
+            applyLiveStatus("attention");
+          }, []);
           window.setPresentationStatus = (newStatus) => {
             window.__PRESENTATION_STATUS_INPUT__ = { status: newStatus };
+            applyLiveStatus(newStatus);
             setStatus(newStatus);
           };
 
@@ -107,6 +133,7 @@ test("presentation-only: 基于 React 展示层输入契约验证 SessionSidebar
                     completionNotificationSuppressedSessionIds: [],
                     renderedAt: Date.now(),
                   }}
+                  executionEngine="codex"
                   initialSessionId="codex:attention-session"
                   onSelectSession={() => {}}
                   onNewSession={() => {}}
@@ -123,8 +150,16 @@ test("presentation-only: 基于 React 展示层输入契约验证 SessionSidebar
     write: false,
     format: "iife",
     platform: "browser",
+    plugins: [{
+      name: "stub-css-modules",
+      setup(b) {
+        b.onLoad({ filter: /\.css$/ }, () => ({
+          contents: "export default new Proxy({}, { get: (_, k) => String(k) });",
+          loader: "js",
+        }));
+      },
+    }],
     loader: {
-      ".css": "empty",
       ".woff2": "empty",
       ".woff": "empty",
       ".ttf": "empty",
@@ -143,6 +178,59 @@ test("presentation-only: 基于 React 展示层输入契约验证 SessionSidebar
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
+    if (url.pathname === "/api/enhancement-state") {
+      res.setHeader("Content-Type", "application/json");
+      res.setHeader("x-pi-enhancement-state", "absent");
+      res.end(JSON.stringify({ ok: true, revision: 0, state: {}, storageVersion: 1 }));
+      return;
+    }
+    if (url.pathname === "/api/models-config") {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ providers: {}, archivedSessions: [], archivedRevision: 0 }));
+      return;
+    }
+    if (url.pathname === "/api/sessions") {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({
+        sessions: [{
+          id: "codex:attention-session",
+          path: "/isolated/test.jsonl",
+          cwd: "/workspace/project",
+          name: "Attention 验收会话",
+          created: new Date().toISOString(),
+          modified: new Date().toISOString(),
+          messageCount: 2,
+          firstMessage: "需要输入",
+        }],
+        sessionListVersion: 1,
+        runningSessionIds: [],
+      }));
+      return;
+    }
+    if (url.pathname === "/api/agent/running") {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({
+        runningSessionIds: [],
+        completionNotificationSuppressedSessionIds: [],
+        sessionListVersion: 1,
+        interactionState: {
+          version: 1,
+          sessions: [{ sessionId: "codex:attention-session", pendingRequests: [{ id: "local-ask", method: "select" }] }],
+        },
+        statusSnapshot: {
+          version: 1,
+          epoch: "codex-attention-fixture",
+          revision: 1,
+          executions: [],
+        },
+      }));
+      return;
+    }
+    if (url.pathname.startsWith("/api/")) {
+      res.setHeader("Content-Type", "application/json");
+      res.end(JSON.stringify({ ok: true, sessions: [], projects: [{ cwd: "/workspace/project" }], runningSessionIds: [], worktrees: [] }));
+      return;
+    }
     if (url.pathname === "/bundle.js") {
       res.setHeader("Content-Type", "application/javascript; charset=utf-8");
       res.end(bundle.outputFiles[0].text);

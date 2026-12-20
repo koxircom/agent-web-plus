@@ -269,7 +269,16 @@ export function createSessionDeleteJobStore(agentDir: string, dependencies: {
     },
     list() {
       if (!existsSync(directory)) return [];
-      return readdirSync(directory).filter(name => name.endsWith(".json")).map(name => info(load(name.slice(0, -5)))).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30);
+      const items: Array<ReturnType<typeof info>> = [];
+      for (const name of readdirSync(directory)) {
+        if (!name.endsWith(".json")) continue;
+        try {
+          items.push(info(load(name.slice(0, -5))));
+        } catch {
+          // Ignore corrupt or foreign JSON files so a single bad file cannot break the job list.
+        }
+      }
+      return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30);
     },
   };
 }

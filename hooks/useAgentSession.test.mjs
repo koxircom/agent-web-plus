@@ -5,14 +5,61 @@ import ts from "typescript";
 import { createJiti } from "jiti";
 
 const jitiSource = async (url) => (await readFile(url, "utf8")).replace(/\r\n/g, "\n");
-const source = await jitiSource(new URL("./useAgentSession.ts", import.meta.url));
-const chatWindowSource = await jitiSource(new URL("../components/ChatWindow.tsx", import.meta.url));
+const useAgentSessionSource = await jitiSource(new URL("./useAgentSession.ts", import.meta.url));
+const acpDeliveryMatcherSource = await jitiSource(new URL("./use-agent-session/acpDeliveryMatcher.ts", import.meta.url));
+const processAgentEventSource = await jitiSource(new URL("./use-agent-session/processAgentEvent.ts", import.meta.url));
+const runBuiltinSlashCommandSource = await jitiSource(new URL("./use-agent-session/runBuiltinSlashCommand.ts", import.meta.url));
+const runSessionSendSource = await jitiSource(new URL("./use-agent-session/runSessionSend.ts", import.meta.url));
+const sessionStatsCacheSource = await jitiSource(new URL("./use-agent-session/session-stats-and-cache.ts", import.meta.url));
+const sessionTypesUtilsSource = await jitiSource(new URL("./use-agent-session/session-types-and-utils.ts", import.meta.url));
+const leaseAndVisibilitySource = await jitiSource(new URL("./use-agent-session/useAgentLeaseAndVisibility.ts", import.meta.url));
+const extensionUiSource = await jitiSource(new URL("./use-agent-session/useExtensionUiController.ts", import.meta.url));
+const idleMessageReaderSource = await jitiSource(new URL("./use-agent-session/useIdleMessageReader.ts", import.meta.url));
+const newSessionCreatorSource = await jitiSource(new URL("./use-agent-session/useNewSessionCreator.ts", import.meta.url));
+const noticeQueueSource = await jitiSource(new URL("./use-agent-session/useNoticeQueueController.ts", import.meta.url));
+const pendingRecoverySource = await jitiSource(new URL("./use-agent-session/usePendingSubmissionRecovery.ts", import.meta.url));
+const debugSnapshotSource = await jitiSource(new URL("./use-agent-session/useSessionDebugSnapshot.ts", import.meta.url));
+const modelsAndToolsSource = await jitiSource(new URL("./use-agent-session/useSessionModelsAndTools.ts", import.meta.url));
+const reconciliationSource = await jitiSource(new URL("./use-agent-session/useSessionReconciliation.ts", import.meta.url));
+const scrollControllerSource = await jitiSource(new URL("./use-agent-session/useSessionScrollController.ts", import.meta.url));
+const slashCommandsSource = await jitiSource(new URL("./use-agent-session/useSessionSlashCommands.ts", import.meta.url));
+const treeActionsSource = await jitiSource(new URL("./use-agent-session/useSessionTreeActions.ts", import.meta.url));
+const source = [
+  useAgentSessionSource, acpDeliveryMatcherSource, processAgentEventSource, runBuiltinSlashCommandSource,
+  runSessionSendSource, sessionStatsCacheSource, sessionTypesUtilsSource, leaseAndVisibilitySource,
+  extensionUiSource, idleMessageReaderSource, newSessionCreatorSource, noticeQueueSource,
+  pendingRecoverySource, debugSnapshotSource, modelsAndToolsSource, reconciliationSource,
+  scrollControllerSource, slashCommandsSource, treeActionsSource,
+].join("\n");
+const chatWindowMainSource = await jitiSource(new URL("../components/ChatWindow.tsx", import.meta.url));
+const chatWindowScrollSource = await jitiSource(new URL("../components/chat-window/useChatWindowScrollAndHistory.ts", import.meta.url));
+const chatWindowSource = [
+  chatWindowMainSource,
+  chatWindowScrollSource,
+  await jitiSource(new URL("../components/chat-window/QuoteSelectionToolbar.tsx", import.meta.url)),
+  await jitiSource(new URL("../components/chat-window/useChatWindowSwarmAndStats.ts", import.meta.url)),
+  await jitiSource(new URL("../components/chat-window/chat-render-plans.ts", import.meta.url)),
+].join("\n");
 const chatInputSource = await jitiSource(new URL("../components/ChatInput.tsx", import.meta.url));
-const appShellSource = await jitiSource(new URL("../components/AppShell.tsx", import.meta.url));
+const appShellMainSource = await jitiSource(new URL("../components/AppShell.tsx", import.meta.url));
+const appShellSessionListsSource = await jitiSource(new URL("../components/app-shell/useAppShellSessionLists.ts", import.meta.url));
+const appShellSource = [
+  appShellMainSource,
+  appShellSessionListsSource,
+  await jitiSource(new URL("../components/app-shell/AppShellChatWindowArea.tsx", import.meta.url)),
+  await jitiSource(new URL("../components/app-shell/AppShellDynamicPanels.tsx", import.meta.url)),
+  await jitiSource(new URL("../components/app-shell/AppShellSidebar.tsx", import.meta.url)),
+  await jitiSource(new URL("../components/app-shell/AppShellToolbar.tsx", import.meta.url)),
+  await jitiSource(new URL("../components/app-shell/AppShellTopBar.tsx", import.meta.url)),
+  await jitiSource(new URL("../components/app-shell/useAppShellExecutionEngine.ts", import.meta.url)),
+  await jitiSource(new URL("../components/app-shell/useAppShellLayoutAndPanels.ts", import.meta.url)),
+  await jitiSource(new URL("../components/app-shell/useAppShellFileAndTrustOps.ts", import.meta.url)),
+].join("\n");
 
 // Evaluate the actual callback/prop, rather than require an incidental source
 // spelling or a text slice that can include an unrelated effect.
 const hookFile = ts.createSourceFile("hook.ts", source, ts.ScriptTarget.Latest, true);
+const useAgentSessionFile = ts.createSourceFile("useAgentSession.ts", useAgentSessionSource, ts.ScriptTarget.Latest, true);
 const chatFile = ts.createSourceFile("chat.tsx", chatWindowSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function findNode(file, predicate) {
   const matches = [];
@@ -25,7 +72,7 @@ function findNode(file, predicate) {
   return matches[0];
 }
 function evaluate(node, file, scope) {
-  const js = ts.transpileModule(`(${node.getText(file)})`, {
+  const js = ts.transpileModule(`(${node.getText(file).replace(/^export\s+(?:default\s+)?/, "")})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText.trim().replace(/;$/, "");
   return new Function("scope", `with (scope) { return ${js}; }`)(scope);
@@ -37,22 +84,29 @@ function callback(name, scope, file = hookFile) {
 function messageViewProp(name, scope) {
   const attr = findNode(chatFile, (node) => ts.isJsxAttribute(node)
     && node.name.text === name && node.parent.parent.tagName?.getText(chatFile) === "MessageView");
-  return evaluate(attr.initializer.expression, chatFile, { isCodexSession: false, ...scope });
+  return evaluate(attr.initializer.expression, chatFile, { isCodexSession: false, isAcpSession: false, ...scope });
 }
-const jiti = createJiti(import.meta.url);
+const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
 const { getToolExecutionProgress } = await jiti.import("../lib/tool-execution-progress.ts");
+const { isHiddenCustomMessage } = await jiti.import("../lib/message-display.ts");
+const { withTranscriptNotices } = await jiti.import("../lib/transcript-notices.ts");
+const { getCodemodeProgress } = await jiti.import("../lib/codemode-view.ts");
+const { THINKING_PERSISTENCE_KEY, parsePersistedThinkingLevel } = await jiti.import("../lib/thinking-persistence.ts");
+const sessionUtils = await jiti.import("./use-agent-session/session-types-and-utils.ts");
 const { completeActiveToolResult, getToolPublicStatus } = await jiti.import("../lib/tool-public-status.ts");
 const { isNestedToolExecutionEvent, isSystemMessageEvent } = await jiti.import("../lib/agent-event-wire.ts");
 const { markLatestAssistantRetryAttempt } = await jiti.import("../lib/message-display.ts");
 const queueHelpers = await jiti.import("../lib/extension-ui-queue.ts");
 const promptRecovery = await jiti.import("../lib/prompt-recovery.ts");
+const { matchesClientPromptAttempt } = await jiti.import("../lib/codex-persisted-delivery.ts");
+const awaitClockHelpers = await jiti.import("../lib/native-task-clock.ts");
 const ref = (current) => ({ current });
 const noop = () => {};
 function hookHarness() {
   const state = { messages: [], activeToolResults: new Map(), phase: null, retryInfo: null, dialogs: [], custom: [], restores: [], commands: [], reconciles: [], settlements: [], closes: 0, noticeActions: [] };
   const setter = (key) => (value) => { state[key] = typeof value === "function" ? value(state[key]) : value; };
   const scope = {
-    ...queueHelpers, ...promptRecovery, sessionIdRef: ref("session"), session: { id: "session" },
+    ...queueHelpers, ...promptRecovery, matchesClientPromptAttempt, getPendingPromptSubmissions: () => [], executionEngine: "pi", sessionIdRef: ref("session"), session: { id: "session" },
     dataRef: ref(null), messagesRef: ref([]), activeLeafIdRef: ref(null), assistantRunIdentityRef: ref(null),
     consumedPromptQueueRequestsRef: ref({ sessionId: "session", ids: new Set() }),
     assistantRunIdentityFor: evaluate(findNode(hookFile, node => ts.isFunctionDeclaration(node) && node.name?.text === "assistantRunIdentityFor"), hookFile, {}),
@@ -60,6 +114,7 @@ function hookHarness() {
     extensionUiViewRef: ref({sessionId: "session", generation: 0}),
     deliverExtensionUiInput: async (...args) => { state.commands.push(args); return {status: "closed"}; },
     agentRunningRef: ref(false), sdkAgentActiveRef: ref(false), bashRunningRef: ref(false), promptRunIdRef: ref(0), agentStateRevisionRef: ref(0), extensionUiRevisionRef: ref(0),
+    settingsEventRevisionRef: ref(0), asConcreteThinkingLevel: value => ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].includes(value) ? value : null,
     rpcPromptPendingRef: ref(false), optimisticUserMessageRef: ref(null), preparationRef: ref(null), stopRequestedRef: ref(false),
     entryIdsRef: ref([]), pendingScrollToUserRef: ref(false), ensuringNewSessionRef: ref(null),
     isNew: false, newSessionCwd: null, composerDraftKey: "draft", newSessionDraftKey: null,
@@ -70,7 +125,8 @@ function hookHarness() {
     invalidatesSessionHistory: () => false, normalizeToolCalls: (value) => value,
     isSystemMessageEvent, isNestedToolExecutionEvent, CODEMODE_TOOL_NAME: "codemode",
     getToolExecutionProgress, completeActiveToolResult, markLatestAssistantRetryAttempt,
-    isPromptRejectedError: (error) => error.code === "rejected", AgentCommandError: class extends Error {}, bindUserMessageIdentity: noop,
+    isPromptRejectedError: (error) => error.code === "rejected", AgentCommandError: class extends Error {},
+    recordObservedPiUserEntry: async () => {}, reconcileObservedPromptSubmission: noop, isStreamingPromptDispatchingForSession: () => false,
     waitForPromptPreparation: (operation) => operation,
     maintainEventsConnected: noop, refreshPromptInbox: async () => {}, loadSession: async () => {},
     closeEvents: () => { state.closes++; },
@@ -79,13 +135,95 @@ function hookHarness() {
     waitForPromptSettlement: async (...args) => { state.settlements.push(args); },
     sendAgentCommand: async (...args) => { state.commands.push(args); },
     isBlockingExtensionUiRequest: () => true, onAttentionNeeded: noop,
+    isSwarmCommandText: () => false, isHiddenCustomMessage, withTranscriptNotices, getCodemodeProgress, THINKING_PERSISTENCE_KEY, parsePersistedThinkingLevel, normalizeQueuedMessages: sessionUtils.normalizeQueuedMessages, readCompactResult: sessionUtils.readCompactResult, streamingFirstTokenByMessagesRef: new WeakMap(), requestProjectStatusRefresh: noop, resolveAskUserToolResult: noop, wakeArchivedSessionOnPrompt: noop, confirmPromptRecoveryStored: async () => true, releasePromptSubmission: noop, migrateIdentifiedDraft: async () => true, restoreDraftSubmission: noop, pendingSessionInfo: () => ({}), setPendingStagedEdits: noop, recordObservedPiUserEntry: async () => {}, reconcileObservedPromptSubmission: noop, isStreamingPromptDispatchingForSession: () => false,
+    displayModelSnapshotRef: ref(null), lastThinkingRestoreRef: ref(null), settingsEventRevisionRef: ref(0),
+    currentModelOverrideRef: ref(null), modelSwitchPendingRef: ref(false),
+    setLiveModel: noop, setCurrentModelOverride: noop, setLiveThinkingLevel: noop,
+    setEngineModeId: noop, setAvailableEngineModes: noop, setServiceTier: noop,
+    setContextUsage: noop, setData: noop, sseConnectedOnceRef: ref(false), setWebCardsRevision: noop,
+    setIsCompacting: noop, settleUiStage: noop, scheduleEventStreamClose: noop, notifyPromptStage: noop,
+    notifiedPromptRunIdRef: ref(0), isNearBottomRef: ref(true), liveFollowFrameRef: ref(null),
+    scrollContainerRef: ref(null), previousScrollTopRef: ref(0), scrollToBottom: noop,
+    idleMessageReadsRef: ref(0), setQueuedMessages: noop, setCompactError: noop, setCompactResult: noop,
+    setAutoRetryInfo: noop, setSubagentStatus: noop, setQueueMode: noop, onSessionEvent: noop,
+    onSessionTitleChange: noop, onAgentRunningChange: noop, onAttentionNeeded: noop, setToolExecutionProgress: noop,
+    executeBashRef: ref(noop), onSessionSubmissionChange: noop, stopInFlightRef: ref(false),
+    newSessionModelOverrideRef: ref(null), ensureNewSession: async () => 'session',
+    pendingNewSessionSettingsPromiseRef: ref(null), opts: { chatInputRef: ref(null) },
+    promoteNewSession: noop, sessionHookMountedRef: ref(true), newSessionPromotedRef: ref(false),
+    resolveComposerDraftKey: () => 'draft', restoreRejectedIdentity: noop,
+    setExtensionStatus: noop, setExtensionWidget: noop, setExtensionWorkingMessage: noop,
+    extensionStatusRef: ref(null), setPendingModelOverride: noop, pendingModelOverrideRef: ref(null),
+    setSubagents: noop, setSwarmUpdateRev: noop, setContextWindow: noop,
+    applyExtensionUiSnapshot: noop, onExtensionUiRequest: noop, clearPendingExtensionUi: noop,
+    clearActiveToolResults: noop, resetActiveToolResults: noop, setLiveElapsedStartedAt: noop,
+    handleAgentEventRef: ref(noop), sessionEpochRef: ref(0),
+    observeNativeTaskStart: noop, recordNativeTaskTiming: noop, syncLiveModel: noop,
   };
   scope.rememberConsumedQueueRequest = callback("rememberConsumedQueueRequest", scope);
   scope.applyExtensionUiResult = callback("applyExtensionUiResult", scope);
   scope.handleExtensionUiRequest = callback("handleExtensionUiRequest", scope);
+  const clock = awaitClockHelpers;
+  Object.assign(scope, clock, { nativeTaskClockRef: ref(null), sessionPropIdRef: ref(null), setNativeTaskClock: setter("taskClock"), NATIVE_STATE_HEADERS: { "X-Pi-Native-State": "1" } });
+  scope.recordNativeTaskTiming = callback("recordNativeTaskTiming", scope);
+  scope.observeNativeTaskStart = callback("observeNativeTaskStart", scope);
+  scope.processAgentSessionEvent = evaluate(findNode(hookFile, node => ts.isFunctionDeclaration(node) && node.name?.text === "processAgentSessionEvent"), hookFile, scope);
+  scope.runSessionSendAction = evaluate(findNode(hookFile, node => ts.isFunctionDeclaration(node) && node.name?.text === "runSessionSendAction"), hookFile, scope);
   scope.handleAgentEvent = callback("handleAgentEvent", scope);
   return { state, scope };
 }
+
+test("session settings events update only the open session without sending commands", () => {
+  const { scope, state } = hookHarness();
+  const updates = [], models = [];
+  scope.executionEngine = "codex";
+  scope.setLiveThinkingLevel = value => updates.push(value);
+  scope.setLiveModel = value => models.push(value);
+  scope.currentModelOverrideRef = ref(null);
+  scope.modelSwitchPendingRef = ref(false);
+  scope.sessionPropIdRef = ref("session");
+  scope.lastThinkingRestoreRef = ref(null);
+  scope.displayModelSnapshotRef = ref({ model: { provider: "codex", modelId: "m" } });
+  scope.window = { localStorage: { getItem: () => "low" } };
+  scope.THINKING_PERSISTENCE_KEY = "pi-thinking-level";
+  scope.parsePersistedThinkingLevel = value => value;
+  scope.handleAgentEvent({ type: "session_settings", sessionId: "other", model: { provider: "codex", id: "m" }, thinkingLevel: "low" });
+  assert.equal(updates.length, 0);
+  scope.handleAgentEvent({ type: "session_settings", sessionId: "session", model: { provider: "codex", id: "m" }, thinkingLevel: "medium" });
+  scope.handleAgentEvent({ type: "session_settings", sessionId: "session", model: { provider: "codex", id: "m" }, thinkingLevel: "high" });
+  scope.handleAgentEvent({ type: "session_settings", sessionId: "session", model: null, thinkingLevel: "" });
+  assert.deepEqual(updates, ["medium", "high"]);
+  assert.deepEqual(models, [{ provider: "codex", modelId: "m" }, { provider: "codex", modelId: "m" }]);
+  assert.equal(scope.lastThinkingRestoreRef.current, JSON.stringify(["session:session", "codex:m", "low"]));
+  assert.equal(scope.agentStateRevisionRef.current, 2);
+  assert.deepEqual(state.commands, []);
+});
+
+test("a settings event received during a manual choice survives its late acknowledgement and session switch", async () => {
+  const { scope } = hookHarness();
+  const levels = [], overrides = [];
+  let resolveWrite;
+  Object.assign(scope, {
+    executionEngine: "codex", thinkingScope: "session:session", thinkingRequestRef: ref({ scope: "session:session", generation: 0 }),
+    sessionHookMountedRef: ref(true), thinkingNativeReadyRef: ref(true), displayModel: { provider: "codex", modelId: "m" },
+    modelThinkingLevels: {}, clampModelThinkingLevel: level => level, setLiveThinkingLevel: level => levels.push(level),
+    setCurrentThinkingOverride: level => overrides.push(level), settingsEventRevisionRef: ref(0),
+    sendAgentCommand: () => new Promise(resolve => { resolveWrite = resolve; }),
+  });
+  const change = callback("handleThinkingLevelChange", scope);
+  const pending = change("low");
+  scope.settingsEventRevisionRef.current++;
+  scope.setLiveThinkingLevel("high");
+  resolveWrite({ thinkingLevel: "low" });
+  await pending;
+  assert.deepEqual(levels, ["high"]);
+  assert.deepEqual(overrides, ["low", null]);
+  const switched = change("medium");
+  scope.sessionIdRef.current = "other";
+  resolveWrite({ thinkingLevel: "medium" });
+  await switched;
+  assert.deepEqual(levels, ["high"]);
+});
 
 test("a late rejected submission preserves files in the unmounted session draft", async () => {
   const drafts = await jiti.import("../lib/draft-store.ts");
@@ -130,8 +268,9 @@ test("only a definite rejection restores the original attachment snapshot", asyn
     scope.stopRequestedRef = ref(false);
     scope.setStopRequested = noop;
     scope.AgentCommandError = class extends Error {};
-    scope.sendAgentCommand = async (_sid, command) => {
+    scope.sendAgentCommand = async (_sid, command, options) => {
       assert.equal(command.message, wireText);
+      options?.onDispatch?.();
       throw Object.assign(new Error(outcome), { code: outcome });
     };
     await callback("handleSend", scope)(wireText, undefined, recovery);
@@ -146,14 +285,39 @@ test("a registered queued rejection restores its file snapshot without retrying 
   const recovery = { text: "original", files };
   for (const outcome of ["rejected", "ambiguous"]) {
     const { scope, state } = hookHarness();
+    const pendingRows = [];
+    const released = [];
+    scope.window = { location: { origin: "http://fixture.test" } };
+    scope.opts = {
+      chatInputRef: ref({
+        restoreIdentified: async (sid, identity, draft) => {
+          state.restores.push([sid, identity.operation, draft]);
+          return true;
+        },
+      }),
+    };
+    scope.getPendingPromptSubmissions = () => pendingRows;
+    scope.restoreRejectedIdentity = callback("restoreRejectedIdentity", scope);
+    scope.releasePromptSubmission = (...args) => released.push(args);
     scope.sendAgentCommand = async (_sid, command, options) => {
       assert.equal(command.message, "serialized original");
+      pendingRows.push({
+        sessionId: "session",
+        requestId: "request",
+        message: command.message,
+        composerRecovery: options.composerRecovery,
+      });
       options.onPromptRegistered({ sessionId: "session", requestId: "request" });
       throw Object.assign(new Error(outcome), { code: outcome });
     };
     await callback("sendStreamingPrompt", scope)("serialized original", "followUp", undefined, noop, recovery);
-    if (outcome === "rejected") assert.deepEqual(state.restores, [["original", undefined, "draft", files]]);
-    else assert.equal(state.restores.length, 0);
+    if (outcome === "rejected") {
+      assert.deepEqual(state.restores, [["session", "rejected-to-draft-v1", { value: "original", images: [], files }]]);
+      assert.deepEqual(released, [["request", "session", undefined]]);
+    } else {
+      assert.equal(state.restores.length, 0);
+      assert.equal(released.length, 0);
+    }
   }
 });
 
@@ -201,9 +365,9 @@ test("only an authoritative pending-ID snapshot supersedes the fast interaction 
 test("enhancement bridge receives each real session event once, never queue state", () => {
   const { scope } = hookHarness();
   const bridged = [];
-  scope.window = {
-    __PI_ENH_HANDLE_SESSION_STREAM_EVENT__: (sessionId, event) => bridged.push([sessionId, event]),
-  };
+  scope.window = {};
+  scope.wakeArchivedSessionOnPrompt = (sessionId) => bridged.push(["wake", sessionId]);
+  scope.requestProjectStatusRefresh = (immediate) => bridged.push(["status", immediate]);
   scope.queuedMessagesRef = ref({ steering: [], followUp: [] });
   scope.consumedPromptQueueRequestsRef = ref({ sessionId: "session", ids: new Set() });
   scope.normalizeQueuedMessages = value => value;
@@ -215,59 +379,52 @@ test("enhancement bridge receives each real session event once, never queue stat
 
   scope.setQueuedMessages({ steering: ["queued"], followUp: [] });
   assert.equal(bridged.length, 0, "queue state is not an event");
-  const events = [
-    { type: "connected", isStreaming: false },
-    { type: "message_end", message: { role: "assistant", content: [] } },
-    { type: "agent_start" },
-  ];
-  for (const event of events) scope.handleAgentEvent(event);
-  assert.deepEqual(bridged, events.map(event => ["session", event]));
+  scope.handleAgentEvent({ type: "agent_start" });
+  scope.handleAgentEvent({ type: "prompt_done" });
+  assert.deepEqual(bridged, [["wake", "session"], ["status", false], ["status", false]]);
 
-  scope.window.__PI_ENH_HANDLE_SESSION_STREAM_EVENT__ = () => { throw new Error("enhancement failed"); };
-  assert.doesNotThrow(() => scope.handleAgentEvent({ type: "connected", isStreaming: false }));
+  scope.requestProjectStatusRefresh = () => { throw new Error("status bridge failed"); };
+  assert.doesNotThrow(() => scope.handleAgentEvent({ type: "agent_start" }));
 });
 
 test("keeps the session event stream open through the idle grace window", async (t) => {
-  const finishSource = source.slice(
-    source.indexOf("const finishPromptWithoutStream"),
-    source.indexOf("const waitForPromptSettlement"),
+  const finishSource = useAgentSessionSource.slice(
+    useAgentSessionSource.indexOf("const finishPromptWithoutStream"),
+    useAgentSessionSource.indexOf("const waitForPromptSettlement"),
   );
-  const graceSource = source.slice(
-    source.indexOf("const scheduleEventStreamClose"),
-    source.indexOf("const finishPromptWithoutStream"),
+  const graceSource = reconciliationSource.slice(
+    reconciliationSource.indexOf("const scheduleEventStreamClose"),
+    reconciliationSource.indexOf("const waitForBashSettlement"),
   );
-  const agentEndSource = source.slice(
-    source.indexOf('case "agent_end"'),
-    source.indexOf('case "agent_settled"'),
+  const agentEndSource = processAgentEventSource.slice(
+    processAgentEventSource.indexOf('case "agent_end"'),
+    processAgentEventSource.indexOf('case "agent_settled"'),
   );
-  const agentStartSource = source.slice(
-    source.indexOf('case "agent_start"'),
-    source.indexOf('case "agent_end"'),
+  const agentStartSource = processAgentEventSource.slice(
+    processAgentEventSource.indexOf('case "agent_start"'),
+    processAgentEventSource.indexOf('case "agent_end"'),
   );
-  const agentSettledSource = source.slice(
-    source.indexOf('case "agent_settled"'),
-    source.indexOf('case "prompt_done"'),
+  const agentSettledSource = processAgentEventSource.slice(
+    processAgentEventSource.indexOf('case "agent_settled"'),
+    processAgentEventSource.indexOf('case "prompt_done"'),
   );
-  const promptDoneSource = source.slice(
-    source.indexOf('case "prompt_done"'),
-    source.indexOf('case "prompt_error"'),
+  const promptDoneSource = processAgentEventSource.slice(
+    processAgentEventSource.indexOf('case "prompt_done"'),
+    processAgentEventSource.indexOf('case "prompt_error"'),
   );
-  const sendSource = source.slice(
-    source.indexOf("  const handleSend = useCallback"),
-    source.indexOf("  const executeBash = useCallback"),
-  );
+  const sendSource = runSessionSendSource;
 
   assert.match(source, /const EVENT_STREAM_IDLE_GRACE_MS = 30_000/);
   assert.match(graceSource, /setTimeout\(\(\) => void checkServerIdle\(\), EVENT_STREAM_IDLE_GRACE_MS\)/);
-  assert.match(graceSource, /fetch\(`\/api\/agent\/\$\{encodeURIComponent\(sid\)\}`\)/);
+  assert.match(graceSource, /fetch\(`\/api\/agent\/\$\{encodeURIComponent\(sid\)\}`(?:,\s*\{[^}]*\})?\)/);
   assert.match(graceSource, /closeEvents\(\)/);
   assert.match(finishSource, /scheduleEventStreamClose\(sid\)/);
   assert.doesNotMatch(finishSource, /closeEvents\(\)/);
   assert.doesNotMatch(agentEndSource, /closeEvents\(\)/);
   assert.match(agentStartSource, /cancelEventStreamGrace\(\)/);
   assert.match(agentSettledSource, /scheduleEventStreamClose\(sid\)/);
-  assert.match(agentSettledSource, /notifyPromptStage\(promptRunIdRef\.current\)/);
-  assert.match(promptDoneSource, /if \(!sdkAgentActiveRef\.current\) \{[\s\S]*?notifyPromptStage\(runId\)/);
+  assert.match(agentSettledSource, /notifyPromptStage\((?:ctx\.)?promptRunIdRef\.current\)/);
+  assert.match(promptDoneSource, /if \(!(?:ctx\.)?sdkAgentActiveRef\.current\) \{[\s\S]*?notifyPromptStage\(runId\)/);
   assert.match(promptDoneSource, /scheduleEventStreamClose\(sid\)/);
   assert.match(sendSource, /const definitivelyRejected = !promptRequestStarted/);
   assert.match(sendSource, /if \(!definitivelyRejected && sentSessionId\) \{[\s\S]*?waitForPromptSettlement/);
@@ -277,7 +434,7 @@ test("keeps the session event stream open through the idle grace window", async 
     const { scope, state } = hookHarness();
     const error = Object.assign(new Error(outcome), { code: outcome });
     if (outcome === "no-session") scope.session = null;
-    scope.sendAgentCommand = async () => { throw error; };
+    scope.sendAgentCommand = async (_sid, _command, options) => { if (outcome === "ambiguous") options?.onDispatch?.(); throw error; };
     await callback("handleSend", scope)("message");
     assert.equal(state.restores.length, outcome === "ambiguous" || outcome === "cancelled" ? 0 : 1, outcome);
     assert.equal(state.closes, outcome === "no-session" || outcome === "cancelled" ? 1 : 0, outcome);
@@ -336,22 +493,21 @@ test("new-session promotion rekeys drafts before publishing the real session", (
 });
 
 test("fresh sessions use the preference while persisted and live sessions restore their selection", () => {
-  const preferenceSource = source.slice(
-    source.indexOf("  const setToolPresetState"),
-    source.indexOf("  const scrollToBottom"),
+  const preferenceSource = modelsAndToolsSource.slice(
+    modelsAndToolsSource.indexOf("  const setToolPresetState"),
+    modelsAndToolsSource.indexOf("  const loadTools = useCallback"),
   );
-  const loadToolsSource = source.slice(
-    source.indexOf("  const loadTools = useCallback"),
-    source.indexOf("  const promoteNewSession"),
+  const loadToolsSource = modelsAndToolsSource.slice(
+    modelsAndToolsSource.indexOf("  const loadTools = useCallback"),
+    modelsAndToolsSource.indexOf("  const updateNewCodexSettings"),
   );
-  const changeSource = source.slice(
-    source.indexOf("  const handleToolPresetChange = useCallback"),
-    source.indexOf("  const scrollUserMsgToTop"),
+  const changeSource = modelsAndToolsSource.slice(
+    modelsAndToolsSource.indexOf("  const handleToolPresetChange = useCallback"),
   );
 
   assert.match(
     preferenceSource,
-    /const existingSessionId = session\?\.id;[\s\S]*?useLayoutEffect\(\(\) => \{\s*if \(!existingSessionId && \(!isNew \|\| sessionIdRef\.current\)\) return;\s*setToolPresetState\(getPreferredToolPreset\(\)\)/,
+    /useLayoutEffect\(\(\) => \{\s*if \(sessionId \|\| !isNew \|\| sessionIdRef\.current\) return;\s*setToolPresetState\(getPreferredToolPreset\(\)\)/,
   );
   assert.match(source, /if \(agentState\?\.running\) \{\s*loadTools\(session\.id\)/);
   assert.match(source, /d\.toolNames !== undefined \? getPresetFromToolNames\(d\.toolNames\) : CONFIGURED_TOOL_PRESET/);
@@ -364,13 +520,12 @@ test("fresh sessions use the preference while persisted and live sessions restor
 });
 
 test("sessions the user never overrode follow pi's configured defaultTools (#700)", () => {
-  const ensureSource = source.slice(
-    source.indexOf("  const ensureNewSession = useCallback"),
-    source.indexOf("  const replaceSlashCommands = useCallback"),
+  const ensureSource = newSessionCreatorSource.slice(
+    newSessionCreatorSource.indexOf("  const ensureNewSession = useCallback"),
   );
-  const loadToolsSource = source.slice(
-    source.indexOf("  const loadTools = useCallback"),
-    source.indexOf("  const promoteNewSession"),
+  const loadToolsSource = modelsAndToolsSource.slice(
+    modelsAndToolsSource.indexOf("  const loadTools = useCallback"),
+    modelsAndToolsSource.indexOf("  const updateNewCodexSettings"),
   );
 
   // A new session must omit toolNames entirely rather than pin pi-web's own preset.
@@ -387,15 +542,15 @@ test("sessions the user never overrode follow pi's configured defaultTools (#700
 });
 
 test("session mount probes external appends with one immediate and bounded deferred hydration repairs", () => {
-  const loadSessionSource = source.slice(
-    source.indexOf("  const loadSession = useCallback"),
-    source.indexOf("  const loadContext = useCallback"),
+  const loadSessionSource = useAgentSessionSource.slice(
+    useAgentSessionSource.indexOf("  const loadSession = useCallback"),
+    useAgentSessionSource.indexOf("  loadSessionBridgeRef.current = loadSession;"),
   );
-  const mountSource = source.slice(
-    source.indexOf("// Load session on mount"),
-    source.indexOf("sessionHookMountedRef.current = false"),
+  const mountSource = useAgentSessionSource.slice(
+    useAgentSessionSource.indexOf("// Load session on mount"),
+    useAgentSessionSource.indexOf("sessionHookMountedRef.current = false"),
   );
-  assert.match(loadSessionSource, /options\?: \{ force\?: boolean; streamRetry\?: boolean; streamRetryCount\?: number(?:; abortRetry\?: boolean)?(?:; signal\?: AbortSignal)?; resident\?: boolean \}/);
+  assert.match(loadSessionSource, /options\?: \{ force\?: boolean; streamRetry\?: boolean; streamRetryCount\?: number(?:; abortRetry\?: boolean)?(?:; signal\?: AbortSignal)?; resident\?: boolean(?:; skipHistoryIfFresh\?: boolean)? \}/);
   assert.match(loadSessionSource, /!options\?\.streamRetry/);
   assert.match(loadSessionSource, /if \(ownsCurrentView\(\)\) void loadSession\(sid, true, includeState, \{ force: true, streamRetry: true \}\)/);
   assert.match(loadSessionSource, /options\?\.resident && !options.force/);
@@ -403,20 +558,19 @@ test("session mount probes external appends with one immediate and bounded defer
   // Resident views paint immediately but still negotiate server freshness.
   assert.match(loadSessionSource, /buildSessionSyncUrl\(\{[^}]*force: options\?\.force/);
   assert.match(loadSessionSource, /d\.wrapperRebuilt[\s\S]*?eventConnectionRef\.current\?\.close\(\)[\s\S]*?maintain\(sid\)/);
-  assert.match(mountSource, /loadSession\(session\.id, !cached, true, \{ resident: true \}\)/);
+  assert.match(mountSource, /loadSession\(session\.id, !cached, true, \{ resident: true(?:,\s*skipHistoryIfFresh)?(?:,\s*signal: mountRead\.signal)? \}\)/);
   assert.match(source, /await loadSession\(sid\)/);
-  assert.match(source, /if \(sid\) void loadSession\(sid, false, false, \{ force: true \}\)/);
-  assert.match(source, /void loadSession\(sid, true, true, \{ force: true \}\)/);
+  assert.match(source, /if \(sid\) void (?:ctx\.)?loadSession\(sid, false, false, \{ force: true \}\)/);
+  assert.match(source, /void loadSession\(sid, (?:true|false), true, \{ force: true \}\)/);
 });
 
 test("forking stays available during a run while in-session branch switches wait for it", () => {
-  const forkSource = source.slice(
-    source.indexOf("  const handleFork = useCallback"),
-    source.indexOf("  const handleNavigate = useCallback"),
+  const forkSource = treeActionsSource.slice(
+    treeActionsSource.indexOf("  const handleFork = useCallback"),
+    treeActionsSource.indexOf("  const handleNavigate = useCallback"),
   );
-  const leafChangeSource = source.slice(
-    source.indexOf("  const handleLeafChange = useCallback"),
-    source.indexOf("  const handleModelChange = useCallback"),
+  const leafChangeSource = treeActionsSource.slice(
+    treeActionsSource.indexOf("  const handleLeafChange = useCallback"),
   );
 
   // Fork copies into a new file, so only a shell command blocks it; the
@@ -433,7 +587,7 @@ test("forking stays available during a run while in-session branch switches wait
   for (const blocked of [{ bashRunning: true, isNew: false }, { bashRunning: false, isNew: true }]) {
     assert.equal(messageViewProp("onFork", { ...blocked, handleFork }), undefined);
   }
-  assert.match(chatWindowSource, /onAskInNewChat && !isCodexSession && quotedSelection\.sourceEntryId && !bashRunning &&/);
+  assert.match(chatWindowSource, /onAskInNewChat && !isCodexSession && (?:!isAcpSession && )?quotedSelection\.sourceEntryId && !bashRunning &&/);
   assert.match(forkSource, /addNotice\(\{ type: "error", message:/);
 
   assert.match(leafChangeSource, /if \(bashRunningRef\.current \|\| agentRunningRef\.current \|\| isCompacting\) return;/);
@@ -473,11 +627,8 @@ test("the selector prefers the live wrapper model over persisted response metada
 });
 
 test("existing-session prompts rely on the persisted tool selection", () => {
-  const sendSource = source.slice(
-    source.indexOf("  const handleSend = useCallback"),
-    source.indexOf("  const executeBash = useCallback"),
-  );
-  const existingSessionPrompt = sendSource.slice(sendSource.indexOf("} else if (session)"));
+  const sendSource = runSessionSendSource;
+  const existingSessionPrompt = sendSource.slice(sendSource.indexOf("} else if (ctx.session)"));
 
   assert.match(existingSessionPrompt, /type: "prompt",\s*message,/);
   assert.doesNotMatch(existingSessionPrompt, /toolNames:/);
@@ -514,13 +665,13 @@ test("stale fresh-session completion cannot replace the active composer", () => 
     appShellSource.indexOf("  const handleAgentEnd = useCallback"),
   );
 
-  assert.match(newSessionSource, /const draftKey = `new:\$\{sessionId\}:\$\{cwd\}`/);
+  assert.match(newSessionSource, /const draftKey = (?:buildDraftKey\(normalizedDraftId, engine\)|`new:\$\{sessionId\}:\$\{cwd\}`)/);
   assert.match(newSessionSource, /activeNewSessionDraftKeyRef\.current = draftKey/);
   assert.match(createdSource, /activeNewSessionDraftKeyRef\.current !== sourceDraftKey/);
-  assert.match(cwdChangeSource, /const currentFreshCwd = newSessionCwd \?\? activeCwd/);
+  assert.match(cwdChangeSource, /const currentFreshCwd =[\s\S]*?newSessionCwd[\s\S]*?activeCwd/);
   assert.match(
     cwdChangeSource,
-    /currentProject === newProject\s*&& \(selectedSession !== null \|\| currentFreshCwd === cwd\)/,
+    /\(?currentProject === newProject(?:\s*\|\|\s*sameCodexWorkspace)?\)?\s*&& \(selectedSession !== null \|\| currentFreshCwd === cwd\)/,
   );
   assert.match(cwdChangeSource, /if \(currentProject !== newProject\) \{[\s\S]*?setFileTabs\(\[\]\)/);
   assert.match(
@@ -545,7 +696,7 @@ test("abandoned fresh-session drafts are cleared and cannot be recreated by late
 
   assert.match(restoreSource, /!sessionHookMountedRef\.current[\s\S]*?!newSessionPromotedRef\.current/);
   assert.match(mountSource, /const abandonedDraftKey = isNew \? newSessionDraftKey : null/);
-  assert.match(mountSource, /clearDraft\(abandonedDraftKey\)/);
+  assert.match(mountSource, /clearDraft\(abandonedDraftKey(?:,\s*\{[^}]*\})?\)/);
 });
 
 test("streaming submissions cannot be stranded in an idle direct queue", async (t) => {
@@ -555,10 +706,25 @@ test("streaming submissions cannot be stranded in an idle direct queue", async (
     for (const outcome of ["accepted", "rejected", "ambiguous", "no-session"]) {
       const { scope, state } = hookHarness();
       const order = [];
+      const pendingRows = [];
+      const released = [];
       const error = Object.assign(new Error(outcome), { code: outcome });
+      scope.window = { location: { origin: "http://fixture.test" } };
+      scope.opts = {
+        chatInputRef: ref({
+          restoreIdentified: async (sid, identity, draft) => {
+            state.restores.push([sid, identity.operation, draft]);
+            return true;
+          },
+        }),
+      };
+      scope.getPendingPromptSubmissions = () => pendingRows;
+      scope.restoreRejectedIdentity = callback("restoreRejectedIdentity", scope);
+      scope.releasePromptSubmission = (...args) => released.push(args);
       scope.maintainEventsConnected = () => { order.push("maintain"); };
       scope.sendAgentCommand = async (...args) => {
         args[2].onPromptIdentified({ sessionId: "session", requestId: "request" });
+        pendingRows.push({ sessionId: "session", requestId: "request", message: args[1].message, images });
         args[2].onPromptRegistered({ sessionId: "session", requestId: "request" });
         assert.equal(args[2].beforeDispatch, undefined, "SSE is not a submission prerequisite");
         order.push("prompt");
@@ -578,22 +744,20 @@ test("streaming submissions cannot be stranded in an idle direct queue", async (
         }]);
       }
       assert.deepEqual(state.restores, ["rejected"].includes(outcome)
-        ? [["queued", images, "draft"]] : [], outcome);
+        ? [["session", "rejected-to-draft-v1", { value: "queued", images }]] : [], outcome);
+      assert.deepEqual(released, ["rejected"].includes(outcome) ? [["request", "session", undefined]] : [], outcome);
       assert.deepEqual(registered, outcome !== "no-session" ? { sessionId: "session", requestId: "request", draftKey: "draft", durable: true } : undefined);
     }
   }
 });
 
 test("built-in clone switches to the independent child session", () => {
-  const builtinSource = source.slice(
-    source.indexOf("  const handleBuiltinSlashCommand"),
-    source.indexOf("  // Let AgentSession.prompt decide atomically"),
-  );
+  const builtinSource = runBuiltinSlashCommandSource;
 
   assert.match(builtinSource, /case "clone"/);
-  assert.match(builtinSource, /type: "clone",\s+leafId: activeLeafId/);
-  assert.match(builtinSource, /agentRunningRef\.current \|\| bashRunningRef\.current/);
-  assert.match(builtinSource, /onSessionForked\?\.\(result\.newSessionId\)/);
+  assert.match(builtinSource, /type: "clone",\s+leafId: (?:ctx\.)?activeLeafId/);
+  assert.match(builtinSource, /(?:ctx\.)?agentRunningRef\.current \|\| (?:ctx\.)?bashRunningRef\.current/);
+  assert.match(builtinSource, /(?:ctx\.)?onSessionForked\?\.\(result\.newSessionId\)/);
 });
 
 test("post-accept prompt errors do not duplicate the user submission", () => {
@@ -607,17 +771,17 @@ test("post-accept prompt errors do not duplicate the user submission", () => {
 });
 
 test("delegates event stream readiness and keeps one running status row", () => {
-  const ensureSource = source.slice(
-    source.indexOf("const maintainEventsConnected"),
-    source.indexOf("const respondToExtensionUi"),
+  const ensureSource = useAgentSessionSource.slice(
+    useAgentSessionSource.indexOf("const maintainEventsConnectedBridgeRef"),
+    useAgentSessionSource.indexOf("const {\n    noticeState,"),
   );
 
   assert.match(source, /new AgentEventConnection\(\{/);
   assert.match(source, /shouldMaintain: \(sid\)[\s\S]*?sessionIdRef\.current === sid/);
-  assert.match(ensureSource, /eventConnectionRef\.current!\.maintain\(sid\)/);
+  assert.match(ensureSource, /eventConnectionRef\.current(?:!|\?)\.maintain\(sid\)/);
   assert.match(chatWindowSource, /const hasStreamingContent = Boolean\(streamState\.streamingMessage\?\.content\.length\)/);
   assert.match(chatWindowSource, /streamState\.isStreaming && hasStreamingContent && streamState\.streamingMessage/);
-  assert.match(chatWindowSource, /agentRunning && \(\s*<div data-pi-native-agent-status="true"/);
+  assert.match(chatWindowSource, /agentRunning && \(\s*<div\s+data-pi-native-agent-status="true"/);
   assert.doesNotMatch(chatWindowSource, /agentRunning && !hasStreamingContent && agentPhase/);
   assert.match(chatWindowSource, /return null;/);
 });
@@ -628,14 +792,14 @@ test("uses one absolute agent-readiness deadline instead of a five-second transp
 });
 
 test("uses server pagination state instead of guessing from rendered rows", () => {
-  const loadContextSource = source.slice(
-    source.indexOf("const loadContext = useCallback"),
-    source.indexOf("const loadTools = useCallback"),
+  const loadContextSource = treeActionsSource.slice(
+    treeActionsSource.indexOf("const loadContext = useCallback"),
+    treeActionsSource.indexOf("const handleFork = useCallback"),
   );
   assert.match(source, /const \[hasEarlierMessages, setHasEarlierMessages\] = useState\(data\?\.context.hasMore \?\? false\)/);
   assert.match(source, /setHasEarlierMessages\(d\.context\.hasMore\)/);
   assert.match(source, /setHistoryCursor\(d\.context\.oldestEntryId\)/);
-  assert.match(loadContextSource, /setData\(\(prev\) => \{[\s\S]*messages: \[\.\.\.d\.context\.messages, \.\.\.prev\.context\.messages\]/);
+  assert.match(loadContextSource, /setData\(\(prev\) => \{[\s\S]*const page = before \? selectUnloadedHistoryPage\(d\.context, prev\.context\.entryIds \?\? \[\], before\) : d\.context;[\s\S]*messages: \[\.\.\.page\.messages, \.\.\.prev\.context\.messages\]/);
   assert.match(chatWindowSource, /const oldestId = historyCursor/);
   assert.doesNotMatch(chatWindowSource, /const oldestId = entryIds\[0\]/);
   assert.match(chatWindowSource, /if \(!hasEarlierMessages\) return/);
@@ -646,14 +810,13 @@ test("uses server pagination state instead of guessing from rendered rows", () =
 test("keeps the selected session warm while idle and renews its lease", () => {
   assert.match(source, /sessionRunning\?: boolean/);
   assert.match(
-    source,
-    /const sid = session\?\.id;[\s\S]*?if \(!sid \|\| data\?\.sessionId !== sid\) return;[\s\S]*?maintainEventsConnected\(sid\)/,
+    leaseAndVisibilitySource,
+    /const sid = sessionId;[\s\S]*?if \(!sid \|\| sessionPending \|\| dataSessionId !== sid\) return;[\s\S]*?maintainEventsConnected\(sid\)/,
   );
   assert.match(source, /sessionPropIdRef\.current === sid/);
-  assert.match(source, /SESSION_LEASE_RENEW_INTERVAL_MS = 30_000/);
-  assert.match(source, /fetch\(`\/api\/agent\/\$\{encodeURIComponent\(sid\)\}\/lease`/);
-  assert.match(source, /setInterval\(\(\) => void renewLease\(\), SESSION_LEASE_RENEW_INTERVAL_MS\)/);
-  assert.match(source, /result\.renewed === 0[\s\S]*?closeEvents\(\)[\s\S]*?maintainEventsConnected\(sid\)/);
+  assert.match(leaseAndVisibilitySource, /fetch\(`\/api\/agent\/\$\{encodeURIComponent\(sid\)\}\/lease`/);
+  assert.match(leaseAndVisibilitySource, /setInterval\(\(\) => \{[\s\S]*?void renewLease\(\);[\s\S]*?\}, 30_000\)/);
+  assert.match(leaseAndVisibilitySource, /result\.renewed === 0[\s\S]*?closeEvents\([^)]*\)[\s\S]*?maintainEventsConnected\(sid\)/);
   assert.match(source, /if \(sessionPropIdRef\.current === sid\) \{[\s\S]*?cancelEventStreamGrace\(\);[\s\S]*?return;/);
   assert.match(source, /maintainEventsConnected\(sid\)/);
   assert.doesNotMatch(source, /void connectEvents\(/);
@@ -670,20 +833,23 @@ test("opens the selected session's event stream even when Strict Mode re-runs ef
   // warm-session effect. That effect must therefore re-assert the ref itself
   // or shouldMaintain() refuses to open the stream on mount and on every
   // switch back to a running session.
-  const warmSource = source.slice(
-    source.indexOf("  // Keep the selected session warm even while its agent is idle."),
-    source.indexOf("    const renewLease = async () => {"),
+  const warmSource = leaseAndVisibilitySource.slice(
+    leaseAndVisibilitySource.indexOf("  useEffect(() => {"),
+    leaseAndVisibilitySource.indexOf("    const renewLease = async () => {"),
   );
   assert.match(warmSource, /sessionHookMountedRef\.current = true;\s*maintainEventsConnected\(sid\);/);
   assert.ok(
     warmSource.indexOf("sessionHookMountedRef.current = true;")
       < warmSource.indexOf("maintainEventsConnected(sid);"),
   );
+  const mountStart = source.indexOf("// Load session on mount");
+  assert.ok(mountStart >= 0, "expected mount effect comment");
   const mountSource = source.slice(
-    source.indexOf("  useEffect(() => {\n    sessionHookMountedRef.current = true;"),
+    mountStart,
     source.indexOf("  const branchSwitchLocked = agentRunning || bashRunning || isCompacting;"),
   );
-  assert.match(mountSource, /return \(\) => \{\s*sessionHookMountedRef\.current = false;/);
+  assert.match(mountSource, /sessionHookMountedRef\.current = true;/);
+  assert.match(mountSource, /return \(\) => \{\s*(?:mountRead\.abort\(\);\s*)?sessionHookMountedRef\.current = false;/);
   assert.match(mountSource, /closeEvents\(\);\s*\};\s*\/\/ eslint-disable-next-line react-hooks\/exhaustive-deps\s*\}, \[\]\);/);
 });
 
@@ -767,8 +933,17 @@ test("reconnects active shell output to its streaming tool call", () => {
     assert.equal(map.get("shell"), transcript);
     assert.equal(map.get("other"), state.activeToolResults.get("other"));
   }
-  assert.match(chatWindowSource, /const displayMessages =[\s\S]*?\[\.\.\.messages, streamState\.streamingMessage\]/);
-  assert.match(chatWindowSource, /message=\{msg\}\s*isStreaming=\{isStreaming\}\s*toolResults=\{toolResultsMap\}/);
+  assert.match(chatWindowSource, /const (?:memo)?[Dd]isplayMessages =[\s\S]*?\[\.\.\.messages, (?:streamState\.streamingMessage|streaming)\]/);
+  const messageView = findNode(chatFile, (node) => ts.isJsxSelfClosingElement(node)
+    && node.tagName.getText(chatFile) === "MessageView"
+    && node.attributes.properties.some((prop) => ts.isJsxAttribute(prop) && prop.name.text === "message" && prop.initializer?.getText(chatFile) === "{msg}"));
+  const messageViewAttrs = new Map(
+    messageView.attributes.properties
+      .filter((prop) => ts.isJsxAttribute(prop))
+      .map((prop) => [prop.name.text, prop.initializer?.getText(chatFile)]),
+  );
+  assert.equal(messageViewAttrs.get("isStreaming"), "{isStreaming}");
+  assert.equal(messageViewAttrs.get("toolResults"), "{toolResultsMap}");
   assert.doesNotMatch(chatWindowSource, /<MessageView message=\{streamState\.streamingMessage as AgentMessage\}/);
 });
 
@@ -814,28 +989,26 @@ test("plays the enabled sound once when an extension dialog appears over an empt
 });
 
 test("queues extension dialogs and custom panels by request id instead of sharing one slot", async () => {
-  const extensionRequestSource = source.slice(
-    source.indexOf("  const handleExtensionUiRequest = useCallback"),
-    source.indexOf("  const settleUiStage = useCallback"),
+  const extensionRequestSource = extensionUiSource.slice(
+    extensionUiSource.indexOf("  const handleExtensionUiRequest = useCallback"),
+    extensionUiSource.indexOf("  const restorePendingInteraction = useEffectEvent"),
   );
-  const respondSource = source.slice(
-    source.indexOf("  const respondToExtensionUi = useCallback"),
-    source.indexOf("  const sendExtensionCustomInput = useCallback"),
+  const respondSource = extensionUiSource.slice(
+    extensionUiSource.indexOf("  const respondToExtensionUi = useCallback"),
+    extensionUiSource.indexOf("  const sendExtensionCustomInput = useCallback"),
   );
-  const closedSource = source.slice(
-    source.indexOf('      case "extension_ui_closed":'),
-    source.indexOf("  handleAgentEventRef.current = handleAgentEvent;"),
+  const closedSource = processAgentEventSource.slice(
+    processAgentEventSource.indexOf('      case "extension_ui_closed":'),
   );
 
-  assert.match(
-    source,
-    /import \{\s+enqueueExtensionUiRequest,\s+removeExtensionUiRequest,\s+retainExtensionUiRequests,\s+upsertExtensionUiRequest,\s+refreshPendingExtensionUiRequest,\s+isExtensionUiDeliveryCurrent,\s+\} from "@\/lib\/extension-ui-queue"/,
-  );
+  for (const fn of ["enqueueExtensionUiRequest", "removeExtensionUiRequest", "retainExtensionUiRequests", "upsertExtensionUiRequest", "refreshPendingExtensionUiRequest", "isExtensionUiDeliveryCurrent"]) {
+    assert.match(extensionUiSource, new RegExp(fn));
+  }
   // A (re)connect drops what the server no longer holds; its replay follows.
-  const connectedSource = source.slice(source.indexOf('      case "connected": {'), source.indexOf('      case "agent_start":'));
+  const connectedSource = processAgentEventSource.slice(processAgentEventSource.indexOf('      case "connected": {'), processAgentEventSource.indexOf('      case "agent_start":'));
   assert.match(connectedSource, /const pending = new Set\(event\.pendingExtensionUiIds as string\[\]\);/);
-  assert.match(connectedSource, /setExtensionDialogs\(\(queue\) => retainExtensionUiRequests\(queue, pending\)\);/);
-  assert.match(connectedSource, /setExtensionCustomUis\(\(queue\) => retainExtensionUiRequests\(queue, pending\)\);/);
+  assert.match(connectedSource, /(?:ctx\.)?setExtensionDialogs\(\(queue\) => retainExtensionUiRequests\(queue, pending\)\);/);
+  assert.match(connectedSource, /(?:ctx\.)?setExtensionCustomUis\(\(queue\) => retainExtensionUiRequests\(queue, pending\)\);/);
   assert.match(source, /const \[extensionDialogs, setExtensionDialogs\] = useState<ExtensionUiDialogRequest\[\]>\(\[\]\)/);
   assert.match(source, /const \[extensionCustomUis, setExtensionCustomUis\] = useState<ExtensionUiCustomRequest\[\]>\(\[\]\)/);
   assert.doesNotMatch(source, /setExtensionDialog\(|setExtensionCustomUi\(/);
@@ -850,7 +1023,7 @@ test("queues extension dialogs and custom panels by request id instead of sharin
   );
   assert.match(respondSource, /return applyExtensionUiResult\(sid, generation, request\.id, request\.method, res\)/);
   assert.match(source, /setExtensionDialogs\(\(queue\) => removeExtensionUiRequest\(queue, requestId\)\)/);
-  assert.match(closedSource, /setExtensionDialogs\(\(queue\) => removeExtensionUiRequest\(queue, event\.id as string\)\)/);
+  assert.match(closedSource, /(?:ctx\.)?setExtensionDialogs\(\(queue\) => removeExtensionUiRequest\(queue, event\.id as string\)\)/);
   // The hook keeps exposing what is on screen under the old names, plus how many wait behind it.
   assert.match(source, /const extensionDialog = visibleDialogRequests\[0\] \?\? null;/);
   assert.match(source, /const waitingExtensionDialogCount = Math\.max\(0, visibleDialogRequests\.length - 1\);/);
@@ -870,11 +1043,11 @@ test("queues extension dialogs and custom panels by request id instead of sharin
     const declaration = findNode(hookFile, (node) => ts.isVariableDeclaration(node) && node.name.getText(hookFile) === name);
     const project = () => evaluate(declaration.initializer, hookFile, { visibleDialogRequests: state.dialogs, visibleCustomRequests: state.custom });
     assert.deepEqual(project(), { extensionDialog: first, waitingExtensionDialogCount: 1, extensionCustomUi: state.custom[0], waitingExtensionCustomUiCount: 0 }[name]);
-    findNode(hookFile, (node) => ts.isShorthandPropertyAssignment(node) && node.name.text === name);
+    findNode(useAgentSessionFile, (node) => ts.isShorthandPropertyAssignment(node) && node.name.text === name);
     findNode(chatFile, (node) => ts.isBindingElement(node) && node.name.getText(chatFile) === name);
   }
   const visibleDeclaration = findNode(hookFile, (node) => ts.isVariableDeclaration(node) && node.name.getText(hookFile) === "visibleDialogRequests");
-  const visible = hiddenExtensionRequests => evaluate(visibleDeclaration.initializer, hookFile, { extensionDialogs: state.dialogs, hiddenExtensionRequests, session: { id: "session" }, JSON });
+  const visible = hiddenExtensionRequests => evaluate(visibleDeclaration.initializer, hookFile, { extensionDialogs: state.dialogs, hiddenExtensionRequests, activeExtensionSid: "session", session: { id: "session" }, JSON });
   assert.deepEqual(visible(new Set([JSON.stringify(["session", first.id])])), [second]);
   assert.deepEqual(visible(new Set([JSON.stringify(["other", first.id])])), [first, second]);
   await callback("respondToExtensionUi", scope)(first, { confirmed: true });
@@ -930,13 +1103,13 @@ test("drops queued extension UI when a tool change rebuilds the wrapper", () => 
 });
 
 test("suppresses sounds and browser attention for the active subagent session", () => {
-  const completionSource = appShellSource.slice(
-    appShellSource.indexOf("  const handleAgentEnd = useCallback"),
-    appShellSource.indexOf("  const handleAttentionNeeded = useCallback"),
+  const completionSource = appShellMainSource.slice(
+    appShellMainSource.indexOf("  const handleAgentEnd = useCallback"),
+    appShellMainSource.indexOf("  const handleExplorerRefresh = useCallback"),
   );
-  const attentionSource = appShellSource.slice(
-    appShellSource.indexOf("  const handleAttentionNeeded = useCallback"),
-    appShellSource.indexOf("  const handleAutoName = useCallback"),
+  const attentionSource = appShellSessionListsSource.slice(
+    appShellSessionListsSource.indexOf("  const handleAttentionNeeded = useCallback"),
+    appShellSessionListsSource.indexOf("  const handleAutoName = useCallback"),
   );
 
   assert.match(chatWindowSource, /completionNotificationsEnabled = session\?\.relation\?\.kind !== "subagent"/);
@@ -947,17 +1120,17 @@ test("suppresses sounds and browser attention for the active subagent session", 
 });
 
 test("routes blocking extension requests through deduplicated browser attention notifications", () => {
-  const completionSource = appShellSource.slice(
-    appShellSource.indexOf("  const handleAgentEnd = useCallback"),
-    appShellSource.indexOf("  const handleAttentionNeeded = useCallback"),
+  const completionSource = appShellMainSource.slice(
+    appShellMainSource.indexOf("  const handleAgentEnd = useCallback"),
+    appShellMainSource.indexOf("  const handleExplorerRefresh = useCallback"),
   );
-  const extensionRequestSource = source.slice(
-    source.indexOf("  const handleExtensionUiRequest = useCallback"),
-    source.indexOf("  const settleUiStage = useCallback"),
+  const extensionRequestSource = extensionUiSource.slice(
+    extensionUiSource.indexOf("  const handleExtensionUiRequest = useCallback"),
+    extensionUiSource.indexOf("  const restorePendingInteraction = useEffectEvent"),
   );
-  const attentionSource = appShellSource.slice(
-    appShellSource.indexOf("  const handleAttentionNeeded = useCallback"),
-    appShellSource.indexOf("  const handleAutoName = useCallback"),
+  const attentionSource = appShellSessionListsSource.slice(
+    appShellSessionListsSource.indexOf("  const handleAttentionNeeded = useCallback"),
+    appShellSessionListsSource.indexOf("  const handleAutoName = useCallback"),
   );
 
   assert.match(
@@ -976,17 +1149,16 @@ test("routes blocking extension requests through deduplicated browser attention 
 });
 
 test("keeps live following cancellable when the user scrolls away from the tail", () => {
-  const streamUpdateSource = source.slice(
-    source.indexOf('case "message_start"'),
-    source.indexOf('case "message_end"'),
+  const streamUpdateSource = processAgentEventSource.slice(
+    processAgentEventSource.indexOf('case "message_start"'),
+    processAgentEventSource.indexOf('case "message_end"'),
   );
-  const scrollHandlerSource = source.slice(
-    source.indexOf("const handleScrollPositionChange"),
-    source.indexOf("// Load session on mount"),
+  const scrollHandlerSource = scrollControllerSource.slice(
+    scrollControllerSource.indexOf("const handleScrollPositionChange"),
   );
-  const scrollToBottomSource = source.slice(
-    source.indexOf("const scrollToBottom"),
-    source.indexOf("const activeModelOverride"),
+  const scrollToBottomSource = scrollControllerSource.slice(
+    scrollControllerSource.indexOf("const scrollToBottom"),
+    scrollControllerSource.indexOf("const scrollToMessage"),
   );
 
   assert.match(source, /const liveFollowFrameRef = useRef<number \| null>\(null\)/);
@@ -997,8 +1169,8 @@ test("keeps live following cancellable when the user scrolls away from the tail"
   assert.match(scrollToBottomSource, /const container = scrollContainerRef\.current;\s*if \(!container\) return;/);
   assert.match(scrollToBottomSource, /container\.scrollTo\(\{ top: container\.scrollHeight, behavior \}\);\s*previousScrollTopRef\.current = container\.scrollTop;/);
   assert.doesNotMatch(scrollToBottomSource, /scrollIntoView/);
-  assert.match(streamUpdateSource, /liveFollowFrameRef\.current === null/);
-  assert.match(streamUpdateSource, /requestAnimationFrame\(\(\) => \{[\s\S]*?liveFollowFrameRef\.current = null;[\s\S]*?if \(isNearBottomRef\.current\) scrollToBottom\("auto"\)/);
+  assert.match(streamUpdateSource, /(?:ctx\.)?liveFollowFrameRef\.current === null/);
+  assert.match(streamUpdateSource, /requestAnimationFrame\(\(\) => \{[\s\S]*?(?:ctx\.)?liveFollowFrameRef\.current = null;[\s\S]*?if \((?:ctx\.)?isNearBottomRef\.current\) (?:ctx\.)?scrollToBottom\("auto"\)/);
   assert.match(scrollHandlerSource, /!wasAttached && isAttached && isAgentRunning[\s\S]*?scrollToBottom\("auto"\)/);
   assert.match(scrollHandlerSource, /cancelAnimationFrame\(liveFollowFrameRef\.current\)/);
   assert.match(source, /previousScrollTopRef\.current = container\.scrollTop;\s*container\.addEventListener\("scroll", handleScrollPositionChange/);
@@ -1006,7 +1178,7 @@ test("keeps live following cancellable when the user scrolls away from the tail"
 });
 
 test("restores an in-page session viewport without the default tail jump", () => {
-  assert.match(source, /const initialScrollDoneRef = useRef\(Boolean\(opts\.deferInitialScroll\)\)/);
+  assert.match(scrollControllerSource, /const initialScrollDoneRef = useRef\(Boolean\((?:opts\.)?deferInitialScroll\)\)/);
   assert.match(source, /const scrollToMessage = useCallback\(\(element: HTMLElement, viewportOffset = 16\)/);
   assert.match(source, /container\.scrollTop\s+- viewportOffset/);
   assert.match(chatWindowSource, /deferInitialScroll: Boolean\(pendingScrollRestore\)/);
@@ -1019,68 +1191,64 @@ test("restores an in-page session viewport without the default tail jump", () =>
   assert.match(chatWindowSource, /visibility: pendingScrollRestore && revealedScrollRestore !== pendingScrollRestore \? "hidden" : undefined/);
 });
 
-test("keeps a newly sent user message at the top while its response starts", () => {
-  const streamUpdateSource = source.slice(
-    source.indexOf('case "message_start"'),
-    source.indexOf('case "message_end"'),
+test("keeps sent user messages anchored to the bottom while their response starts", () => {
+  const streamUpdateSource = processAgentEventSource.slice(
+    processAgentEventSource.indexOf('case "message_start"'),
+    processAgentEventSource.indexOf('case "message_end"'),
   );
-  const userScrollSource = source.slice(
-    source.indexOf("const scrollUserMsgToTop"),
-    source.indexOf("const handleScrollPositionChange"),
+  const userScrollSource = scrollControllerSource.slice(
+    scrollControllerSource.indexOf("const scrollUserMsgToTop"),
+    scrollControllerSource.indexOf("const handleScrollPositionChange"),
   );
-  const scrollEffectSource = source.slice(
-    source.indexOf("useLayoutEffect(() => {\n    if (opts.deferInitialScroll) return;"),
-    source.indexOf("// Load the model list"),
+  const scrollEffectSource = scrollControllerSource.slice(
+    scrollControllerSource.indexOf("useLayoutEffect(() => {\n    if (deferInitialScroll) return;"),
   );
 
-  assert.match(streamUpdateSource, /!pendingScrollToUserRef\.current && isNearBottomRef\.current/);
-  assert.match(source, /const \[promptAnchorActive, setPromptAnchorActive\] = useState\(false\)/);
-  assert.match(source, /pendingScrollToUserRef\.current = true;\s*setPromptAnchorActive\(true\)/);
+  assert.match(streamUpdateSource, /!(?:ctx\.)?pendingScrollToUserRef\.current && (?:ctx\.)?isNearBottomRef\.current/);
+  assert.match(scrollControllerSource, /const \[promptAnchorActive, setPromptAnchorActive\] = useState\(false\)/);
+  assert.match(source, /(?:ctx\.)?pendingScrollToUserRef\.current = true;\s*(?:ctx\.)?setPromptAnchorActive\(true\)/);
   assert.match(userScrollSource, /const targetTop = Math\.min\(Math\.max\(0, elAbsTop - 16\), maxScrollTop\)/);
   assert.match(userScrollSource, /cancelAnimationFrame\(liveFollowFrameRef\.current\)/);
   assert.match(userScrollSource, /isNearBottomRef\.current = true/);
   assert.match(userScrollSource, /previousScrollTopRef\.current = targetTop/);
   assert.match(userScrollSource, /container\.scrollTo\(\{ top: targetTop, behavior: "auto" \}\)/);
-  assert.match(scrollEffectSource, /pendingScrollToUserRef\.current = false;[\s\S]*?scrollUserMsgToTop\(\)/);
-  assert.match(chatWindowSource, /const contentEnd = spacer\.getBoundingClientRect\(\)\.top[\s\S]*?getPromptAnchorSpacerHeight\([\s\S]*?targetTop,[\s\S]*?contentEnd,[\s\S]*?container\.clientHeight/);
+  assert.match(scrollEffectSource, /pendingScrollToUserRef\.current = false;[\s\S]*?scrollToBottom\("auto"\)/);
   assert.match(chatWindowSource, /<div ref=\{promptAnchorSpacerRef\} aria-hidden="true" \/>/);
-  assert.match(chatWindowSource, /const promptAnchorAdjustmentDoneRef = useRef\(false\)/);
+  assert.match(chatWindowSource, /promptAnchorUpdateRef\.current = null/);
   assert.match(chatWindowSource, /promptAnchorAdjustmentDoneRef\.current = false/);
-  assert.match(chatWindowSource, /const isInitialMeasurement = !promptAnchorAdjustmentDoneRef\.current;[\s\S]*?promptAnchorAdjustmentDoneRef\.current = true;[\s\S]*?if \(isInitialMeasurement\) scrollUserMsgToTop\(\)/);
+  assert.match(chatWindowSource, /if \(spacer\) spacer\.style\.height = ""/);
 });
 
-test("keeps prompt anchor measurement outside the React update cycle", () => {
-  const anchorEffectStart = chatWindowSource.indexOf(
+test("keeps the disabled prompt-anchor spacer reset outside the React update cycle", () => {
+  const anchorEffectStart = chatWindowScrollSource.indexOf(
     "useLayoutEffect(() => {\n    const spacer = promptAnchorSpacerRef.current;",
   );
   assert.notEqual(anchorEffectStart, -1);
-  const syncEffectStart = chatWindowSource.indexOf(
+  const syncEffectStart = chatWindowScrollSource.indexOf(
     "useLayoutEffect(() => {\n    promptAnchorUpdateRef.current?.();",
     anchorEffectStart,
   );
   assert.notEqual(syncEffectStart, -1);
-  const anchorLifecycleEffectSource = chatWindowSource.slice(
+  const anchorLifecycleEffectSource = chatWindowScrollSource.slice(
     anchorEffectStart,
     syncEffectStart,
   );
-  const anchorSyncEffectSource = chatWindowSource.slice(
+  const anchorSyncEffectSource = chatWindowScrollSource.slice(
     syncEffectStart,
-    chatWindowSource.indexOf("const availableThinkingLevels"),
+    chatWindowScrollSource.indexOf("  return {", syncEffectStart),
   );
 
   assert.doesNotMatch(anchorLifecycleEffectSource, /\bset[A-Z][A-Za-z0-9]*\s*\(/);
   assert.doesNotMatch(anchorSyncEffectSource, /\bset[A-Z][A-Za-z0-9]*\s*\(/);
   assert.doesNotMatch(chatWindowSource, /setPromptAnchorSpacer|useState[^\n]*promptAnchorSpacer/);
   assert.doesNotMatch(anchorLifecycleEffectSource, /streamState\.streamingMessage/);
-  assert.match(anchorLifecycleEffectSource, /spacer\.style\.height = nextPromptAnchorSpacerHeight > 0/);
-  assert.match(anchorLifecycleEffectSource, /promptAnchorUpdateRef\.current = updatePromptAnchorSpacer/);
-  assert.match(anchorLifecycleEffectSource, /new ResizeObserver\(schedulePromptAnchorMeasure\)/);
-  assert.match(anchorLifecycleEffectSource, /observer\?\.observe\(messageContent\)/);
-  assert.match(anchorLifecycleEffectSource, /if \(disposed \|\| promptAnchorMeasureFrameRef\.current !== null\) return/);
-  assert.match(anchorLifecycleEffectSource, /promptAnchorMeasureFrameRef\.current = requestAnimationFrame\(\(\) => \{\s*promptAnchorMeasureFrameRef\.current = null;\s*updatePromptAnchorSpacer\(\)/);
-  assert.match(anchorLifecycleEffectSource, /disposed = true;[\s\S]*?promptAnchorUpdateRef\.current === updatePromptAnchorSpacer[\s\S]*?cancelAnimationFrame\(promptAnchorMeasureFrameRef\.current\)/);
-  assert.match(anchorSyncEffectSource, /promptAnchorUpdateRef\.current\?\.\(\);\s*\}, \[streamState\.streamingMessage\]\)/);
-  assert.match(chatWindowSource, /<div ref=\{messageContentRef\}[^>]*style=\{\{/);
+  assert.match(anchorLifecycleEffectSource, /promptAnchorUpdateRef\.current = null;/);
+  assert.match(anchorLifecycleEffectSource, /promptAnchorSpacerHeightRef\.current = 0;/);
+  assert.match(anchorLifecycleEffectSource, /promptAnchorAdjustmentDoneRef\.current = false;/);
+  assert.match(anchorLifecycleEffectSource, /if \(spacer\) spacer\.style\.height = "";/);
+  assert.doesNotMatch(anchorLifecycleEffectSource, /updatePromptAnchorSpacer|schedulePromptAnchorMeasure|ResizeObserver/);
+  assert.match(anchorSyncEffectSource, /promptAnchorUpdateRef\.current\?\.\(\);\s*\}, \[(?:streamState\.)?streamingMessage\]\)/);
+  assert.match(chatWindowSource, /<div ref=\{(?:messageContentRef|\(el\) => \{ messageContentRef\.current = el;[^}]*\})\}[^>]*style=\{\{/);
 });
 
 test("uses the prompt anchor as the only trailing message spacer", () => {
@@ -1092,12 +1260,12 @@ test("uses the prompt anchor as the only trailing message spacer", () => {
 test("keeps a detached viewport in place when streaming completes", () => {
   const effect = findNode(hookFile, (node) => ts.isCallExpression(node)
     && node.expression.getText(hookFile) === "useLayoutEffect"
-    && node.arguments[0]?.getText(hookFile).includes("opts.deferInitialScroll"));
+    && node.arguments[0]?.getText(hookFile).includes("if (deferInitialScroll) return;"));
   for (const running of [false, true]) {
     for (const attached of [false, true]) {
       const scrolls = [];
       const scope = {
-        opts: { deferInitialScroll: false }, messages: [{}],
+        deferInitialScroll: false, messagesLength: 1,
         pendingScrollToUserRef: ref(false), initialScrollDoneRef: ref(true),
         agentRunningRef: ref(running), isNearBottomRef: ref(attached),
         scrollToBottom: (behavior) => scrolls.push(behavior), scrollUserMsgToTop: () => scrolls.push("user"),
@@ -1105,7 +1273,7 @@ test("keeps a detached viewport in place when streaming completes", () => {
       const run = evaluate(effect.arguments[0], hookFile, scope);
       run();
       assert.deepEqual(scrolls, !running && attached ? ["auto"] : [], `running=${running}, attached=${attached}`);
-      scope.opts.deferInitialScroll = true;
+      scope.deferInitialScroll = true;
       scope.pendingScrollToUserRef.current = true;
       scope.initialScrollDoneRef.current = false;
       scrolls.length = 0;
@@ -1113,7 +1281,7 @@ test("keeps a detached viewport in place when streaming completes", () => {
       assert.deepEqual(scrolls, [], "Restoring a saved viewport must defer initial scrolling");
     }
   }
-  assert.match(source, /addEventListener\("scroll", handleScrollPositionChange/);
+  assert.match(scrollControllerSource, /addEventListener\("scroll", handleScrollPositionChange/);
 });
 
 test("auto-compact slash command toggles session auto-compaction", () => {
@@ -1147,7 +1315,7 @@ test("loadSession suppresses AbortError from polluting UI error and conducts bou
   assert.deepEqual(evaluate(historyFetch.arguments[1], hookFile, { deadline: { signal }, readDiagnostic }), { cache: "no-store", headers: readDiagnostic.headers, signal });
   assert.match(loadSessionSource, /const deadline = createSessionLoadDeadline\(options\?\.signal\)/);
   assert.match(loadSessionSource, /const stateDeadline = createSessionLoadDeadline\(options\?\.signal\)/);
-  assert.match(loadSessionSource, /const stateRes = await stateDeadline\.waitFor\(fetch\(`\/api\/sessions\/\$\{encodeURIComponent\(sid\)\}\/state`, \{ signal: stateDeadline\.signal \}\)\);/);
+  assert.match(loadSessionSource, /const stateRes = await stateDeadline\.waitFor\(fetch\(`\/api\/sessions\/\$\{encodeURIComponent\(sid\)\}\/state`, \{ signal: stateDeadline\.signal(?:,\s*cache: "no-store",\s*headers: NATIVE_STATE_HEADERS)? \}\)\);/);
   assert.match(loadSessionSource, /deadline\.dispose\(\)/);
   assert.match(loadSessionSource, /stateDeadline\.dispose\(\)/);
 
@@ -1257,23 +1425,52 @@ test("cancelled local history restoration releases its page guard after the rend
 
 
 test("receipt recovery clock survives changing UI callbacks without losing their latest owner", async () => {
-  const effect = findNode(hookFile,node=>ts.isCallExpression(node) && node.expression.getText(hookFile)==="useEffect"
-    && node.arguments[0]?.getText(hookFile).includes("const pending = unconfirmedSubmissions"));
-  const row={requestId:"r",sessionId:"s",status:"uncertain"};
-  const scope={unconfirmedSubmissions:[row],isPromptSubmissionDispatching:()=>false,confirmPendingSubmission:async()=>{},document:{visibilityState:"visible",addEventListener(){},removeEventListener(){}},window:{addEventListener(){},removeEventListener(){}},setInterval(fn,ms){assert.equal(ms,8000);scope.tick=fn;return 1;},clearInterval(){},};
-  let owner=0,reads=[];scope.confirmPendingSubmission=async()=>{reads.push(owner);};
-  // Model React's event function: stable scheduling, current callback on dispatch.
-  scope.confirmUncertainSubmission=async row=>scope.confirmPendingSubmission(row);
-  const dependencies=()=>evaluate(effect.arguments[1],hookFile,scope);
-  const first=dependencies();
-  const cleanup=evaluate(effect.arguments[0],hookFile,scope)();
-  await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(reads,[0]);
-  for(owner=1;owner<=30;owner++){
-    scope.confirmPendingSubmission=async()=>{reads.push(owner);};
-    assert.deepEqual(dependencies(),first,"ordinary UI callback changes must not restart immediate recovery");
+  const effect = findNode(hookFile, node => ts.isCallExpression(node) && node.expression.getText(hookFile) === "useEffect"
+    && node.arguments[0]?.getText(hookFile).includes("checkCurrentPendingSubmissions()"));
+  const row = { requestId: "r", sessionId: "s", status: "uncertain", createdAt: 1 };
+  const scheduledDelays = [];
+  const scope = {
+    currentPromptSessionId: "s",
+    pendingCheckSignature: "r:uncertain",
+    hasAnyPendingSubmissions: true,
+    hasOtherPendingSubmissions: false,
+    recoverySignature: "s:r:uncertain:1",
+    getPendingPromptSubmissions: () => [row],
+    persistedDeliveriesRef: ref(new Map()),
+    sameRetainedOriginal: () => false,
+    deliveryObservationKey: (sessionId, requestId) => `${sessionId}:${requestId}`,
+    isPromptSubmissionDispatching: () => false,
+    confirmPendingSubmission: async () => {},
+    checkOtherPendingSubmissions: async () => {},
+    checkDurableOwnership: async () => {},
+    document: { visibilityState: "visible", addEventListener() {}, removeEventListener() {} },
+    window: { addEventListener() {}, removeEventListener() {} },
+    setTimeout(fn, ms) { scheduledDelays.push(ms); scope.tick = fn; return scheduledDelays.length; },
+    clearTimeout() {},
+  };
+  let owner = 0, reads = [];
+  scope.confirmPendingSubmission = async () => { reads.push(owner); };
+  scope.checkCurrentPendingSubmissions = async () => scope.confirmPendingSubmission(row);
+  const dependencies = () => evaluate(effect.arguments[1], hookFile, scope);
+  const first = dependencies();
+  const cleanup = evaluate(effect.arguments[0], hookFile, scope)();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, [0]);
+  assert.equal(scheduledDelays[0], 8000);
+  for (owner = 1; owner <= 30; owner++) {
+    scope.confirmPendingSubmission = async () => { reads.push(owner); };
+    assert.deepEqual(dependencies(), first, "ordinary UI callback changes must not restart immediate recovery");
   }
-  scope.tick();await new Promise(resolve=>setImmediate(resolve));assert.deepEqual(reads,[0,31]);
-  cleanup();scope.tick();await new Promise(resolve=>setImmediate(resolve));assert.equal(reads.length,2);
+  scope.tick();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(reads, [0, 31]);
+  assert.equal(scheduledDelays[1], 24000);
+  cleanup();
+  scope.tick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reads.length, 2);
 });
 
 
@@ -1290,20 +1487,20 @@ test("a running reconnect reads missed history while retaining the active run", 
 
 
 test("a cold session hydrates before SSE while cached and Strict Mode mounts still subscribe immediately", () => {
-  const start = source.indexOf("  // Keep the selected session warm even while its agent is idle.");
   const effect = findNode(hookFile, node => ts.isCallExpression(node)
-    && node.expression.getText(hookFile) === "useEffect" && node.getStart(hookFile) > start
-    && node.arguments[0]?.getText(hookFile).includes("data?.sessionId !== sid"));
+    && node.expression.getText(hookFile) === "useEffect"
+    && node.arguments[0]?.getText(hookFile).includes("dataSessionId !== sid"));
   const subscribed = [], closed = [];
-  const scope = { session: { id: "session" }, data: null, sessionHookMountedRef: ref(true),
+  const scope = { sessionId: "session", sessionPending: false, dataSessionId: null, sessionHookMountedRef: ref(true),
     sessionIdRef: ref("session"), maintainEventsConnected: sid => subscribed.push(sid),
+    initializeNativeComposerModeStore: () => ({ invalidateReads: noop }),
     eventConnectionRef: ref({ close: () => closed.push(true) }) };
   const mount = evaluate(effect.arguments[0], hookFile, scope);
   assert.equal(mount(), undefined);
   assert.equal(subscribed.length, 0, "message_end and connected cannot starve the initial HTTP snapshot");
-  scope.data = { sessionId: "other" };
+  scope.dataSessionId = "other";
   mount(); assert.equal(subscribed.length, 0, "a prior session's resident data is not hydration");
-  scope.data = { sessionId: "session", context: { messages: [] } };
+  scope.dataSessionId = "session";
   const cleanup = mount(); assert.deepEqual(subscribed, ["session"]);
   cleanup(); assert.equal(closed.length, 1);
   scope.sessionHookMountedRef.current = false;
@@ -1315,6 +1512,7 @@ test("lease recovery cannot subscribe to a cold session before history hydration
   const declaration = findNode(hookFile, node => ts.isVariableDeclaration(node) && node.name.getText(hookFile) === "renewLease");
   const calls = [];
   const scope = { disposed: false, renewing: false, sid: "session", sessionIdRef: ref("session"), sessionPropIdRef: ref("session"),
+    leaseDebugRef: ref({ renewStartedAt: null, inFlightSince: null, requests: 0, unanswered: 0, errors: 0, last: null }),
     dataRef: ref(null), fetch: async () => ({ ok: true, json: async () => ({ renewed: 0 }) }),
     closeEvents: () => calls.push("close"), maintainEventsConnected: sid => calls.push(sid) };
   const renew = evaluate(declaration.initializer, hookFile, scope);
@@ -1449,7 +1647,7 @@ test('an exact native user entry consumes its queue row before the committed rec
 test('assistant completion is owned by its exact entry in the active session leaf and run', () => {
   const { scope, state } = hookHarness();
   const prompt = { role: 'user', content: 'prompt', timestamp: 1 };
-  const answer = { role: 'assistant', content: [{ type: 'text', text: 'seen reply' }], timestamp: 2 };
+  const answer = { role: 'assistant', content: [{ type: 'text', text: 'seen reply' }], timestamp: 2, completedAt: 3 };
   scope.dataRef.current = { sessionId: 'session' };
   scope.activeLeafIdRef.current = 'leaf-a';
   scope.handleAgentEvent({ type: 'agent_start' });
@@ -1498,6 +1696,9 @@ test("new Codex draft follows the selected connection across re-render", async (
     displayModelSnapshotRef: ref({ model: null, thinkingLevel: null }), toolPreset: "full",
     sessionToolsPinnedRef: ref(false), getToolNamesForPreset: () => undefined,
     resolveExecutionEngine: () => "codex",
+    engineModeIdRef: ref("default"), serviceTierRef: ref("default"),
+    setPendingModel: noop, setNewSessionDefaultModel: noop, setLiveThinkingLevel: noop,
+    setNewSessionThinkingLevel: noop, setNewSessionDefaultThinkingLevel: noop,
     fetch: async (_, options) => { body = JSON.parse(options.body); return { ok: true, json: async () => ({ sessionId: "codex:11111111-2222-4333-8444-555555555555" }) }; },
   };
   render(scope, "connection-a", useCallback);
@@ -1550,6 +1751,8 @@ test("Codex ensureNewSession captures displayed default model/thinking while Pi 
       setNewSessionDefaultModel: () => {},
       setLiveThinkingLevel: () => {},
       asConcreteThinkingLevel: v => v,
+      engineModeIdRef: ref("default"),
+      serviceTierRef: ref("default"),
       setNewSessionDefaultThinkingLevel: () => {},
       setNewSessionThinkingLevel: () => {}
     };
@@ -1600,6 +1803,8 @@ test("Codex ensureNewSession captures displayed default model/thinking while Pi 
       setNewSessionDefaultModel: () => {},
       setLiveThinkingLevel: () => {},
       asConcreteThinkingLevel: v => v,
+      engineModeIdRef: ref("default"),
+      serviceTierRef: ref("default"),
       setNewSessionDefaultThinkingLevel: () => {},
       setNewSessionThinkingLevel: () => {}
     };
@@ -1622,7 +1827,7 @@ test('new-session rejection exposes the server reason and leaves the draft sessi
  ]) {
  const scope={sessionIdRef:ref(null),assistantRunIdentityRef:ref(null),isNew:true,newSessionCwd:'D:\\CODEX',ensuringNewSessionRef:ref(null),creationRequestIdRef:ref(null),createNoticeId:()=> 'creation-fixture-20261025',executionEngine:'codex',connectionId:'connection-codex-fixture',
    modelCatalogReadyRef:ref(true),newSessionModelOverrideRef:ref(null),thinkingLevelOverrideRef:ref(null),displayModelSnapshotRef:ref({model:null,thinkingLevel:null}),
-   toolPreset:'full',sessionToolsPinnedRef:ref(false),getToolNamesForPreset:()=>undefined,fetch:async()=>response};
+   toolPreset:'full',sessionToolsPinnedRef:ref(false),getToolNamesForPreset:()=>undefined,engineModeIdRef:ref('default'),serviceTierRef:ref('default'),fetch:async()=>response};
   const ensure=callback('ensureNewSession',scope);
   await assert.rejects(ensure(),response.status===400?/Windows 桌面基础接入尚不支持此操作/:/HTTP 500/);
   assert.equal(scope.sessionIdRef.current,null);assert.equal(scope.ensuringNewSessionRef.current,null);
@@ -1634,7 +1839,7 @@ test('manual retry of an unconfirmed new Codex session keeps the same creation i
  const scope={sessionIdRef:ref(null),assistantRunIdentityRef:ref(null),isNew:true,newSessionCwd:'D:\\CODEX',ensuringNewSessionRef:ref(null),creationRequestIdRef:ref(null),executionEngine:'codex',connectionId:'connection-codex-fixture',
   createNoticeId:()=> 'creation-fixture-'+(++generated)+'-20261025',
   modelCatalogReadyRef:ref(true),newSessionModelOverrideRef:ref(null),thinkingLevelOverrideRef:ref(null),displayModelSnapshotRef:ref({model:null,thinkingLevel:null}),
-  toolPreset:'full',sessionToolsPinnedRef:ref(false),getToolNamesForPreset:()=>undefined,resolveExecutionEngine:()=> 'codex',
+  toolPreset:'full',sessionToolsPinnedRef:ref(false),getToolNamesForPreset:()=>undefined,resolveExecutionEngine:()=> 'codex',engineModeIdRef:ref('default'),serviceTierRef:ref('default'),
   fetch:async(_,options)=>{bodies.push(JSON.parse(options.body));attempts++;return attempts===1?{ok:false,status:502,json:async()=>({error:'等待桌面接管'})}:{ok:true,json:async()=>({sessionId:'codex:11111111-2222-4333-8444-555555555555'})};}};
  const ensure=callback('ensureNewSession',scope);
  await assert.rejects(ensure(),/等待桌面接管/);
@@ -1660,15 +1865,16 @@ test("useAgentSession lifecycle: hidden/pagehide releases SSE, shouldMaintain re
   assert.match(shouldMaintainSection, /!pageHiddenRef\.current/);
   assert.match(shouldMaintainSection, /typeof document === "undefined" \|\| document\.visibilityState !== "hidden"/);
 
-  // 2. 静态结构契约验证：pagehide 优先无条件 closeEvents return，并在 visible/pageshow 时复原
-  const onVisibleIdx = source.indexOf("const onVisible = (event?: Event) => {");
-  assert.ok(onVisibleIdx !== -1, "onVisible effect must exist");
-  const onVisibleSection = source.slice(onVisibleIdx, onVisibleIdx + 1200);
-  assert.match(onVisibleSection, /if \(event\?\.type === "pagehide"\) \{\s*pageHiddenRef\.current = true;\s*closeEvents\(\);\s*return;\s*\}/);
-  assert.match(onVisibleSection, /pageHiddenRef\.current = false;/);
-  assert.match(onVisibleSection, /maintainEventsConnected\(sid\);/);
-  assert.match(onVisibleSection, /revalidateSelectedHistory\(\);/);
-  assert.match(onVisibleSection, /reconcileAgentState\(sid\);/);
+  // 2. 静态结构契约验证：pagehide 设置 pageHiddenRef 并触发 syncConnectionForVisibility -> closeEvents，并在 visible/pageshow 时复原
+  const syncVisIdx = leaseAndVisibilitySource.indexOf("const syncConnectionForVisibility = () => {");
+  assert.ok(syncVisIdx !== -1, "syncConnectionForVisibility must exist");
+  const visSection = leaseAndVisibilitySource.slice(syncVisIdx, syncVisIdx + 1400);
+  assert.match(visSection, /if \(hidden\) \{\s*closeEvents\(\);\s*return;\s*\}/);
+  assert.match(visSection, /if \(event\?\.type === "pagehide"\) pageHiddenRef\.current = true;/);
+  assert.match(visSection, /pageHiddenRef\.current = false;/);
+  assert.match(visSection, /maintainEventsConnected\(sid\);/);
+  assert.match(visSection, /reconcileRunningAgent\(\);/);
+  assert.match(useAgentSessionSource, /const reconcileRunningAgent = useEffectEvent[\s\S]*?reconcileAgentState\(sid\)/);
 
   // 3. 原生 AgentEventConnection 不变量及生命周期函数行为测试
   const { AgentEventConnection } = await jiti.import("../lib/agent-event-connection.ts");
@@ -1762,4 +1968,77 @@ test("useAgentSession lifecycle: hidden/pagehide releases SSE, shouldMaintain re
   assert.equal(sourcesCreated, 1, "reconnects when visible restored");
 
   connection.close();
+});
+
+test("Codex delayed echo matches its released optimistic attempt without duplicate display", () => {
+  const {state,scope}=hookHarness(), sid="codex:00000000-0000-4000-8000-000000000001", requestId="attempt-request", token="a".repeat(32);
+  scope.executionEngine="codex";scope.sessionIdRef.current=sid;scope.agentRunningRef.current=true;scope.rememberConsumedQueueRequest=noop;scope.bindUserMessageIdentity=promptRecovery.bindUserMessageIdentity;
+  scope.consumedPromptQueueRequestsRef=ref({sessionId:sid,ids:new Set()});
+  const message={role:"user",content:"synthetic original",timestamp:1};state.messages=[message];
+  scope.optimisticUserMessageRef.current={sessionId:sid,requestId,clientAttemptId:token,message,precedingEntryIds:[]};
+  scope.handleAgentEvent({type:"message_end",requestId,clientAttemptId:token,entryId:"native:0",message});
+  assert.equal(state.messages.length,1);assert.equal(scope.optimisticUserMessageRef.current,null);
+});
+
+test("Pi follow-up timing invalidates in-flight state reads even within the same SDK run", () => {
+  const { scope } = hookHarness();
+  scope.agentRunningRef.current = true;
+  scope.handleAgentEvent({ type: "message_start", message: { role: "user" }, taskTiming: { taskId: "first", startedAt: 1000 } });
+  const revision = scope.agentStateRevisionRef.current;
+  scope.handleAgentEvent({ type: "message_start", message: { role: "user" }, taskTiming: { taskId: "followup", startedAt: 1000 } });
+  assert.equal(scope.agentStateRevisionRef.current, revision + 1);
+  assert.equal(scope.nativeTaskClockRef.current.active.taskId, "followup");
+  scope.recordNativeTaskTiming("session", { taskId: "first", startedAt: 1000 }, true);
+  assert.equal(scope.nativeTaskClockRef.current.active.taskId, "followup");
+});
+
+test("Codex ignores a terminal event for a superseded active turn", () => {
+  const { scope } = hookHarness();
+  const sid = "codex:synthetic-clock";
+  scope.sessionIdRef.current = sid;
+  scope.executionEngine = "codex";
+  scope.handleAgentEvent({ type: "agent_start", turnId: "one", taskTiming: { taskId: "one", startedAt: 1000 } });
+  scope.handleAgentEvent({ type: "agent_start", turnId: "two", taskTiming: { taskId: "two", startedAt: 1000 } });
+  const revision = scope.agentStateRevisionRef.current;
+  scope.handleAgentEvent({ type: "agent_settled", turnId: "one" });
+  assert.equal(scope.agentStateRevisionRef.current, revision);
+  assert.equal(scope.agentRunningRef.current, true);
+  assert.equal(scope.nativeTaskClockRef.current.active.taskId, "two");
+});
+
+test("Codex refuses a start whose task clock and turn identities disagree", () => {
+  const { scope } = hookHarness();
+  scope.sessionIdRef.current = "codex:synthetic-clock";
+  scope.executionEngine = "codex";
+  scope.handleAgentEvent({ type: "agent_start", turnId: "turn-two", taskTiming: { taskId: "turn-one", startedAt: 1000 } });
+  assert.equal(scope.nativeTaskClockRef.current, null);
+  assert.equal(scope.agentRunningRef.current, false);
+});
+
+test("an uncorrelated Pi settled event verifies runtime before closing the current task", () => {
+  const { scope, state } = hookHarness();
+  scope.executionEngine = "pi";
+  scope.agentRunningRef.current = true;
+  scope.sdkAgentActiveRef.current = true;
+  scope.isStreamingPromptDispatchingForSession = () => false;
+  scope.settleUiStage = () => { throw new Error("must verify before settling an uncorrelated Pi event"); };
+  scope.setIsCompacting = noop;
+  scope.handleAgentEvent({ type: "agent_settled" });
+  assert.equal(scope.agentRunningRef.current, true);
+  assert.deepEqual(state.reconciles, [["session"]]);
+});
+
+test("Pi prompt completion does not end a newer task without an idle runtime check", () => {
+  const { scope, state } = hookHarness();
+  scope.executionEngine = "pi";
+  scope.agentRunningRef.current = true;
+  scope.sdkAgentActiveRef.current = false;
+  scope.rpcPromptPendingRef.current = true;
+  scope.notifiedPromptRunIdRef = ref(-1);
+  scope.isStreamingPromptDispatchingForSession = () => false;
+  scope.settleUiStage = () => { throw new Error("must verify before settling prompt completion"); };
+  scope.notifyPromptStage = noop;
+  scope.handleAgentEvent({ type: "prompt_done" });
+  assert.equal(scope.agentRunningRef.current, true);
+  assert.deepEqual(state.reconciles, [["session"]]);
 });

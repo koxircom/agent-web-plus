@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
+import { registerFileWatch } from "@/lib/file-watch-registry";
+import { pageStreamLabel, registerPageStream } from "@/lib/page-stream-registry";
 import fs from "fs";
 import path from "path";
 import {
-  getAllowedFileRoots,
+  getAllowedFileRootsForRequest,
   isExistingFilePathAllowed,
   isFilePathAllowed,
 } from "@/lib/file-access";
@@ -18,12 +20,18 @@ import {
 } from "@/lib/file-types";
 import { resolveDirentIsDirectory } from "@/lib/file-dirent";
 import { isFilePathReferencedBySession } from "@/lib/session-file-references";
-import { isApiRequestAllowed } from "@/lib/request-security";
+import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { resolveRequestWebUser } from "@/lib/web-users";
+import { canUserAccessSession } from "@/lib/web-session-access";
 import {
   inspectUploadTargets,
   parseUploadConflictStrategy,
+  replaceUploadFile,
   validateUploadFileNames,
+  validateUploadPaths,
 } from "@/lib/file-upload";
+import { errorMessage } from "@/lib/errors";
+import { createDirectory, deleteEntry, FileManageError, moveEntry, resolveManagedDirectory } from "@/lib/file-manage";
 import { parseFormDataWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
 import { filePathFromApiSegments, samePath } from "@/lib/paths";
 import { readTextPreviewChunk } from "@/lib/text-preview";
@@ -74,41 +82,46 @@ function parseFileRequestType(value: string): FileRequestType | null {
   return FILE_REQUEST_TYPE_SET.has(value) ? (value as FileRequestType) : null;
 }
 
-async function getUploadDirectory(segments: string[]): Promise<
+async function getUploadDirectory(request: NextRequest, segments: string[]): Promise<
   { directory: string } | { response: NextResponse }
 > {
-  const directory = filePathFromApiSegments(segments);
-  const allowedRoots = await getAllowedFileRoots();
-  if (!isFilePathAllowed(directory, allowedRoots)) {
-    return { response: NextResponse.json({ error: "Access denied" }, { status: 403 }) };
-  }
-
-  let stat: fs.Stats;
   try {
-    stat = fs.statSync(directory);
-  } catch {
-    return { response: NextResponse.json({ error: "Upload directory not found" }, { status: 404 }) };
-  }
-  if (!stat.isDirectory()) {
-    return { response: NextResponse.json({ error: "Upload target is not a directory" }, { status: 400 }) };
-  }
-
-  // A browsable directory can be a symlink. Resolve both sides before writes
-  // so a symlink inside an allowed root cannot redirect uploads outside it.
-  const realDirectory = fs.realpathSync(directory);
-  const realRoots = new Set<string>();
-  for (const root of allowedRoots) {
-    try {
-      realRoots.add(fs.realpathSync(root));
-    } catch {
-      // Ignore stale session roots that no longer exist.
+    return { directory: resolveManagedDirectory(filePathFromApiSegments(segments), await getAllowedFileRootsForRequest(request)) };
+  } catch (error) {
+    if (error instanceof FileManageError) {
+      return { response: NextResponse.json({ error: error.message }, { status: error.status }) };
     }
+    throw error;
   }
-  if (!isFilePathAllowed(realDirectory, realRoots)) {
-    return { response: NextResponse.json({ error: "Access denied" }, { status: 403 }) };
-  }
+}
 
-  return { directory: realDirectory };
+const MANAGE_TYPES = new Set(["mkdir", "move", "delete"]);
+
+async function manageEntry(request: NextRequest, segments: string[], type: string): Promise<NextResponse> {
+  if (!hasJsonContentType(request)) {
+    return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
+  }
+  const body = await request.json().catch(() => null) as { name?: unknown; destination?: unknown } | null;
+  const target = filePathFromApiSegments(segments);
+  const roots = await getAllowedFileRootsForRequest(request);
+  try {
+    if (type === "mkdir") {
+      return NextResponse.json({ path: await createDirectory(target, body?.name, roots) });
+    }
+    if (type === "move") {
+      if (typeof body?.destination !== "string" || !body.destination) {
+        return NextResponse.json({ error: "destination must be a folder path" }, { status: 400 });
+      }
+      return NextResponse.json({ path: await moveEntry(target, body.destination, body.name, roots) });
+    }
+    await deleteEntry(target, roots);
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    if (error instanceof FileManageError) {
+      return NextResponse.json({ error: error.message }, { status: error.status });
+    }
+    return NextResponse.json({ error: errorMessage(error) }, { status: 500 });
+  }
 }
 
 function parseUploadFileNames(value: unknown): string[] | null {
@@ -135,12 +148,21 @@ export async function POST(
     if (await shouldUseCodexWorkspace(sessionId, requestedEngine, connectionId)) {
       return await handleCodexFilePOST(request, filePathFromApiSegments(segments), connectionId);
     }
-    const uploadDirectory = await getUploadDirectory(segments);
+    if (MANAGE_TYPES.has(type)) return manageEntry(request, segments, type);
+    const uploadDirectory = await getUploadDirectory(request, segments);
     if ("response" in uploadDirectory) return uploadDirectory.response;
     const { directory } = uploadDirectory;
 
     if (type === "upload-check") {
-      const body = await request.json().catch(() => null) as { fileNames?: unknown } | null;
+      const body = await request.json().catch(() => null) as { fileNames?: unknown; paths?: unknown } | null;
+      const paths = parseUploadFileNames(body?.paths);
+      if (paths) {
+        const pathError = validateUploadPaths(paths);
+        if (pathError) {
+          return NextResponse.json({ error: pathError }, { status: 400 });
+        }
+        return NextResponse.json(inspectUploadTargets(directory, paths));
+      }
       const fileNames = parseUploadFileNames(body?.fileNames);
       if (!fileNames) {
         return NextResponse.json({ error: "fileNames must be an array of strings" }, { status: 400 });
@@ -217,17 +239,12 @@ export async function POST(
         continue;
       }
 
-      if (conflictSet.has(file.name)) {
-        try {
-          fs.unlinkSync(destination);
-        } catch (error) {
-          errors.push({ name: file.name, error: error instanceof Error ? error.message : String(error) });
-          continue;
-        }
-      }
-
       try {
-        fs.writeFileSync(destination, bytes, { flag: "wx" });
+        if (conflictSet.has(file.name)) {
+          replaceUploadFile(destination, bytes);
+        } else {
+          fs.writeFileSync(destination, bytes, { flag: "wx" });
+        }
         uploaded.push(file.name);
       } catch (error) {
         errors.push({ name: file.name, error: error instanceof Error ? error.message : String(error) });
@@ -250,41 +267,55 @@ function createFileBodyStream(filePath: string, range?: { start: number; end: nu
   const fileStream = fs.createReadStream(filePath, range);
   let closed = false;
 
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      fileStream.on("data", (chunk: Buffer) => {
-        if (closed) return;
-        try {
-          controller.enqueue(new Uint8Array(chunk));
-        } catch {
+  return new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        fileStream.on("data", (chunk: Buffer) => {
+          if (closed) return;
+          try {
+            controller.enqueue(new Uint8Array(chunk));
+            if ((controller.desiredSize ?? 0) <= 0) {
+              fileStream.pause();
+            }
+          } catch {
+            closed = true;
+            fileStream.destroy();
+          }
+        });
+        fileStream.once("end", () => {
+          if (closed) return;
           closed = true;
-          fileStream.destroy();
+          try {
+            controller.close();
+          } catch {
+            // The browser may cancel media probes before the file stream ends.
+          }
+        });
+        fileStream.once("error", (error) => {
+          if (closed) return;
+          closed = true;
+          try {
+            controller.error(error);
+          } catch {
+            // The response was already abandoned by the client.
+          }
+        });
+      },
+      pull() {
+        if (!closed) {
+          fileStream.resume();
         }
-      });
-      fileStream.once("end", () => {
-        if (closed) return;
+      },
+      cancel() {
         closed = true;
-        try {
-          controller.close();
-        } catch {
-          // The browser may cancel media probes before the file stream ends.
-        }
-      });
-      fileStream.once("error", (error) => {
-        if (closed) return;
-        closed = true;
-        try {
-          controller.error(error);
-        } catch {
-          // The response was already abandoned by the client.
-        }
-      });
+        fileStream.destroy();
+      },
     },
-    cancel() {
-      closed = true;
-      fileStream.destroy();
+    {
+      highWaterMark: 256 * 1024,
+      size: (chunk) => chunk.byteLength,
     },
-  });
+  );
 }
 
 function encodeHeaderValue(value: string): string {
@@ -448,11 +479,17 @@ export async function GET(
       return await handleCodexFileGET(request, type, filePath, connectionId);
     }
 
-    const allowedRoots = await getAllowedFileRoots();
+    const webUser = resolveRequestWebUser(request);
+    const allowedRoots = await getAllowedFileRootsForRequest(request);
     const allowedByRoot = isFilePathAllowed(filePath, allowedRoots);
+    const sessionAccessOk = sessionId
+      ? await canUserAccessSession(sessionId, webUser)
+      : webUser?.role !== "member";
     const allowedBySessionReference =
       !allowedByRoot &&
+      webUser?.role !== "member" &&
       type !== "list" &&
+      sessionAccessOk &&
       await isFilePathReferencedBySession(filePath, sessionId);
     if (!allowedByRoot && !allowedBySessionReference) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
@@ -617,9 +654,13 @@ export async function GET(
 
       const stream = new ReadableStream({
         start(controller) {
+          const releaseWatch = registerFileWatch();
+          const releasePage = registerPageStream(pageStreamLabel("file-watch", request));
           const cleanup = () => {
             if (closed) return;
             closed = true;
+            releaseWatch();
+            releasePage();
             if (pollTimer) {
               clearInterval(pollTimer);
               pollTimer = null;

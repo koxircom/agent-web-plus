@@ -1,5 +1,7 @@
 import type { JsonAgentSessionEvent } from "@earendil-works/pi-coding-agent";
 
+export const AGENT_EVENT_HEARTBEAT_MS = 15_000;
+
 export interface AgentEventLike {
   type: string;
   [key: string]: unknown;
@@ -47,6 +49,13 @@ function toClientLifecycleEvent(event: AgentEventLike): AgentEventLike {
     ? event.turnStatus === "inProgress"
     : typeof event.turnStatus === "string" && ["completed", "failed", "interrupted"].includes(event.turnStatus);
   if (statusAllowed) projected.turnStatus = event.turnStatus;
+  if (event.type === "agent_start" && isObject(event.taskTiming)) {
+    const { taskId, startedAt } = event.taskTiming;
+    if (typeof taskId === "string" && taskId.trim() && typeof startedAt === "number"
+      && Number.isFinite(startedAt) && startedAt > 0) {
+      projected.taskTiming = { taskId, startedAt };
+    }
+  }
   return projected;
 }
 

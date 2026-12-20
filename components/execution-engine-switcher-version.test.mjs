@@ -13,7 +13,8 @@ test("ExecutionEngineSwitcher displays build-injected version badge in connected
 
   // 已连接状态 badge 中显示 · v{version}
   assert.match(switcher, /className="pi-enh-header-version"/);
-  assert.match(switcher, /\{`· v\$\{version\}`\}/);
+  assert.match(switcher, /`· v\$\{version\}`/);
+  assert.match(switcher, /服务 v\$\{serverVersion\}（页面 v\$\{version\}）/);
   assert.match(switcher, /data-version=\{version\}/);
 
   // 保留离线、连接与状态文案

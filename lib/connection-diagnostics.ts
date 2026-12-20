@@ -14,7 +14,7 @@ export interface ConnectionDiagnostic {
   reason: ConnectionReason;
   route: string;
   traceId: string;
-  engine?: "pi" | "codex";
+  engine?: "pi" | "codex" | "acp";
   sessionId?: string;
   pageId?: string;
   status?: number;

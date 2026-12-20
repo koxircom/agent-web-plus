@@ -1,4 +1,5 @@
 import { shareModelCatalogRefresh } from "@/lib/model-catalog-refresh";
+import { resetNativeCodexDiscoveryCaches } from "@/lib/execution-engines/codex-native-engine";
 
 export const dynamic = "force-dynamic";
 
@@ -25,5 +26,10 @@ export async function POST(req: Request) {
   }
 
   const result = await shareModelCatalogRefresh(provider ? { providers: [provider] } : {});
+  try {
+    resetNativeCodexDiscoveryCaches();
+  } catch {
+    // Best-effort sync with built-in Codex Pi model cache
+  }
   return Response.json(result);
 }

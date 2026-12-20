@@ -8,6 +8,9 @@ import {
   type CollaborationStore,
   type CollaborationScope,
   normalizeResourceKey,
+  DEFAULT_LEASE_TTL_MS,
+  MIN_LEASE_TTL_MS,
+  MAX_LEASE_TTL_MS,
   MAX_RESOURCES_PER_ACQUIRE,
   MAX_RESUME_TASK_LENGTH,
   MAX_REASON_LENGTH,
@@ -16,13 +19,23 @@ import {
   registerCollaborationConsumer,
   getCollaborationSessionConsumers,
   resetCollaborationConsumerCancellation,
+  notifyCollaborationHandoffs,
   COLLABORATION_MESSAGE_CUSTOM_TYPE,
 } from "./collaboration-runtime.ts";
 
 export const COLLABORATION_EXTENSION_NAME = "pi-web-collaboration-resource-lock";
+export const DEFAULT_HEARTBEAT_INTERVAL_MS = 60_000;
+export const DEFAULT_IDLE_RELEASE_GRACE_MS = 120_000;
+
+export interface CreateCollaborationExtensionOptions {
+  agentDir?: string;
+  stateFile?: string;
+  idleReleaseGraceMs?: number;
+  heartbeatIntervalMs?: number;
+}
 
 export interface ResourceLockToolParams {
-  action: "status" | "acquire" | "release" | "cancel";
+  action: "status" | "acquire" | "release" | "renew" | "cancel";
   resources?: string[];
   scope?: "project" | "instance";
   reason?: string;
@@ -30,6 +43,8 @@ export interface ResourceLockToolParams {
   token?: string;
   generation?: number;
   queueId?: string;
+  ttlMinutes?: number;
+  autoReleaseOnIdle?: boolean;
 }
 
 const ResourceLockToolParamsSchema = {
@@ -39,8 +54,8 @@ const ResourceLockToolParamsSchema = {
   properties: {
     action: {
       type: "string",
-      enum: ["status", "acquire", "release", "cancel"],
-      description: "操作类型：status(查看状态), acquire(申请加锁/排队), release(释放持有锁), cancel(取消排队)",
+      enum: ["status", "acquire", "release", "renew", "cancel"],
+      description: "操作类型：status(查看状态), acquire(申请加锁/排队), release(释放持有锁), renew(心跳续租), cancel(取消排队)",
     },
     resources: {
       type: "array",
@@ -62,18 +77,36 @@ const ResourceLockToolParamsSchema = {
     },
     token: {
       type: "string",
-      description: "释放持有的锁时必须传入的有效 grant token",
+      description: "释放持有的锁时必须传入的有效 grant token（renew 时可选传入校验）",
     },
     generation: {
       type: "number",
-      description: "释放持有的锁时必须传入的对应 generation 代际编号",
+      description: "释放持有的锁时必须传入的对应 generation 代际编号（renew 时可选传入校验）",
     },
     queueId: {
       type: "string",
       description: "取消排队时可选指定的排队项 ID",
     },
+    ttlMinutes: {
+      type: "number",
+      description: "短租约时长（分钟，0.1~240，默认 15 分钟），受限于系统最小/最大租约边界",
+    },
+    autoReleaseOnIdle: {
+      type: "boolean",
+      description: "会话空闲超时后是否自动释放该锁（默认 true）",
+    },
   },
 };
+
+function resolveLeaseTtlMs(ttlMinutes?: number): number {
+  if (ttlMinutes === undefined) {
+    return DEFAULT_LEASE_TTL_MS;
+  }
+  if (typeof ttlMinutes !== "number" || !Number.isFinite(ttlMinutes) || ttlMinutes <= 0) {
+    throw new Error("ttlMinutes 必须为大于 0 的有限数字（范围 0.1~240 分钟）");
+  }
+  return Math.min(MAX_LEASE_TTL_MS, Math.max(MIN_LEASE_TTL_MS, Math.round(ttlMinutes * 60_000)));
+}
 
 export function resolveExtensionSessionId(ctx?: ExtensionContext | any): string | null {
   const sid = ctx?.sessionManager?.getSessionId?.();
@@ -101,22 +134,111 @@ export function resolveExtensionSessionName(ctx?: ExtensionContext | any): strin
   return "未命名会话（标题尚未生成）";
 }
 
-export function createCollaborationExtension(options?: {
-  agentDir?: string;
-  stateFile?: string;
-}): InlineExtension {
+export function createCollaborationExtension(
+  options?: CreateCollaborationExtensionOptions,
+): InlineExtension {
+  const heartbeatIntervalMs =
+    options?.heartbeatIntervalMs !== undefined
+      ? Math.max(10, Math.round(options.heartbeatIntervalMs))
+      : DEFAULT_HEARTBEAT_INTERVAL_MS;
+  const idleReleaseGraceMs =
+    options?.idleReleaseGraceMs !== undefined
+      ? Math.max(0, Math.round(options.idleReleaseGraceMs))
+      : DEFAULT_IDLE_RELEASE_GRACE_MS;
+
   return {
     name: COLLABORATION_EXTENSION_NAME,
     hidden: true,
     factory: (pi: ExtensionAPI) => {
       const store = getCollaborationStore(options);
       let isBusy = false;
+      let activeSessionId: string | undefined;
+      let activeCtx: ExtensionContext | any;
+      let currentLeaseTtlMs = DEFAULT_LEASE_TTL_MS;
+      let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+      let heartbeatInFlight = false;
+      let idleReleaseTimer: ReturnType<typeof setTimeout> | undefined;
+      let disposed = false;
       const settledListeners = new Set<() => void>();
       let unregisterConsumer: (() => void) | undefined;
 
+      const getSessionHeldLockMeta = (sessionId: string): { held: boolean; autoReleaseOnIdle: boolean } => {
+        try {
+          const state = store.readState();
+          for (const res of Object.values(state.resources)) {
+            if (res.status === "held" && res.owner?.sessionId === sessionId) {
+              return {
+                held: true,
+                autoReleaseOnIdle: res.owner.autoReleaseOnIdle !== false,
+              };
+            }
+          }
+        } catch {}
+        return { held: false, autoReleaseOnIdle: false };
+      };
+
+      const cancelIdleReleaseTimer = () => {
+        if (idleReleaseTimer) {
+          clearTimeout(idleReleaseTimer);
+          idleReleaseTimer = undefined;
+        }
+      };
+
+      const stopHeartbeat = () => {
+        if (heartbeatTimer) {
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = undefined;
+        }
+      };
+
+      const startHeartbeat = () => {
+        if (disposed || heartbeatTimer) return;
+        heartbeatTimer = setInterval(() => {
+          if (disposed || !isBusy || !activeSessionId || heartbeatInFlight) return;
+          if (!getSessionHeldLockMeta(activeSessionId).held) return;
+          heartbeatInFlight = true;
+          void store
+            .renew({ sessionId: activeSessionId, leaseTtlMs: currentLeaseTtlMs })
+            .catch(() => {})
+            .finally(() => {
+              heartbeatInFlight = false;
+            });
+        }, heartbeatIntervalMs);
+        heartbeatTimer.unref?.();
+      };
+
+      const scheduleIdleReleaseTimer = () => {
+        cancelIdleReleaseTimer();
+        if (disposed || isBusy || !activeSessionId) return;
+        const meta = getSessionHeldLockMeta(activeSessionId);
+        if (!meta.held || !meta.autoReleaseOnIdle) return;
+        const targetSessionId = activeSessionId;
+        idleReleaseTimer = setTimeout(() => {
+          idleReleaseTimer = undefined;
+          if (disposed || isBusy) return;
+          if (typeof activeCtx?.isIdle === "function" && !activeCtx.isIdle()) return;
+          void store
+            .releaseBySession({
+              sessionId: targetSessionId,
+              onlyIfAutoRelease: true,
+              reason: "idle_grace_timeout",
+            })
+            .then((res) => {
+              if (res.releasedCount > 0) {
+                notifyCollaborationHandoffs(store.stateFile, res.handoffs);
+              }
+            })
+            .catch(() => {});
+        }, idleReleaseGraceMs);
+        idleReleaseTimer.unref?.();
+      };
+
       pi.on("session_start", async (_event, ctx) => {
+        disposed = false;
+        activeCtx = ctx;
         const sessionId = resolveExtensionSessionId(ctx);
         if (!sessionId) return;
+        activeSessionId = sessionId;
 
         unregisterConsumer?.();
         unregisterConsumer = registerCollaborationConsumer({
@@ -157,22 +279,40 @@ export function createCollaborationExtension(options?: {
         consumers.get(sessionId)?.drain?.();
       });
 
-      pi.on("agent_start", async () => {
+      pi.on("agent_start", async (_event, ctx) => {
         isBusy = true;
+        cancelIdleReleaseTimer();
+        const sid = resolveExtensionSessionId(ctx);
+        if (sid) {
+          activeSessionId = sid;
+          activeCtx = ctx;
+        }
+        startHeartbeat();
       });
 
-      pi.on("agent_settled", async () => {
+      pi.on("agent_settled", async (_event, ctx) => {
         isBusy = false;
+        stopHeartbeat();
+        const sid = resolveExtensionSessionId(ctx);
+        if (sid) {
+          activeSessionId = sid;
+          activeCtx = ctx;
+        }
         for (const listener of Array.from(settledListeners)) {
           try {
             listener();
           } catch {}
         }
+        scheduleIdleReleaseTimer();
       });
 
       pi.on("session_shutdown", async (_event, _ctx) => {
         // Idle wrapper destruction does NOT release business lock!
-        // Only unregisters in-memory consumer.
+        // Only unregisters in-memory consumer and clears in-process timers;
+        // business locks rely on lease TTL + idle grace timeout instead.
+        disposed = true;
+        stopHeartbeat();
+        cancelIdleReleaseTimer();
         unregisterConsumer?.();
         unregisterConsumer = undefined;
         settledListeners.clear();
@@ -182,16 +322,17 @@ export function createCollaborationExtension(options?: {
         name: "resource_lock",
         label: "Resource Lock",
         description:
-          "通用协作资源互斥锁与会话自动接力工具。提供资源先锁后写、原子授予整组或FIFO排队、防死锁(拒绝hold-and-wait)、代际校验释放及原会话自动续做功能。",
+          "通用协作资源互斥锁与会话自动接力工具。提供短租约加锁、心跳续租、空闲自动回收、原子授予整组或FIFO排队、防死锁(拒绝hold-and-wait)、代际校验释放及原会话自动续做功能。",
         promptSnippet:
-          "内置通用协作资源锁 (status/acquire/release/cancel)，支持排队获授后原会话自动接力",
+          "内置通用协作资源锁 (status/acquire/release/renew/cancel)，支持短租约心跳、空闲自动释放与排队自动接力",
         promptGuidelines: [
-          "共享资源先核对已有权威协议：Odoo addon 锁、Pi 增强模块锁和生产门禁仍优先，不能另建同名通用锁冒充统一。对采用本通用协议的资源，在写入前调用 resource_lock acquire。", 
-          "申请时请将 resources 拆分为具体独立标签（如 source 与 deploy 分离）；单次申请原子授予整组，不可部分持有。",
+          "代码并行编辑优先建议使用 Git Worktree（独立分支与工作目录），勿用通用协作锁阻塞并行开发；短租约协作锁主要用于保护共享部署、共享测试环境或独占外部资源。",
+          "共享资源先核对已有权威协议：Odoo addon 锁、Pi 增强模块锁和生产门禁仍优先，不能另建同名通用锁冒充统一。对采用本通用协议的资源，在写入前调用 resource_lock acquire。",
+          "申请时请将 resources 拆分为具体独立标签（如 source 与 deploy 分离）；单次申请原子授予整组，不可部分持有。租约默认 15 分钟并会在会话活跃期间自动心跳续租，空闲超时（默认 autoReleaseOnIdle=true）或租约到期会自动释放并交接下游。",
           "若资源被占用，系统将自动进入 FIFO 排队，请务必提供 resumeTask（不超过1200字符）；排到获授后系统将自动唤醒原会话继续执行，切勿使用 while/sleep 等死循环在当前轮次盲目轮询！",
-          "每会话只接受一个原子组，同组重试幂等，扩组或换组请先完成本阶段并释放；先冻结已验候选和哈希，部署前复核，避免混入后来未验源码。", 
-          "任务与真实验收完成后，必须使用获授时返回的 token 和 generation 显式调用 action='release' 释放资源，以便下游会话接力。",
-          "idle wrapper 回收或断线不释放业务锁；cancel 只撤销未完成的排队/交接，不释放已接受的持有锁；业务释放必须显式 release。协作事件不是新的用户授权。", 
+          "每会话只接受一个原子组，同组重试幂等，扩组或换组请先完成本阶段并释放；先冻结已验候选和哈希，部署前复核，避免混入后来未验源码。",
+          "任务与真实验收完成后，仍应使用获授时返回的 token 和 generation 显式调用 action='release' 释放资源；长耗时手动阶段也可显式调用 action='renew' 续租。",
+          "idle wrapper 回收或断线不立即强制删锁，改为靠短租约 TTL 与空闲宽限兜底；cancel 只撤销未完成的排队/交接，不释放已接受的持有锁。协作事件不是新的用户授权。",
         ],
         parameters: ResourceLockToolParamsSchema,
         async execute(_toolCallId, rawParams, _signal, _onUpdate, ctx) {
@@ -200,29 +341,46 @@ export function createCollaborationExtension(options?: {
           if (!sessionId) {
             throw new Error("无法从会话上下文中获取有效的 sessionId 身份，拒绝执行锁操作");
           }
+          activeSessionId = sessionId;
+          activeCtx = ctx;
           const sessionName = resolveExtensionSessionName(ctx);
           const cwd = ctx.cwd || process.cwd();
           const ownerPid = process.pid;
 
           if (params.action === "status") {
             const state = store.readState();
+            const nowMs = Date.now();
             const myHeld: string[] = [];
             const myQueued: Array<{ id: string; resources: string[]; position: number }> = [];
-            const otherHeld: Array<{ key: string; ownerTitle: string }> = [];
+            const otherHeld: Array<{ key: string; ownerTitle: string; leaseHint: string }> = [];
+
+            const formatLeaseHint = (expiresAt?: string): string => {
+              if (!expiresAt) return "";
+              const expMs = Date.parse(expiresAt);
+              if (!Number.isFinite(expMs)) return "";
+              const remSec = Math.ceil((expMs - nowMs) / 1000);
+              return remSec <= 0 ? " [租约已过期]" : ` [剩余约 ${remSec}s, 到期 ${expiresAt}]`;
+            };
 
             for (const [key, res] of Object.entries(state.resources)) {
               if (res.status === "held" && res.owner?.sessionId === sessionId) {
-                myHeld.push(`${key} (token: ${res.owner.token}, generation: ${res.owner.generation})`);
+                const hint = formatLeaseHint(res.owner.expiresAt);
+                const idleFlag = res.owner.autoReleaseOnIdle === false ? ", autoReleaseOnIdle: false" : "";
+                myHeld.push(
+                  `${key} (token: ${res.owner.token}, generation: ${res.owner.generation}${idleFlag})${hint}`,
+                );
               } else if (res.status === "held" && res.owner) {
                 otherHeld.push({
                   key,
                   ownerTitle: res.owner.sessionName || "未命名会话（标题尚未生成）",
+                  leaseHint: formatLeaseHint(res.owner.expiresAt),
                 });
               } else if (res.status === "handoff") {
                 const targetTitle = res.handoff?.targetSessionName || "未命名会话（标题尚未生成）";
                 otherHeld.push({
                   key,
                   ownerTitle: `[交接中 -> ${targetTitle}]`,
+                  leaseHint: formatLeaseHint(res.handoff?.expiresAt),
                 });
               }
 
@@ -258,7 +416,7 @@ export function createCollaborationExtension(options?: {
             if (otherHeld.length > 0) {
               report += `其他被占用资源:\n`;
               for (const o of otherHeld) {
-                report += `  - ${o.key}: 由「${o.ownerTitle}」持有\n`;
+                report += `  - ${o.key}: 由「${o.ownerTitle}」持有${o.leaseHint}\n`;
               }
             }
 
@@ -278,6 +436,10 @@ export function createCollaborationExtension(options?: {
               throw new Error("action='acquire' 必须提供非空的 resources 资源标签数组");
             }
 
+            cancelIdleReleaseTimer();
+            const leaseTtlMs = resolveLeaseTtlMs(params.ttlMinutes);
+            const autoReleaseOnIdle = params.autoReleaseOnIdle ?? true;
+
             const res = await store.acquire({
               sessionId,
               sessionName,
@@ -287,16 +449,24 @@ export function createCollaborationExtension(options?: {
               cwd,
               reason: params.reason,
               resumeTask: params.resumeTask,
+              leaseTtlMs,
+              autoReleaseOnIdle,
             });
 
             // Reset cancellation fence for this session on new acquire
             resetCollaborationConsumerCancellation(sessionId, options?.stateFile);
 
             if (res.status === "acquired") {
+              currentLeaseTtlMs = leaseTtlMs;
+              if (isBusy) {
+                startHeartbeat();
+              }
               const text =
                 `【加锁成功】已原子授予资源锁: [${res.resources.join(", ")}]\n` +
                 `代际 (generation): ${res.generation}\n` +
                 `凭据 (token): ${res.token}\n` +
+                (res.expiresAt ? `租约到期 (expiresAt): ${res.expiresAt}\n` : "") +
+                `空闲自动释放 (autoReleaseOnIdle): ${String(res.autoReleaseOnIdle ?? autoReleaseOnIdle)}\n` +
                 `提示: 请在完成相关工作及验收后，使用此 token 与 generation 调用 action='release' 释放资源。`;
               return {
                 content: [{ type: "text", text }],
@@ -320,6 +490,29 @@ export function createCollaborationExtension(options?: {
             }
           }
 
+          if (params.action === "renew") {
+            cancelIdleReleaseTimer();
+            const leaseTtlMs = resolveLeaseTtlMs(params.ttlMinutes);
+            const res = await store.renew({
+              sessionId,
+              token: params.token,
+              generation: params.generation,
+              leaseTtlMs,
+              resources: params.resources,
+            });
+            currentLeaseTtlMs = leaseTtlMs;
+
+            const text =
+              `【续租成功】已刷新资源锁租约: [${res.resources.join(", ")}]\n` +
+              `代际 (generation): ${res.generation}\n` +
+              `最后心跳 (lastHeartbeatAt): ${res.lastHeartbeatAt}\n` +
+              `新到期时间 (expiresAt): ${res.expiresAt}`;
+            return {
+              content: [{ type: "text", text }],
+              details: res,
+            };
+          }
+
           if (params.action === "release") {
             if (!params.token || typeof params.token !== "string") {
               throw new Error("action='release' 必须提供获授时返回的 grant token");
@@ -328,6 +521,7 @@ export function createCollaborationExtension(options?: {
               throw new Error("action='release' 必须提供获授时对应的 generation 代际编号");
             }
 
+            cancelIdleReleaseTimer();
             const res = await store.release({
               sessionId,
               token: params.token,

@@ -8,13 +8,13 @@ import {preservePendingUserMessage,preserveLiveUserMessages,bindUserHistoryIdent
 
 // Execute the real load callback with controlled network completion order.
 const source=readFileSync(new URL('./useAgentSession.ts',import.meta.url),'utf8');
-const callback=source.slice(source.indexOf('  const loadSession = useCallback'),source.indexOf('  const loadContext = useCallback'));
+const callback=source.slice(source.indexOf('  const loadSession = useCallback'),source.indexOf('  loadSessionBridgeRef.current = loadSession;'));
 const executable=stripTypeScriptTypes(callback)+'\nloadSession';
 const data=(name)=>({sessionId:'s',leafId:name,toolNames:undefined,context:{messages:[name],entryIds:[name],oldestEntryId:name,hasMore:false,thinkingLevel:'off'}});
 function harness(){
   let epoch=0;const pending=[],state={loading:false,error:null,history:null,messages:[]};
   const ref=current=>({current});
-  const scope={executionEngine:'pi',historyNoticeViewRef:ref({generation:0}),setHistoryPageNotice:()=>{},loadFlightSignalsRef:ref(new WeakMap()),cancelBackgroundSessionPreload:()=>{},getSessionViewSnapshot:()=>null,queuedMessagesRef:ref({}),historySyncOwnerRef:ref(null),historyRecoveryTimerRef:ref(null),historyRecoveryPendingDirtySidRef:ref(null),setHistorySyncing:()=>{},beginConnectionAttempt:()=>({headers:{},success:()=>{},fail:()=>{}}),
+  const scope={executionEngine:'pi',observeNativeTaskStart:()=>{},recordNativeTaskTiming:()=>{},historyNoticeViewRef:ref({generation:0}),setHistoryPageNotice:()=>{},loadFlightSignalsRef:ref(new WeakMap()),cancelBackgroundSessionPreload:()=>{},getSessionViewSnapshot:()=>null,queuedMessagesRef:ref({}),historySyncOwnerRef:ref(null),historyRecoveryTimerRef:ref(null),historyRecoveryPendingDirtySidRef:ref(null),setHistorySyncing:()=>{},beginConnectionAttempt:()=>({headers:{},success:()=>{},fail:()=>{}}),
  assistantRunIdentityRef:ref(null),activeLeafIdRef:ref(null),promptRunIdRef:ref(null),preserveLiveAssistantMessages:m=>m,currentModelOverrideRef:ref(null),getPresetFromToolNames:()=>'configured',eventConnectionRef:ref(null),asConcreteThinkingLevel:l=>l,setLiveThinkingLevel:()=>{},clearSessionViewCache:()=>{},setContextUsage:()=>{},setSessionViewSnapshot:()=>{},markSessionResidentFresh:()=>{},waitForSessionPreload:async()=>{},isSessionResidentFresh:()=>false,readSessionWireDisk:async()=>null,setSessionWireBaseline:()=>{},deleteSessionWireBaseline:()=>{},viewMatchesBaseline:()=>true,setQueueSyncStatus:()=>{},agentStateRevisionRef:ref(0),
  createSessionLoadDeadline:signal=>createSessionLoadDeadline(signal,1000),SESSION_LOAD_TIMEOUT_ERROR,SESSION_LOAD_CHANGING_ERROR,clearTimeout,setTimeout,AbortController,AbortSignal,DOMException,useCallback:f=>f,isSessionMemoryCacheEnabled:()=>false,getSessionEpoch:()=>epoch,bumpSessionEpoch:()=>++epoch,isEpochFresh:(_,e)=>e===epoch,
     sessionHookMountedRef:ref(true),sessionIdRef:ref('s'),latestLoadRequestRef:ref(null),loadFlightsRef:ref(new Map()),

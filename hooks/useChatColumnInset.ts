@@ -15,7 +15,7 @@ export function useChatColumnInset(
       setInset(fallback);
       return;
     }
-    const measure = () => setInset(Math.max(0, parent.clientWidth - viewport.clientWidth));
+    const measure = () => setInset(Math.max(0, parent.clientWidth - viewport.clientWidth) + fallback);
     measure();
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     observer?.observe(viewport);
