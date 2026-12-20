@@ -1590,6 +1590,20 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
 
   useSessionBatchTouch(listScrollRef, batch, executionEngine + ":" + (connectionId || "") + ":" + (selectedCwd || ""));
   useScrollbarVisibility(listScrollRef);
+  useEffect(() => {
+    const scrollEl = listScrollRef.current;
+    const pickerEl = dropdownRef.current;
+    if (!scrollEl || !pickerEl) return;
+    const syncSidebarScrollbarWidth = () => {
+      const width = Math.max(0, scrollEl.offsetWidth - scrollEl.clientWidth);
+      pickerEl.style.setProperty("--pi-sidebar-scrollbar-width", `${width}px`);
+    };
+    syncSidebarScrollbarWidth();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(syncSidebarScrollbarWidth);
+    observer.observe(scrollEl);
+    return () => observer.disconnect();
+  }, [listScrollRef]);
   useScrollbarVisibility(explorerScrollRef, explorerVisible && explorerOpen && Boolean(selectedCwdProp || selectedCwd));
 
   useEffect(() => {

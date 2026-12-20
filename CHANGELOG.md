@@ -3,6 +3,15 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.15] - 2026-12-20
+
+### Fixed
+- **恢复未选中会话标题的灰阶层级**：`app/sidebar-tag-overrides.css` 将暗色/黑色主题未选中会话标题由硬编码 `#e2e5ea` 恢复为原生 `var(--text-muted)`（`#a3a3a3`），选中/批量选中标题保持 `#ffffff`，未选中列表不再与选中项同样亮。
+- **修复工作区下拉框右边界与桌面会话行不对齐**：`SessionSidebar` 通过 `ResizeObserver` 测量侧栏会话滚动容器的实际滚动条占位（桌面 6px、overlay/触屏 0px）并写入 `--pi-sidebar-scrollbar-width`；工作区下拉框使用 `margin-right: calc(-4px + var(--pi-sidebar-scrollbar-width, 0px))`，使左右边界与下方会话行及下拉菜单一致。
+
+### Tests
+- 新增 `tests/v15215-sidebar-muted-and-gutter-alignment.test.mjs`。
+
 ## [1.52.14] - 2026-12-20
 
 ### Changed

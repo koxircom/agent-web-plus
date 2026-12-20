@@ -24,7 +24,7 @@ test("v1.52.14 aligns the workspace picker width with the session rows", () => {
   assert.match(sidebar, /className="pi-native-workspace-picker"/);
   assert.match(
     globals,
-    /\.pi-native-workspace-picker\s*\{[^}]*margin-left:\s*-4px;[^}]*margin-right:\s*-4px;/,
+    /\.pi-native-workspace-picker\s*\{[^}]*margin-left:\s*-4px;[^}]*margin-right:\s*(?:-4px|calc\(-4px \+ var\(--pi-sidebar-scrollbar-width, 0px\)\));/,
   );
   assert.match(globals, /\.pi-native-session-row\s*\{[^}]*margin:\s*0 6px;/);
 });

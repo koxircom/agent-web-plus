@@ -2960,7 +2960,7 @@ span.token.table {
 .pi-native-workspace-picker {
   position: relative;
   margin-left: -4px;
-  margin-right: -4px;
+  margin-right: calc(-4px + var(--pi-sidebar-scrollbar-width, 0px));
 }
 .pi-native-sidebar-header-toolbar {
   container-type: inline-size;

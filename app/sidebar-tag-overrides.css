@@ -294,7 +294,9 @@ html:not(.dark) .pi-enh-odoo-addon-popover-detail {
  */
 :root[data-theme="dark"] .pi-native-session-row .pi-native-session-title,
 :root[data-theme="black"] .pi-native-session-row .pi-native-session-title {
-  color: #e2e5ea;
+  /* v1.52.15: keep unselected session titles on the native muted token so they
+     stay visibly dimmer than the selected white title (was hard-coded #e2e5ea). */
+  color: var(--text-muted);
 }
 
 :root[data-theme="dark"] .pi-native-session-row .pi-native-session-time,
