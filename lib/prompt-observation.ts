@@ -63,12 +63,15 @@ export function selectQueueRetainedSubmissions(
   mountTimeMs: number,
   settledKeys: ReadonlySet<string>,
   keyFn: (sessionId: string, requestId: string) => string,
+  hiddenKeys?: ReadonlySet<string>,
 ): PendingPromptSubmission[] {
   return unconfirmed.filter((row) => {
+    const key = keyFn(row.sessionId, row.requestId);
+    if (hiddenKeys?.has(key)) return false;
     const isHistorical = row.createdAt < mountTimeMs;
     if (!isHistorical) return true;
     if (row.status !== "uncertain" && row.status !== "unconfirmed" && !row.terminalObserved) return true;
-    return settledKeys.has(keyFn(row.sessionId, row.requestId));
+    return settledKeys.has(key);
   });
 }
 

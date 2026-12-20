@@ -44,17 +44,25 @@ export function usePendingSubmissionRecovery(options: PendingSubmissionRecoveryO
   const persistedDeliveriesRef = useRef(persistedDeliveries);
   persistedDeliveriesRef.current = persistedDeliveries;
   const [initialCheckSettledKeys, setInitialCheckSettledKeys] = useState<Set<string>>(() => new Set());
+  const [cancelledKeys, setCancelledKeys] = useState<Set<string>>(() => new Set());
+  const cancelledKeysRef = useRef(cancelledKeys);
+  cancelledKeysRef.current = cancelledKeys;
 
   const unconfirmedSubmissions = useMemo(() => pendingSubmissions
     .filter((row) => row.sessionId === currentPromptSessionId && !sameRetainedOriginal(persistedDeliveries.get(deliveryObservationKey(row.sessionId, row.requestId)), row, true))
     .sort((a, b) => a.createdAt - b.createdAt), [pendingSubmissions, currentPromptSessionId, persistedDeliveries]);
   const queueRetainedSubmissions = useMemo(
-    () => selectQueueRetainedSubmissions(unconfirmedSubmissions, mountTimeRef.current, initialCheckSettledKeys, deliveryObservationKey),
-    [unconfirmedSubmissions, initialCheckSettledKeys],
+    () => selectQueueRetainedSubmissions(unconfirmedSubmissions, mountTimeRef.current, initialCheckSettledKeys, deliveryObservationKey, cancelledKeys),
+    [unconfirmedSubmissions, initialCheckSettledKeys, cancelledKeys],
   );
   const recoverableSubmissions = useMemo(() => pendingSubmissions
-    .filter((row) => needsPromptRecovery(row) && !sameRetainedOriginal(persistedDeliveries.get(deliveryObservationKey(row.sessionId, row.requestId)), row, true))
-    .sort((a, b) => a.createdAt - b.createdAt), [pendingSubmissions, persistedDeliveries]);
+    .filter((row) => {
+      const key = deliveryObservationKey(row.sessionId, row.requestId);
+      return needsPromptRecovery(row)
+        && !cancelledKeys.has(key)
+        && !sameRetainedOriginal(persistedDeliveries.get(key), row, true);
+    })
+    .sort((a, b) => a.createdAt - b.createdAt), [pendingSubmissions, persistedDeliveries, cancelledKeys]);
 
   const observePersistedDelivery = useCallback(async (row: PendingPromptSubmission) => {
     const { verified } = await certifyDeliveredPromptCapacity(row);
@@ -80,6 +88,20 @@ export function usePendingSubmissionRecovery(options: PendingSubmissionRecoveryO
       if (previous.has(settledKey)) return previous;
       const next = new Set(previous);
       next.add(settledKey);
+      while (next.size > 512) next.delete(next.values().next().value!);
+      return next;
+    });
+  }, [sessionHookMountedRef]);
+
+  const markCancelledObserved = useCallback((row: PendingPromptSubmission) => {
+    if (!sessionHookMountedRef.current) return;
+    const cancelledKey = deliveryObservationKey(row.sessionId, row.requestId);
+    cancelledKeysRef.current = new Set(cancelledKeysRef.current);
+    cancelledKeysRef.current.add(cancelledKey);
+    setCancelledKeys((previous) => {
+      if (previous.has(cancelledKey)) return previous;
+      const next = new Set(previous);
+      next.add(cancelledKey);
       while (next.size > 512) next.delete(next.values().next().value!);
       return next;
     });
@@ -147,9 +169,13 @@ export function usePendingSubmissionRecovery(options: PendingSubmissionRecoveryO
   const checkCurrentPendingSubmissions = useEffectEvent(async () => {
     if (!currentPromptSessionId || !pendingCheckSignature) return;
     const rows = getPendingPromptSubmissions()
-      .filter((row) => row.sessionId === currentPromptSessionId
-        && !sameRetainedOriginal(persistedDeliveriesRef.current.get(deliveryObservationKey(row.sessionId, row.requestId)), row, true)
-        && !isPromptSubmissionDispatching(row.requestId, row.sessionId))
+      .filter((row) => {
+        const key = deliveryObservationKey(row.sessionId, row.requestId);
+        return row.sessionId === currentPromptSessionId
+          && !cancelledKeysRef.current.has(key)
+          && !sameRetainedOriginal(persistedDeliveriesRef.current.get(key), row, true)
+          && !isPromptSubmissionDispatching(row.requestId, row.sessionId);
+      })
       .sort((a, b) => b.createdAt - a.createdAt);
     for (let offset = 0; offset < rows.length; offset += 6) {
       await Promise.all(rows.slice(offset, offset + 6).map((row) => confirmUncertainSubmission(row)));
@@ -247,6 +273,7 @@ export function usePendingSubmissionRecovery(options: PendingSubmissionRecoveryO
     recoverableSubmissions,
     observePersistedDelivery,
     markInitialCheckSettled,
+    markCancelledObserved,
   };
 }
 
@@ -262,6 +289,7 @@ export async function settleNonUnknownPendingReceipt(params: {
   isNew: boolean;
   newSessionDraftKey: string | null;
   observePersistedDelivery: (row: PendingPromptSubmission) => Promise<boolean>;
+  onCancelledObserved?: (row: PendingPromptSubmission) => void;
   restoreRejectedIdentity: (row: PendingPromptSubmission) => Promise<boolean>;
   handleRestoreRecall: (payload: RecalledPromptRestoration) => Promise<boolean>;
   maintainEventsConnected: (sid: string) => void;
@@ -283,6 +311,7 @@ export async function settleNonUnknownPendingReceipt(params: {
     isNew,
     newSessionDraftKey,
     observePersistedDelivery,
+    onCancelledObserved,
     restoreRejectedIdentity,
     handleRestoreRecall,
     maintainEventsConnected,
@@ -382,6 +411,11 @@ export async function settleNonUnknownPendingReceipt(params: {
   }
   if (receipt.status === "cancelled" || receipt.status === "handoff") {
     reconcileObservedPromptSubmission(row.requestId, receipt, row.sessionId);
+    // Server explicitly confirmed cancel/recall ack on non-Codex session:
+    // hide it from the active queue tray so it never sticks as "发送待确认".
+    if (receipt.status === "cancelled" && !row.sessionId.startsWith("codex:")) {
+      onCancelledObserved?.(row);
+    }
     if (manualCheck) addNotice({ type: "info", message: "已读取取消或移交回执；原文副本仍保留待核，本次未恢复或重新发送。" });
     return true;
   }

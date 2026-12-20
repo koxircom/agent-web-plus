@@ -1956,6 +1956,7 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
     recoverableSubmissions,
     observePersistedDelivery,
     markInitialCheckSettled,
+    markCancelledObserved,
   } = usePendingSubmissionRecovery({
     currentPromptSessionId,
     sessionIdRef,
@@ -1981,6 +1982,7 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
         isNew,
         newSessionDraftKey,
         observePersistedDelivery,
+        onCancelledObserved: markCancelledObserved,
         restoreRejectedIdentity,
         handleRestoreRecall,
         maintainEventsConnected,
@@ -2028,7 +2030,7 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
     } finally {
       markInitialCheckSettled(row.sessionId, row.requestId);
     }
-  }, [addNotice, handleRestoreRecall, loadSession, maintainEventsConnected, markInitialCheckSettled, promoteNewSession, reconcileAgentState, restoreRejectedIdentity, isNew, newSessionDraftKey, onSessionSubmissionChange, observePersistedDelivery]);
+  }, [addNotice, handleRestoreRecall, loadSession, maintainEventsConnected, markCancelledObserved, markInitialCheckSettled, promoteNewSession, reconcileAgentState, restoreRejectedIdentity, isNew, newSessionDraftKey, onSessionSubmissionChange, observePersistedDelivery]);
   const confirmSavedPromptSubmission = useCallback((row: PendingPromptSubmission) =>
     confirmPendingSubmission(row, row.sessionId === currentPromptSessionId, true),
   [confirmPendingSubmission, currentPromptSessionId]);

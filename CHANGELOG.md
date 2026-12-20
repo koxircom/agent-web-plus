@@ -3,6 +3,15 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.11] - 2026-12-20
+
+### Fixed
+- **修复已取消的排队消息在跨端/Windows Chrome 队列栏长期卡在「发送待确认」**：服务端对已撤回或已删除的排队消息写入终态回执 `status: "cancelled"`（如 `weflow` 会话 `01a2921d-60ff-7738-b4ce-89d2038db225` 的 4 条 `followUp` 回执），旧逻辑在 `settleNonUnknownPendingReceipt` 中仅调用 `markObservedPromptTerminal` 将本地记录转为 `uncertain` 并保留显示。现为 `selectQueueRetainedSubmissions` 增加 `hiddenKeys`，在非 Codex 会话收到明确的 `status: "cancelled"` 回执时记录 `cancelledKeys`，自动从队列托盘与恢复提示中隐藏并停止重复轮询（仍遵循 `task897` 安全契约，不静默破坏原始备份）。
+- **统一左侧会话栏与右侧对话区滚动条宽度并改为仅滚动时出现**：`app/sidebar-tag-overrides.css` 原先强制给 `[data-pi-native-session-scroll]` 着色且悬停加粗（`14px - 2×4px = 6px` → `7/8px`），覆盖了 `.scrollbar-subtle` 的隐藏逻辑；同时 `app/globals.css` 使用 `1.5px` 边框在 Windows `dpr=1` 下存在半像素取整差异，且 `hooks/useScrollbarVisibility.ts` 绑定了 `pointerenter` 导致悬停即常显。现统一两侧可见胶囊宽度为精确整数 **`6px`**（右侧 `8px - 2×1px`、左侧保留 `14px` 易拖拽热区 `14px - 2×4px` 且悬停/按住不加宽），移除 `pointerenter`/`pointerleave` 显示触发，仅在 `scroll` 时出现并在停止滚动 `700ms` 后自动隐藏。
+
+### Tests
+- 新增 `tests/v15211-cancelled-queue-and-scrollbar.test.mjs`。
+
 ## [1.52.10] - 2026-12-20
 
 ### Fixed

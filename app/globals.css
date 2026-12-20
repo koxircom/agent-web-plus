@@ -1137,8 +1137,8 @@ html[data-keyboard-open] .terminal-extra-keys {
 }
 
 /*
- * Chromium-only scrollbars: unified 8px rail with a 5px floating rounded pill
- * across chat, sidebar, settings, dropdowns, and minimap preview.
+ * Chromium-only scrollbars: unified 8px rail with an exact integer 6px floating
+ * rounded pill (matches sidebar 14px hit track minus 4px transparent borders).
  */
 ::-webkit-scrollbar {
   width: var(--ow-scrollbar-size, 8px);
@@ -1150,7 +1150,7 @@ html[data-keyboard-open] .terminal-extra-keys {
 ::-webkit-scrollbar-thumb {
   background-color: color-mix(in srgb, var(--text-dim) 42%, transparent);
   background-clip: padding-box;
-  border: 1.5px solid transparent;
+  border: 1px solid transparent;
   border-radius: 999px;
   min-height: 28px;
 }
@@ -1198,7 +1198,7 @@ html[data-keyboard-open] .terminal-extra-keys {
 }
 [data-pi-native-scroll-owner]::-webkit-scrollbar-thumb,
 [data-pi-native-session-scroll]::-webkit-scrollbar-thumb {
-  border-width: 1.5px;
+  border-width: 1px;
   border-radius: 999px;
 }
 @media (pointer: coarse) {
