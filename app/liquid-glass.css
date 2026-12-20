@@ -679,17 +679,19 @@ html.dark .pi-enh-quote-bar,
 [data-awp-lg-dragging="true"] > .awp-lg-pill,
 [data-awp-lg-dragging="true"] .awp-lg-pill {
   transition:
-    transform 70ms cubic-bezier(0.22, 1, 0.36, 1),
-    width 70ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 70ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 90ms ease !important;
+    transform 115ms cubic-bezier(0.22, 1.18, 0.36, 1),
+    width 115ms cubic-bezier(0.22, 1.18, 0.36, 1),
+    height 115ms cubic-bezier(0.22, 1.18, 0.36, 1),
+    opacity 110ms ease !important;
 }
 
+[data-awp-lg-scrubbing="true"],
+[data-awp-lg-dragging="true"],
 :root[data-theme="dark"] [data-awp-lg-scrubbing="true"],
 :root[data-theme="black"] [data-awp-lg-scrubbing="true"],
 :root[data-theme="dark"] [data-awp-lg-dragging="true"],
 :root[data-theme="black"] [data-awp-lg-dragging="true"] {
-  transition: translate 90ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+  transition: translate 210ms cubic-bezier(0.22, 1.24, 0.36, 1) !important;
 }
 
 /* ----------------------------------------------------------------------------

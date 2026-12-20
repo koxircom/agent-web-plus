@@ -176,8 +176,19 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       // offsetWidth/offsetHeight are layout sizes and ignore the panel's scale/translate animation.
       const panelWidth = main.offsetWidth || Math.min(280, width - MENU_VIEWPORT_MARGIN * 2);
       const naturalHeight = Math.max(main.scrollHeight + main.offsetHeight - main.clientHeight, main.offsetHeight);
-      const anchor = clampSessionMenu(x - left, y - top, panelWidth, Math.min(naturalHeight, maxHeight), width, height);
-      const next = { x: anchor.x + left, y: anchor.y + top, maxHeight };
+      const clampedHeight = Math.min(naturalHeight, maxHeight);
+      const anchor = clampSessionMenu(x - left, y - top, panelWidth, clampedHeight, width, height);
+      // Reserve +/-8px float headroom inside the 12px safe margin when viewport permits,
+      // so moving the pointer onto the bottom rows still floats smoothly like Model/Thinking menus.
+      const FLOAT_HEADROOM = 8;
+      let anchorY = anchor.y;
+      if (height - clampedHeight >= (MENU_VIEWPORT_MARGIN + FLOAT_HEADROOM) * 2) {
+        anchorY = Math.max(
+          MENU_VIEWPORT_MARGIN + FLOAT_HEADROOM,
+          Math.min(anchorY, height - clampedHeight - MENU_VIEWPORT_MARGIN - FLOAT_HEADROOM),
+        );
+      }
+      const next = { x: anchor.x + left, y: anchorY + top, maxHeight };
       const current = positionRef.current;
       if (current.x !== next.x || current.y !== next.y || current.maxHeight !== next.maxHeight) {
         positionRef.current = next;
@@ -229,7 +240,11 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
         const childLeft = right + childWidth <= left + width - MENU_VIEWPORT_MARGIN ? right
           : parentLeft - childWidth - SUBMENU_GAP >= left + MENU_VIEWPORT_MARGIN ? parentLeft - childWidth - SUBMENU_GAP
           : Math.max(left + MENU_VIEWPORT_MARGIN, Math.min(parentLeft + 20, left + width - childWidth - MENU_VIEWPORT_MARGIN));
-        const childTop = Math.max(top + MENU_VIEWPORT_MARGIN, Math.min(triggerTop, top + height - childHeight - MENU_VIEWPORT_MARGIN));
+        const childHeadroom = height - childHeight >= (MENU_VIEWPORT_MARGIN + 8) * 2 ? 8 : 0;
+        const childTop = Math.max(
+          top + MENU_VIEWPORT_MARGIN + childHeadroom,
+          Math.min(triggerTop, top + height - childHeight - MENU_VIEWPORT_MARGIN - childHeadroom),
+        );
         next[name] = { left: childLeft, top: childTop, maxHeight };
         parentLeft = childLeft;
         parentTop = childTop;

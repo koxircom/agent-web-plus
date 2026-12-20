@@ -95,7 +95,7 @@ export function useLiquidGlassMenu({
     let suppressNextClickTarget: HTMLElement | null = null;
     let suppressNextClickUntil = 0;
 
-    const HOLD_TO_SCRUB_MS = 120;
+    const HOLD_TO_SCRUB_MS = 90;
     const LEAVE_RESET_MS = 180;
     const HOLD_SLOP_PX = 8;
     const EDGE_SCROLL_ZONE_PX = 28;
@@ -254,7 +254,7 @@ export function useLiquidGlassMenu({
       if (rect.height <= 0) return;
       const rawNorm = ((clientY - rect.top) / rect.height) * 2 - 1;
       const clamped = Math.max(-1, Math.min(1, rawNorm));
-      const amp = scrubbing ? Math.min(floatAmplitude, 5) : floatAmplitude;
+      const amp = floatAmplitude;
       let dy = Math.round(clamped * amp * 10) / 10;
       // Never let the damped float push a viewport-clamped panel past its safe edge.
       const viewport = window.visualViewport;
@@ -338,6 +338,10 @@ export function useLiquidGlassMenu({
       if (downPoint && holdTimer && !isScrubbing) {
         const dx = event.clientX - downPoint.clientX;
         const dy = event.clientY - downPoint.clientY;
+        // Keep the damped vertical panel float responsive immediately on touch drag.
+        if (event.pointerType === "touch" || event.pointerType === "pen") {
+          updatePanelNudge(event.clientY, true);
+        }
         if (Math.hypot(dx, dy) > HOLD_SLOP_PX) {
           // User started a quick scroll swipe before hold timer completed: cancel scrub, let native scroll win.
           clearHoldTimer();

@@ -3,6 +3,15 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.23] - 2026-12-21
+
+### Fixed
+- **修复 Windows Chrome 会话菜单移到底部时阻尼浮动消失**：`SessionRowMenu` 贴底钳制在 `12px` 安全边距时，`useLiquidGlassMenu` 的 `maxDy` 被压至 `0px`，导致鼠标移到菜单底部失去向下浮动；现当视口高度允许时为 `SessionRowMenu` 主菜单及子菜单预留 `8px` 浮动余量（仍严守 `12px` 视口安全边距不裁剪），底部动效与模型/思考深度菜单完全一致。
+- **增强手机端菜单上下滑动阻尼弹性**：触摸滑动期间恢复完整 `±8px` 浮动振幅（不再压至 `5px`）、将长按触发滑动的阈值从 `120ms` 调至 `90ms`，并在触摸拖拽早期即触发柔和阻尼浮动；`app/liquid-glass.css` 将滑动期 pill/面板过渡升级为带微回弹的阻尼曲线（`115ms` / `210ms` `cubic-bezier(0.22, 1.24, 0.36, 1)`，全主题生效）。
+
+### Tests
+- 新增 `tests/v15223-menu-damping-and-headroom.test.mjs`，保持 `tests/v1525-menu-tags-misans.test.mjs` 安全边距断言全绿。
+
 ## [1.52.22] - 2026-12-21
 
 ### Fixed
