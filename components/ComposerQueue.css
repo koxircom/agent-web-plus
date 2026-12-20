@@ -8,7 +8,6 @@
 .chat-composer-stack-list::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .pi-enh-queue-resizer { position: absolute; top: -4px; left: 50%; transform: translateX(-50%); width: 64px; height: 20px; padding: 0; border: 0; background: transparent; display: flex; align-items: center; justify-content: center; cursor: ns-resize; touch-action: none; user-select: none; z-index: 20; }
 .pi-enh-queue-resizer-line { width: 32px; height: 2px; border-radius: 1px; background: var(--text, #fff); transition: background 0.15s ease, width 0.15s ease, opacity 0.15s ease; opacity: 0; pointer-events: none; }
-@media (hover: hover) and (pointer: fine) { .pi-enh-queue-resizer:hover .pi-enh-queue-resizer-line { opacity: 0.45; width: 36px; } }
 .pi-enh-queue-resizer:focus-visible:not(.pi-enh-queue-resizing) { outline: none; border-radius: 4px; }
 .pi-enh-queue-resizer:focus:not(:focus-visible), .pi-enh-queue-resizer.pi-enh-queue-resizing { outline: none; }
 .pi-enh-queue-resizer:focus-visible:not(.pi-enh-queue-resizing) .pi-enh-queue-resizer-line { opacity: 0.6; }
