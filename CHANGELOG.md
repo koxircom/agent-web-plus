@@ -3,6 +3,17 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.24] - 2026-12-21
+
+### Changed
+- **会话打开更快（整合上游 Pi Web v0.23.0 性能改进）**：
+  - 打开已缓存但落后于会话最新活动的会话时，先以 `force` 重读最新窗口并替换缓存，再切换并只渲染一次最新消息，避免先渲染旧窗口、再因强制读取结果二次渲染；重读沿用原有 200ms 等待上限，慢或失败时仍直接打开旧缓存。
+  - 启动或注册实时会话时立即释放同一会话文件的只读预览 SessionManager 缓存，避免只读预览与可写会话副本并存占用内存，同时保留其他会话缓存与在途读者快照。
+
+### Tests
+- 扩充 `lib/session-view-prefetch.test.mjs`：缓存过期判定、过期重读后一次切换、慢/失败回退、同 revision 保留窗口与并发重读测试。
+- 扩充 `lib/rpc-manager-lifecycle.test.mjs`：启动实时会话释放只读预览缓存且不驱逐其他会话的回归测试。
+
 ## [1.52.23] - 2026-12-21
 
 ### Fixed

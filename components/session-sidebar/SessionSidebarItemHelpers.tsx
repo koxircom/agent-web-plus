@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
-import { selectWhenSessionViewReady, prefetchSessionView, prefetchSessionViewOnHover } from "@/lib/session-view-prefetch";
+import { SELECT_WAIT_MS, selectWhenSessionViewReady, prefetchSessionView, prefetchSessionViewOnHover } from "@/lib/session-view-prefetch";
 import { SESSION_ROW_RENAME_EVENT } from "@/lib/session-row-context-menu";
 import { useI18n } from "@/hooks/useI18n";
 import { saveListMode, type SidebarListMode } from "@/lib/session-recent-sort";
@@ -756,7 +756,7 @@ export function useSessionSidebarNavigation(options: {
       onSelectSession(s, false, entryId, blockIndex);
     };
     if (isCodexEngine || s.submissionPending || s.id === selectedSessionIdRef.current) select();
-    else selectWhenSessionViewReady(s.id, select);
+    else selectWhenSessionViewReady(s.id, select, SELECT_WAIT_MS, Date.parse(s.modified));
   }, [isCodexEngine, onSelectSession, restoredRef, selectedCatalogCandidateRef, selectedGenerationRef, selectedSessionIdRef, setAllSessions, setInitialRestoreError, setSelectedCwd]);
 
   const handlePrefetchSession = useCallback((session: SessionInfo, immediate: boolean) => {
