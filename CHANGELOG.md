@@ -3,6 +3,17 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.26] - 2026-12-21
+
+### Fixed
+- **顶栏 Token/金额不再被遮挡或裁切**：桌面顶栏统计容器保持固有宽度（`flex: 0 0 auto`），长标题与窄窗口由标题（`flex: 0 4 auto`）吸收宽度压力；Token 文本在极端受限时优先省略、金额保持完整，与「更多操作 ⋮」恢复间距；清理顶栏统计旧 `!important` 覆写。
+- **子代理只在关联会话中查看与显示**：`SubagentWorkPanel` 移除原始工具输出（CSS/HTTP 响应头等）与轮询，点击子代理卡片直接以正常会话视图打开（`ChatWindow` 消息气泡、执行摘要、输入框、返回主对话、中止）；`scopedSubagentsForSession` 严格限制子代理仅在自身/父/祖先会话可见可打开，无关会话自动关闭子代理页签且不显示顶部子代理状态。
+- **顶栏子代理状态改为四态 SVG 小动画**：移除旋转圆环 `.ag-live-work-ring`，新增 `SubagentStatusGlyph`：running 三柱脉冲、paused 双柱呼吸、failed 抖动叉、completed 对勾描边；支持 `prefers-reduced-motion` 与 aria 标签，多子代理按 running > failed > paused > completed 汇总。
+
+### Tests
+- 新增 `lib/subagent-scope.test.mjs`、`lib/subagent-status-indicator.test.mjs`、`components/SubagentWorkPanel.test.mjs`，更新 `components/app-shell/TopbarLiveWorkIndicators.test.mjs` 等子代理作用域与四态断言。
+- 更新 `components/SessionUsageSummary.test.mjs`、`components/pi-qa-fixes-14814.test.mjs`：顶栏固有宽度、Token 省略、金额优先回归。
+
 ## [1.52.25] - 2026-12-21
 
 ### Fixed
