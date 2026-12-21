@@ -346,8 +346,15 @@ export function registerNativeComposerEnhancementsBridge(): void {
   };
 }
 
-export function readMobileEnterDeviceMode(): "auto" | "desktop" | "mobile" | null {
+export type MobileEnterDeviceMode = "auto" | "desktop" | "mobile";
+
+export function resolveMobileEnterDeviceMode(
+  getPluginSetting?: (id: string, key: string) => unknown,
+): MobileEnterDeviceMode | null {
   try {
+    const configured = getPluginSetting?.("mobile-enter-newline", "deviceMode")
+      ?? getPluginSetting?.("mobile-enter-newline", "environmentMode");
+    if (configured === "auto" || configured === "desktop" || configured === "mobile") return configured;
     if (typeof window === "undefined") return null;
     const raw = window.localStorage?.getItem("pi-enh-settings-v1");
     if (raw) {
@@ -362,7 +369,11 @@ export function readMobileEnterDeviceMode(): "auto" | "desktop" | "mobile" | nul
   return null;
 }
 
-export function isMobileEnvironment(): boolean {
+export function readMobileEnterDeviceMode(): MobileEnterDeviceMode | null {
+  return resolveMobileEnterDeviceMode();
+}
+
+export function isMobileEnvironment(modeOverride?: MobileEnterDeviceMode | null): boolean {
   try {
     if (typeof window !== "undefined") {
       const win = window as Window & {
@@ -372,28 +383,55 @@ export function isMobileEnvironment(): boolean {
       if (typeof win.__PI_ENH_FORCE_MOBILE__ === "boolean") return win.__PI_ENH_FORCE_MOBILE__;
       if (typeof win.__PI_FORCE_MOBILE__ === "boolean") return win.__PI_FORCE_MOBILE__;
     }
-    const mode = readMobileEnterDeviceMode();
+    const mode = modeOverride ?? resolveMobileEnterDeviceMode();
     if (mode === "desktop") return false;
     if (mode === "mobile") return true;
-    // 触屏手机/平板/折叠屏即使浏览器启用“桌面版网站”或视口超过 900px，
-    // 只要主指针为粗粒度触控且无精细鼠标指针与悬停能力，仍按移动端处理。
+
+    const nav = typeof navigator !== "undefined" ? navigator : null;
+    if (!nav) return false;
     const win = typeof window !== "undefined" ? window : null;
+    const ua = nav.userAgent || "";
+    const maxTouchPoints = typeof nav.maxTouchPoints === "number" ? nav.maxTouchPoints : 0;
     const hasCoarsePrimary = Boolean(win?.matchMedia?.("(pointer: coarse)")?.matches);
     const hasFinePrimary = Boolean(win?.matchMedia?.("(pointer: fine)")?.matches);
     const hasHover = Boolean(win?.matchMedia?.("(hover: hover)")?.matches);
-    const hasTouch = Boolean(win && ("ontouchstart" in win || (navigator?.maxTouchPoints || 0) > 0));
-    if (hasCoarsePrimary && !hasFinePrimary && !hasHover && hasTouch) return true;
-    const uaData = (navigator as Navigator & { userAgentData?: { mobile?: boolean; platform?: string } })?.userAgentData;
+    const hasTouch = Boolean(win && ("ontouchstart" in win || maxTouchPoints > 0));
+    const uaData = (nav as Navigator & { userAgentData?: { mobile?: boolean; platform?: string } })?.userAgentData;
+
+    // iPadOS 13+ may expose a Macintosh UA. Touch-capable "Macs" without a fine
+    // pointer are tablets; an attached trackpad/keyboard still counts as desktop.
+    const isIPadDesktopUa = /Macintosh|Mac OS X/i.test(ua)
+      && !/iPhone|iPad|iPod|Mobile/i.test(ua)
+      && maxTouchPoints > 1
+      && !hasFinePrimary;
+    if (isIPadDesktopUa) return !(hasFinePrimary && hasHover);
+
+    // Desktop platform signals outrank coarse/touch heuristics so touch-screen
+    // Windows laptops, 2-in-1s and tablet-mode PCs never switch Enter to
+    // "insert newline" merely because the primary pointer reports as coarse.
     if (uaData && typeof uaData.mobile === "boolean") {
-      if (uaData.mobile) return true;
-      if (typeof uaData.platform === "string" && ["Windows", "macOS", "Linux", "Chrome OS", "Chromium OS"].includes(uaData.platform)) {
+      if (typeof uaData.platform === "string" && /android|ios|iphone|ipad/i.test(uaData.platform)) return true;
+      if (uaData.mobile === false && typeof uaData.platform === "string"
+        && ["Windows", "macOS", "Linux", "Chrome OS", "Chromium OS"].includes(uaData.platform)) {
         return false;
       }
+      if (uaData.mobile === true) return true;
     }
-    const ua = typeof navigator !== "undefined" ? navigator?.userAgent || "" : "";
+    if (/Windows NT|Macintosh|Mac OS X|X11|CrOS/i.test(ua) && !/Mobile|Android|iPhone|iPad/i.test(ua)) {
+      return false;
+    }
+
     if (/Android.*Mobile|iPhone|iPod|Windows Phone|BlackBerry|IEMobile|Opera Mini/i.test(ua)) return true;
-    if (/Windows NT|Macintosh|X11|CrOS/i.test(ua) && !/Mobile|Android|iPhone|iPad/i.test(ua)) return false;
-    if (/iPad|Android/i.test(ua)) return true;
+    if (/iPad|Android/i.test(ua)) return !(hasFinePrimary && hasHover);
+
+    // Pure-touch fallback: phones requesting "desktop site" may hide mobile UA
+    // tokens, but still expose a coarse primary pointer without hover.
+    if (hasTouch && hasCoarsePrimary && !hasFinePrimary && !hasHover) return true;
+    if (hasTouch && !hasFinePrimary && !hasHover && win) {
+      const screenWidth = typeof win.screen !== "undefined" && win.screen ? win.screen.width : win.innerWidth;
+      const screenHeight = typeof win.screen !== "undefined" && win.screen ? win.screen.height : win.innerHeight;
+      if (Math.min(screenWidth, screenHeight) <= 600) return true;
+    }
     return false;
   } catch {
     return false;

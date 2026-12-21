@@ -29,9 +29,11 @@ const composerCss = await readFile(new URL("../app/composer.css", import.meta.ur
 test("ChatWindow wires ComposerEngineDraftCopyButton next to the folder picker and composer.css aligns button heights", () => {
   assert.match(chatAreaSource, /onSelectProjectCwd=\{handleSelectNewSessionProjectCwd \?\? handleCwdChange\}/);
   assert.match(chatWindowSource, /data-pi-composer-project-picker="true"[\s\S]*<ComposerEngineDraftCopyButton/);
+  assert.match(composerCss, /\.chat-new-session-context-bar\s*\{[^}]*display:\s*inline-flex;[^}]*gap:\s*1px;[^}]*height:\s*26px;/);
+  assert.match(composerCss, /\.chat-new-session-context-chip\s*\{[^}]*height:\s*22px;[^}]*border:\s*0;/);
   assert.match(composerCss, /\.chat-new-session-context-chip\[data-pi-composer-copy-from-engine="true"\]/);
-  assert.match(composerCss, /\.chat-new-session-copy-trigger\s*\{[^}]*height:\s*24px;/);
-  assert.match(composerCss, /\.chat-new-session-context-chip\.is-interactive \.model-selector > button\s*\{[^}]*height:\s*24px;/);
+  assert.match(composerCss, /\.chat-new-session-copy-trigger\s*\{[^}]*height:\s*22px;/);
+  assert.match(composerCss, /\.chat-new-session-context-chip\.is-interactive \.model-selector > button\s*\{[^}]*height:\s*22px;/);
 });
 
 test("handleSelectNewSessionProjectCwd switches folder in-place without remounting, restoring old sessions, or changing draftKey", () => {
@@ -150,6 +152,20 @@ test("switching execution engines isolates drafts per engine and preserves outgo
     setSidebarOpen() {},
     setRefreshKey() {},
     newSessionRef: { current: null },
+    readStoredEngineCwd: () => null,
+    writeStoredEngineCwd() {},
+    isWindowsDrivePath: () => false,
+    acpRemoteRef: { current: false },
+    acpActiveProfileIdRef: { current: null },
+    acpDefaultCwdRef: { current: null },
+    lastAcpCwdRef: { current: null },
+    lastAcpCwdByProfileRef: { current: {} },
+    recordEngineComposerOwner() {},
+    rekeyDraft: draftStore.rekeyDraft ?? (() => {}),
+    persistDraftNow: draftStore.persistDraftNow ?? (() => {}),
+    setSearchTarget() {},
+    setInitialSessionRestored() {},
+    applyExecutionEngineRef: { current: null },
   });
 
   vm.runInContext(
@@ -249,16 +265,14 @@ test("mergeExternalDraft copies text, images, files, and references without dupl
   draftStore.clearDraft(draftKey);
 });
 
-test("ComposerEngineDraftCopyButton renders aligned disabled button on SSR", () => {
+test("ComposerEngineDraftCopyButton stays hidden when other engines have no draft input", () => {
   const html = renderToStaticMarkup(
     React.createElement(ComposerEngineDraftCopyButton, {
       currentEngine: "pi",
       onCopyDraft: () => false,
     }),
   );
-  assert.match(html, /data-pi-composer-copy-from-engine="true"/);
-  assert.match(html, /class="chat-new-session-copy-trigger"/);
-  assert.match(html, /disabled=""/);
+  assert.equal(html, "");
 });
 
 test("useSessionSidebarProjects updates lastNotifiedProjectRef when syncing selectedCwdProp so in-place folder switch never echoes back to handleCwdChange", async () => {

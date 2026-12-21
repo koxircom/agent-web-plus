@@ -218,6 +218,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const documentPickerAccept = useMemo(() => getDocumentPickerAccept(), []);
   const isComposingRef = useRef(false);
   const lastCompositionEndAtRef = useRef(0);
+  // Track whether the physical Enter key that ended IME composition has been
+  // released. A fresh deliberate Enter inside the grace window must send;
+  // only the composition-confirming keystroke itself stays swallowed.
+  const compositionEnterReleasedRef = useRef(true);
+  // True only while the Enter keydown currently held down was intercepted as
+  // an IME confirmation; compositionend for space/click commits must not mark
+  // the next deliberate Enter as still confirming.
+  const compositionConfirmKeyActiveRef = useRef(false);
   const undoStackRef = useRef<ComposerUndoStack | null>(null);
   if (!undoStackRef.current) {
     undoStackRef.current = new ComposerUndoStack(value);
@@ -1004,7 +1012,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       const mobileEnterNewline = mobileEnterEnabled
         && (typeof isMobileEnvironment === "function" ? isMobileEnvironment() : isMobile);
       const sendShortcut = e.key === "Enter" && !e.shiftKey && (!mobileEnterNewline || e.ctrlKey || e.metaKey);
-      const recentlyComposed = Date.now() - lastCompositionEndAtRef.current < COMPOSITION_END_ENTER_GRACE_MS;
+      const withinCompositionGrace =
+        Date.now() - lastCompositionEndAtRef.current < COMPOSITION_END_ENTER_GRACE_MS;
+      const compositionEnterReleased =
+        typeof compositionEnterReleasedRef !== "undefined" && compositionEnterReleasedRef?.current === true;
+      const recentlyComposed = withinCompositionGrace && !compositionEnterReleased;
       const isComposing =
         isComposingRef.current ||
         nativeEvent.isComposing ||
@@ -1023,7 +1035,13 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       }
 
       if (sendShortcut && (isComposing || recentlyComposed)) {
-        if (recentlyComposed) e.preventDefault();
+        // While the IME is composing, Enter only confirms/commits the candidate.
+        // Prevent the textarea's default newline so confirming a candidate never
+        // leaves a stray line break in the draft; the IME still receives the key.
+        if (isComposing && typeof compositionConfirmKeyActiveRef !== "undefined") {
+          compositionConfirmKeyActiveRef.current = true;
+        }
+        e.preventDefault();
         return;
       }
 
@@ -1245,7 +1263,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       }
 
       if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
-        && !isComposing && !recentlyComposed && acceptInlineSuggestion()) {
+        && !isComposing && !withinCompositionGrace && acceptInlineSuggestion()) {
         e.preventDefault();
         return;
       }
@@ -1558,6 +1576,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             }}
             onCompositionEnd={(e) => {
               isComposingRef.current = false;
+              compositionEnterReleasedRef.current = !compositionConfirmKeyActiveRef.current;
               argumentCompletionSuppressedRef.current = null;
               setSuggestionComposing(false);
               lastCompositionEndAtRef.current = Date.now();
@@ -1566,6 +1585,12 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               invalidateArgumentCompletion();
               updateAtQuery(el.value, el.selectionStart, el.selectionEnd);
               updateHashQuery(el.value, el.selectionStart);
+            }}
+            onKeyUp={() => {
+              // Any key release closes the IME keystroke; a keydown after it is a
+              // fresh press and must be allowed to send even inside the grace window.
+              compositionConfirmKeyActiveRef.current = false;
+              compositionEnterReleasedRef.current = true;
             }}
             onInput={handleInput}
             onScroll={(e) => { if (quoteMirrorRef.current) quoteMirrorRef.current.scrollTop = e.currentTarget.scrollTop; }}

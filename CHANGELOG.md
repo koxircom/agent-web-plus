@@ -3,6 +3,20 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.25] - 2026-12-21
+
+### Fixed
+- **修复中文输入法组字时按回车变成换行 / 发送失败**：桌面端输入法组字期间按 Enter 只确认候选并阻止 textarea 默认换行；空格/鼠标选词或按键释放后立即重新按 Enter 可正常发送，不再被 100ms 组合宽限窗口吞掉或留下多余换行。
+- **修正桌面触屏 / 二合一设备被误判为手机端**：`isMobileEnvironment` 统一共享判定，Windows / macOS / Linux 桌面平台与 `userAgentData` 桌面信号优先于粗指针兜底，避免 Windows 触屏本或平板模式按 Enter 被当作手机换行；iPadOS 桌面 UA 与 Android 桌面版网站仍正确识别为移动端。
+
+### Changed
+- **新会话输入框上方工具条紧凑重排**：将执行器、工作区、复制其他引擎草稿 3 个独立胶囊合并为单一 26px 紧凑胶囊组（按钮高度 22px、间距 1px、总宽 161px → 108px，约 -33%）；其他执行器没有草稿时隐藏永远置灰的复制按钮，仅在可复制时出现。
+
+### Tests
+- 扩充 `components/ChatInput.test.mjs`：IME 组字按 Enter 阻止换行、组字后新按 Enter 正常发送回归。
+- 扩充 `lib/native-composer-enhancements.test.mjs`：Windows 触屏 / 二合一桌面优先、Android 桌面版网站、iPadOS 桌面 UA 判定回归。
+- 更新 `components/composer-engine-draft-copy.test.mjs`：紧凑工具条尺寸与禁用复制按钮隐藏断言。
+
 ## [1.52.24] - 2026-12-21
 
 ### Changed

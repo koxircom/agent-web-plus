@@ -2,26 +2,31 @@
    Agent Web Plus Native Composer Layout (Pure Static CSS - Single Source of Truth)
    ========================================================================== */
 
-/* 新会话底部输入框上方极简上下文胶囊（呼应 Antigravity 工作区提示行） */
+/* 新会话底部输入框上方极简上下文工具条（单一紧凑胶囊组） */
 .chat-new-session-context-bar {
-  display: flex;
-  flex-wrap: wrap;
+  display: inline-flex;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
+  gap: 1px;
+  height: 26px;
   max-width: 100%;
   margin: 0;
-  padding: 0;
+  padding: 1px;
+  border: 1px solid color-mix(in srgb, var(--ow-border, var(--border)) 72%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ow-card-subtle, var(--bg-panel)) 55%, transparent);
   box-sizing: border-box;
 }
 .chat-new-session-context-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 0;
+  height: 22px;
   max-width: 100%;
-  padding: 2px 9px;
+  padding: 0;
+  border: 0;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--ow-border, var(--border)) 80%, transparent);
-  background: color-mix(in srgb, var(--ow-card-subtle, var(--bg-panel)) 72%, transparent);
+  background: transparent;
   color: var(--text-muted);
   font-size: 11px;
   line-height: 1.5;
@@ -46,20 +51,21 @@
 }
 .chat-new-session-context-chip.is-interactive .model-selector > button {
   --model-selector-label-flex: 0 1 auto;
-  --model-selector-height: 24px;
+  --model-selector-height: 22px;
   --model-selector-padding-block: 0px;
-  --model-selector-padding-start: 9px;
-  --model-selector-padding-end: 9px;
+  --model-selector-padding-start: 7px;
+  --model-selector-padding-end: 7px;
   --model-selector-radius: 999px;
-  height: 24px;
-  min-height: 24px;
-  padding: 0 9px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0 7px;
   border-radius: 999px;
   font-size: 11px;
   line-height: 1.5;
-  gap: 5px;
+  gap: 4px;
   color: var(--text-muted);
   box-sizing: border-box;
+  transition: background 0.12s, color 0.12s;
 }
 .chat-new-session-context-chip[data-pi-composer-engine-picker="true"] .model-selector > button {
   --model-selector-padding-block: 0px;
@@ -67,9 +73,10 @@
   --model-selector-padding-end: 0px;
   --model-selector-color: var(--pi-brand-fg, var(--text));
   --model-selector-radius: 999px;
-  width: 32px;
-  height: 24px;
-  min-height: 24px;
+  width: 26px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
   justify-content: center;
   gap: 0;
 }
@@ -84,9 +91,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 24px;
-  min-height: 24px;
+  width: 24px;
+  height: 22px;
+  min-height: 22px;
   padding: 0;
   margin: 0;
   border: none;
@@ -150,7 +157,7 @@
 }
 @media (max-width: 640px) {
   .chat-new-session-context-bar {
-    padding: 0;
+    gap: 1px;
   }
 }
 
