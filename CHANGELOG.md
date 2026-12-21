@@ -3,6 +3,14 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.31] - 2026-12-21
+
+### Changed
+- **子代理胶囊改为中性灰白机器人图标 + 语义边框**：顶栏与子代理面板中的 `Lucide bot` 图标、文字和数量统一改为克制的灰白色（深色 `rgba(226,229,236,0.78)` / 浅色 `rgba(30,34,45,0.74)`），不再染成高亮绿/红/黄/蓝；运行状态仅由外圈语义色边框、微弱底色与 6px 圆点区分。
+
+### Tests
+- 更新 `components/app-shell/TopbarLiveWorkIndicators.test.mjs` 断言图标保持中性灰白、无高亮绿/蓝文字覆盖。
+
 ## [1.52.30] - 2026-12-21
 
 ### Changed

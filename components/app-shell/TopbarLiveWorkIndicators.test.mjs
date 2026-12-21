@@ -34,6 +34,9 @@ test("topbar activity indicators use the four-state SVG glyph instead of the rot
   assert.doesNotMatch(liveWorkCss, /ag-live-work-ring/);
   assert.doesNotMatch(liveWorkCss, /ag-live-work-spin/);
   assert.match(liveWorkCss, /\.ag-live-work-status/);
+  assert.match(liveWorkCss, /rgba\(226, 229, 236, 0\.78\)/);
+  assert.doesNotMatch(liveWorkCss, /color: #4ade80/);
+  assert.doesNotMatch(liveWorkCss, /color: #60a5fa/);
   assert.match(statusCss, /@keyframes ag-status-bar-pulse/);
   assert.match(statusCss, /@keyframes ag-status-pause-breathe/);
   assert.match(statusCss, /@keyframes ag-status-fail-shake/);
