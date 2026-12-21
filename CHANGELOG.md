@@ -3,6 +3,16 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.29] - 2026-12-21
+
+### Fixed
+- **构建/发布互斥与版本幂等**：`scripts/awp-checked-build.sh` 新增共享 `.awp-build.lock` 独占锁并默认 `AWP_WEBPACK_CACHE_DIR=/tmp/awp-webpack-cache`；`scripts/deploy-synology-instance.sh` 新增端口级 `flock` 互斥、构建锁校验、`--expected-build-id`、`--notice-seconds`，以及同版本同 `BUILD_ID` 健康运行时幂等退出 `0`（`DEPLOY_ALREADY_UP_TO_DATE`）。
+- **统一空闲发布守护脚本**：新增 `scripts/awp-idle-deploy.sh`，强制单实例 `flock` 防止多会话并行抢跑。
+- **重启前状态广播**：发布重启前写入 `state/deploy-pending.json` 并通过 `GET /api/health` 只读透出 `deployPending`，完成后由 `trap` 自动清理。
+
+### Tests
+- 新增 `scripts/awp-deploy-guards.test.mjs`（4 项守卫与语法校验）。
+
 ## [1.52.28] - 2026-12-21
 
 ### Fixed

@@ -17,3 +17,5 @@ test-results/
 output/
 *.tsbuildinfo
 coverage/
+.awp-build.lock
+.awp-locks/

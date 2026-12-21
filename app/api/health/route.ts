@@ -66,6 +66,22 @@ function checkDataDirWritable(): boolean {
   }
 }
 
+function readDeployPending(): { targetVersion: string; restartAt: string } | null {
+  try {
+    const raw = JSON.parse(readFileSync(join(getAgentDir(), "state", "deploy-pending.json"), "utf8")) as {
+      targetVersion?: unknown;
+      restartAt?: unknown;
+      noticeAt?: unknown;
+    };
+    if (typeof raw.targetVersion !== "string" || typeof raw.restartAt !== "string") return null;
+    const noticeMs = typeof raw.noticeAt === "string" ? Date.parse(raw.noticeAt) : Date.parse(raw.restartAt);
+    if (!Number.isFinite(noticeMs) || Date.now() - noticeMs > 5 * 60_000) return null;
+    return { targetVersion: raw.targetVersion, restartAt: raw.restartAt };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Health probe for Docker, CI, and operators.
  * - `GET /api/health` returns minimal public status with zero internal details.
@@ -78,6 +94,7 @@ export function GET(request: NextRequest) {
   const uptimeSeconds = Math.floor(process.uptime());
   const detail = request.nextUrl.searchParams.get("detail") === "1";
 
+  const deployPending = readDeployPending();
   if (!detail) {
     return NextResponse.json(
       {
@@ -85,6 +102,7 @@ export function GET(request: NextRequest) {
         status: "ok",
         version,
         uptimeSeconds,
+        ...(deployPending ? { deployPending } : {}),
       },
       { headers: NO_STORE_HEADERS },
     );
