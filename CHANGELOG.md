@@ -3,6 +3,15 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.28] - 2026-12-21
+
+### Fixed
+- **修复新会话发送遇重启/404 时卡在「待核实的提交 / 未生成服务端会话」**：当提交已被服务端拒绝（`404` / `prompt_rejected`）且原文已退回输入框后，自动将草稿无损迁移至新的未发送会话并退出失效的临时会话视图，不再显示截断的 160 字幽灵卡片和无效「重试加载」按钮。
+- **空待核实卡片自动恢复**：刷新或切回已无本地待核实记录（`items.length === 0` 且 `Session not found`）的临时会话时，自动回到新会话并保留草稿；手动兜底按钮同步改为「回到新会话」。
+
+### Tests
+- 在 `lib/prompt-submissions.test.mjs` 新增两项回归：`404 prompt_rejected` 与 `rejected` 回执在本地待核实会话上释放后自动触发 `onPendingSessionRejected`。
+
 ## [1.52.27] - 2026-12-21
 
 ### Added

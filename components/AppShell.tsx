@@ -35,7 +35,7 @@ import { replaceSessionUrl, newSessionUrl } from "@/lib/session-navigation";
 import { getInitialNavigation, withTabOpen, navigationEngine, withoutCwdParameter } from "@/lib/initial-navigation";
 import { clearTabOpenNewSession, clearTabOpenSession, getTabOpen, setTabOpenNewSession, setTabOpenSession } from "@/lib/tab-session";
 import { OpenSessionContext } from "./open-session-context";
-import { clearDraft, rekeyDraft } from "@/lib/draft-store";
+import { clearDraft, getDraft, rekeyDraft } from "@/lib/draft-store";
 import { deleteSessionViewSnapshot } from "@/lib/session-view-cache";
 import { hydrateInitialEnhancementState } from "@/lib/sidebar-decorations-store";
 import { clearLastOpen, setLastOpenSession, workspaceKeyOf } from "@/lib/workspace-memory";
@@ -963,6 +963,47 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
   }, [cleanupDeletedSessionLocalArtifacts, invalidateWorkspaceRestore, replaceClearedSessionUrl, selectedSession]);
   handleSessionDeletedRef.current = handleSessionDeleted;
 
+  const handlePendingSessionRejected = useCallback((sessionId: string) => {
+    if (!sessionId) return;
+    invalidateWorkspaceRestore();
+    setRefreshKey((k) => k + 1);
+    discardPromptSubmissionsForSession(sessionId);
+    clearLocalSessionSubmissionsForSession(sessionId);
+    deleteSessionViewSnapshot(sessionId);
+    clearTabOpenSession(sessionId);
+    clearDeletedWorkspaceMemory(sessionId, selectedSession);
+    if (selectedSession?.id === sessionId) {
+      const cwd = selectedSession.cwd;
+      const rejectedEngine = resolveExecutionEngine(undefined, executionEngineRef.current, sessionId);
+      const draftId = typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+      const draftKey = cwd ? buildNewSessionDraftKey(draftId, rejectedEngine) : null;
+      if (draftKey && cwd) {
+        const currentDraft = getDraft(sessionId);
+        if (currentDraft && (currentDraft.value || currentDraft.images?.length || currentDraft.files?.length || currentDraft.references?.length)) {
+          rekeyDraft(sessionId, draftKey, currentDraft);
+        } else {
+          rekeyDraft(parkedNewSessionDraftKey(cwd, rejectedEngine), draftKey);
+        }
+      }
+      clearDraft(sessionId);
+      setNewSessionDraftId(draftId);
+      activeNewSessionDraftKeyRef.current = draftKey;
+      setSelectedSession(null);
+      setNewSessionCwd(cwd ?? null);
+      setSessionKey((k) => k + 1);
+      setBranchTree([]);
+      setBranchActiveLeafId(null);
+      setBranchSwitchLocked(false);
+      setActiveTopPanel((panel) => panel === "debug" ? panel : null);
+      replaceClearedSessionUrl(sessionId, cwd);
+    } else if (typeof window !== "undefined" && new URLSearchParams(window.location.search).get("session") === sessionId) {
+      const fallbackCwd = new URLSearchParams(window.location.search).get("cwd");
+      replaceClearedSessionUrl(sessionId, fallbackCwd);
+    }
+  }, [clearDeletedWorkspaceMemory, clearLocalSessionSubmissionsForSession, invalidateWorkspaceRestore, replaceClearedSessionUrl, selectedSession]);
+
   const handleDiscardPendingSession = useCallback((sessionOrId: SessionInfo | string) => {
     const sessionId = typeof sessionOrId === "string" ? sessionOrId : sessionOrId.id;
     if (!sessionId) return;
@@ -1312,7 +1353,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     acpEnabled, activeCwd, activeExecutionEngine, chatConnectionId, chatInputRef, chatProjectOptions, codexEnabled, effectiveNewSessionCwd,
     executionEngine, executionEngineReady, handleAgentEnd, handleAskInNewChat,
     handleAttentionNeeded, handleBranchDataChange, handleContextUsageChange,
-    handleDebugSnapshotReaderChange, handleDiscardPendingSession, handleDiscardSavedPrompt,
+    handleDebugSnapshotReaderChange, handleDiscardPendingSession, handleDiscardSavedPrompt, handlePendingSessionRejected,
     handleCwdChange, handleSelectNewSessionProjectCwd, handleExpandSidebar, handleMobileNavigationOpenChange, handleOpenLinkedFile,
     handleOpenSession, handleRetryInitialCwd, handleReturnToParentSession,
     handleSearchTargetHandled, handleStartNewSessionFromStaleCwd, handleSessionCreated,
@@ -1328,7 +1369,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     acpEnabled, activeCwd, activeExecutionEngine, chatConnectionId, chatInputRef, chatProjectOptions, codexEnabled, effectiveNewSessionCwd,
     executionEngine, executionEngineReady, handleAgentEnd, handleAskInNewChat,
     handleAttentionNeeded, handleBranchDataChange, handleContextUsageChange,
-    handleDebugSnapshotReaderChange, handleDiscardPendingSession, handleDiscardSavedPrompt,
+    handleDebugSnapshotReaderChange, handleDiscardPendingSession, handleDiscardSavedPrompt, handlePendingSessionRejected,
     handleCwdChange, handleSelectNewSessionProjectCwd, handleExpandSidebar, handleMobileNavigationOpenChange, handleOpenLinkedFile,
     handleOpenSession, handleRetryInitialCwd, handleReturnToParentSession,
     handleSearchTargetHandled, handleStartNewSessionFromStaleCwd, handleSessionCreated,

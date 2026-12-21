@@ -29,6 +29,7 @@ export interface SessionSendContext {
   newSessionDraftKey: string | null;
   newSessionCwd: string | null;
   onSessionSubmissionChange?: (draftKey: string, session: SessionInfo | null) => void;
+  onPendingSessionRejected?: (sessionId: string) => void;
   sessionIdRef: MutableRefObject<string | null>;
   promptRunIdRef: MutableRefObject<number>;
   cancelEventStreamGrace: () => void;
@@ -392,10 +393,33 @@ export async function runSessionSendAction(
         } else if (!cancelledBeforeDispatch) {
           ctx.addNotice({ type: "error", message: e instanceof Error ? e.message : String(e), error: e });
         }
+        let restoredAndReleased = false;
         if (retainedOriginal) {
-          if (await ctx.restoreRejectedIdentity(retainedOriginal)) releasePromptSubmission(retainedOriginal.requestId, retainedOriginal.sessionId, retainedOriginal.clientAttemptId);
-        } else if (!registeredRequestId) restoreOriginal();
-        else ctx.addNotice({ type: "warning", message: "原始提交状态尚未核实，未重复恢复或发送。" });
+          if (await ctx.restoreRejectedIdentity(retainedOriginal)) {
+            releasePromptSubmission(retainedOriginal.requestId, retainedOriginal.sessionId, retainedOriginal.clientAttemptId);
+            restoredAndReleased = true;
+          }
+        } else if (!registeredRequestId) {
+          restoreOriginal();
+          restoredAndReleased = true;
+        } else ctx.addNotice({ type: "warning", message: "原始提交状态尚未核实，未重复恢复或发送。" });
+        if (
+          restoredAndReleased
+          && ctx.isNew
+          && sentSessionId
+          && !cancelledBeforeDispatch
+          && isPromptRejectedError(e)
+          && !getPendingPromptSubmissions().some((item) => item.sessionId === sentSessionId)
+        ) {
+          ctx.optimisticUserMessageRef.current = null;
+          ctx.agentRunningRef.current = false;
+          ctx.closeEvents();
+          ctx.setAgentRunning(false);
+          ctx.setAgentPhase(null);
+          ctx.dispatch({ type: "end" });
+          ctx.onPendingSessionRejected?.(sentSessionId);
+          return;
+        }
       }
       ctx.optimisticUserMessageRef.current = null;
       if (isPreDispatchStop) {

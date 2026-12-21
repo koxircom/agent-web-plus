@@ -181,6 +181,7 @@ interface Props {
   onSessionCreated?: (session: SessionInfo, sourceDraftKey: string) => void;
   onSessionSubmissionChange?: (sourceDraftKey: string, session: SessionInfo | null) => void;
   onDiscardPendingSession?: (sessionId: string) => void;
+  onPendingSessionRejected?: (sessionId: string) => void;
   onDiscardSavedPrompt?: (submission: PendingPromptSubmission) => void;
   onSessionForked?: (newSessionId: string) => void;
   modelsRefreshKey?: number;
@@ -230,7 +231,7 @@ const CHAT_COLUMN_PADDING = 16;
 
 const NOOP_PLAY_DONE_SOUND = () => {};
 
-export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpenChange, session, executionEngine = "pi", connectionId, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onDiscardPendingSession, onDiscardSavedPrompt, onSessionForked, modelsRefreshKey, initialModelNames, sessionRefreshKey, chatInputRef, onBranchDataChange, onDebugSnapshotReaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onOpenSession, onOpenCheckpoints, onOpenSwarm, onAskInNewChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = NOOP_PLAY_DONE_SOUND, unlockAudio, sidebarCollapsed, collapsedTitle, onExpandSidebar, parentSession = null, onReturnToParent, codexEnabled = false, acpEnabled = false, projectOptions = [], onExecutionEngineChange, onSelectProjectCwd }: Props) {
+export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpenChange, session, executionEngine = "pi", connectionId, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onDiscardPendingSession, onPendingSessionRejected, onDiscardSavedPrompt, onSessionForked, modelsRefreshKey, initialModelNames, sessionRefreshKey, chatInputRef, onBranchDataChange, onDebugSnapshotReaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onOpenSession, onOpenCheckpoints, onOpenSwarm, onAskInNewChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = NOOP_PLAY_DONE_SOUND, unlockAudio, sidebarCollapsed, collapsedTitle, onExpandSidebar, parentSession = null, onReturnToParent, codexEnabled = false, acpEnabled = false, projectOptions = [], onExecutionEngineChange, onSelectProjectCwd }: Props) {
   const { t, locale } = useI18n();
   const localChatInputRef = useRef<ChatInputHandle | null>(null);
   const imageComposerRef = chatInputRef ?? localChatInputRef;
@@ -328,7 +329,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
   } = useAgentSession({
     executionEngine: isCodexSession ? "codex" : isAcpSession ? "acp" : "pi",
     connectionId,
-    session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked, onSessionDeleted: handleSessionDeletedFromHook,
+    session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked, onSessionDeleted: handleSessionDeletedFromHook, onPendingSessionRejected,
     modelsRefreshKey, initialModelNames, sessionRefreshKey, chatInputRef,
     onBranchDataChange: isCodexSession ? undefined : onBranchDataChange,
     onDebugSnapshotReaderChange,
@@ -1435,8 +1436,10 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
           <PendingSessionRecoveryCard
             session={session}
             error={displayLoadError || error}
+            isSubmitting={agentRunning || loading}
             onCheckSubmission={async (row) => { await confirmSavedPromptSubmission(row); }}
             onDiscardSession={handleDiscardCurrentPendingSession}
+            onReturnToNewSession={onPendingSessionRejected ? () => onPendingSessionRejected(session.id) : handleDiscardCurrentPendingSession}
             onRetry={retryLoadSession}
           />
         ) : (

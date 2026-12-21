@@ -170,14 +170,16 @@ function isSessionDeletedFailure(error: unknown): boolean {
   return record.status === 410 || record.code === "session_deleted";
 }
 
-export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDeleted?: (sessionId: string) => void }) {
+export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDeleted?: (sessionId: string) => void; onPendingSessionRejected?: (sessionId: string) => void }) {
   const {
-    session, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionDeleted, onSessionForked,
+    session, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionDeleted, onPendingSessionRejected, onSessionForked,
     modelsRefreshKey, onBranchDataChange, onDebugSnapshotReaderChange, onSessionStatsPanelOpen,
     onOpenSettings,
   } = opts;
   const onSessionDeletedRef = useRef(onSessionDeleted);
   onSessionDeletedRef.current = onSessionDeleted;
+  const onPendingSessionRejectedRef = useRef(onPendingSessionRejected);
+  onPendingSessionRejectedRef.current = onPendingSessionRejected;
   const executionEngine = resolveExecutionEngine(opts.executionEngine, "pi", session?.id);
   const connectionId = opts.connectionId;
 
@@ -1685,6 +1687,7 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
       newSessionDraftKey,
       newSessionCwd,
       onSessionSubmissionChange,
+      onPendingSessionRejected: (sid) => onPendingSessionRejectedRef.current?.(sid),
       sessionIdRef,
       promptRunIdRef,
       cancelEventStreamGrace,
@@ -1993,7 +1996,9 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
         sessionHookMountedRef,
         mountTimeMs: mountTimeRef.current,
         isNew,
+        isPendingLocalOnly,
         newSessionDraftKey,
+        onPendingSessionRejected: (sid) => onPendingSessionRejectedRef.current?.(sid),
         observePersistedDelivery,
         onCancelledObserved: markCancelledObserved,
         restoreRejectedIdentity,
@@ -2039,11 +2044,21 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
         onSessionDeletedRef.current?.(row.sessionId);
         return;
       }
-      await handleConfirmPendingSubmissionError({ error, row, manualCheck, sessionIdRef, restoreRejectedIdentity, addNotice });
+      await handleConfirmPendingSubmissionError({
+        error,
+        row,
+        manualCheck,
+        sessionIdRef,
+        restoreRejectedIdentity,
+        onSessionDeleted: (sid) => onSessionDeletedRef.current?.(sid),
+        isPendingLocalOnly,
+        onPendingSessionRejected: (sid) => onPendingSessionRejectedRef.current?.(sid),
+        addNotice,
+      });
     } finally {
       markInitialCheckSettled(row.sessionId, row.requestId);
     }
-  }, [addNotice, handleRestoreRecall, loadSession, maintainEventsConnected, markCancelledObserved, markInitialCheckSettled, promoteNewSession, reconcileAgentState, restoreRejectedIdentity, isNew, newSessionDraftKey, onSessionSubmissionChange, observePersistedDelivery]);
+  }, [addNotice, handleRestoreRecall, loadSession, maintainEventsConnected, markCancelledObserved, markInitialCheckSettled, promoteNewSession, reconcileAgentState, restoreRejectedIdentity, isNew, isPendingLocalOnly, newSessionDraftKey, onSessionSubmissionChange, observePersistedDelivery]);
   const confirmSavedPromptSubmission = useCallback((row: PendingPromptSubmission) =>
     confirmPendingSubmission(row, row.sessionId === currentPromptSessionId, true),
   [confirmPendingSubmission, currentPromptSessionId]);
