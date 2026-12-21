@@ -221,6 +221,10 @@
   white-space: nowrap;
 }
 
+.message[data-tone="success"] {
+  color: #4ade80;
+}
+
 @media (max-width: 480px) {
   .header {
     min-height: 46px;

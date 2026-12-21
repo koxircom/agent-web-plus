@@ -3,6 +3,14 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.27] - 2026-12-21
+
+### Added
+- **图片预览底部工具栏新增「复制」按钮**：位于「下载」旁，点击将当前图片转换为 PNG 并写入系统剪贴板，成功后提示「已复制图片到剪贴板。」；浏览器不支持剪贴板写入、非安全上下文或图片转换失败时给出明确提示（仍可使用下载 / 添加到对话）。
+
+### Tests
+- 新增 `components/NativeReadonlyImageGallery.test.mjs`：复制按钮位置、剪贴板写入、PNG 转换与错误提示回归。
+
 ## [1.52.26] - 2026-12-21
 
 ### Fixed
