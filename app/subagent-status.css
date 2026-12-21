@@ -99,3 +99,35 @@
     opacity: 1;
   }
 }
+
+/* Plan D light semantic pill dot indicator */
+.ag-status-glyph.is-dot {
+  display: inline-block;
+  border-radius: 999px;
+  background: currentColor;
+}
+.ag-status-glyph.is-dot.is-running {
+  background: #3b82f6;
+  animation: ag-status-dot-pulse 1.6s ease-in-out infinite;
+}
+.ag-status-glyph.is-dot.is-paused {
+  background: #f59e0b;
+  animation: none;
+}
+.ag-status-glyph.is-dot.is-failed {
+  background: #ef4444;
+  animation: none;
+}
+.ag-status-glyph.is-dot.is-completed {
+  background: #22c55e;
+  animation: none;
+}
+@keyframes ag-status-dot-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(0.76); opacity: 0.45; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ag-status-glyph.is-dot.is-running {
+    animation: none;
+  }
+}

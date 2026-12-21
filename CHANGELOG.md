@@ -3,6 +3,15 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.52.30] - 2026-12-21
+
+### Changed
+- **子代理 Logo 升级为 Lucide `bot`（T3 Code 默认同款，ISC）**：替换原手绘机器人图标，统一用于顶栏与子代理工作面板。
+- **子代理四态状态升级为方案 D 轻语义胶囊**：采用低饱和语义色底/描边 + 6px 状态圆点（`running` 蓝色呼吸脉冲、`paused` 琥珀静态、`failed` 珊瑚红静态、`completed` 翠绿静态）+ 桌面文字状态标签 + 数量；手机窄屏自动隐藏文字保持紧凑，并兼容 `prefers-reduced-motion` 与深浅色主题。
+
+### Tests
+- 更新 `components/app-shell/TopbarLiveWorkIndicators.test.mjs` 断言 `Lucide bot` 路径、`dot` 变体、语义胶囊类与文字标签。
+
 ## [1.52.29] - 2026-12-21
 
 ### Fixed

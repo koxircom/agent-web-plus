@@ -125,6 +125,9 @@ test("TopbarLiveWorkIndicators keeps swarm + subagent counts and state badges", 
   assert.match(html, /data-topbar-live-work="swarm"/);
   assert.match(html, /data-live-work-state="failed"/);
   assert.match(html, /ag-live-work-count/);
-  assert.match(html, /ag-live-work-btn is-mobile is-current/);
+  assert.match(html, /ag-live-work-btn is-mobile is-failed is-current/);
+  assert.match(html, /data-status-variant="dot"/);
+  assert.match(html, /M12 8V4H8/);
+  assert.match(html, /ag-live-work-label/);
   assert.match(html, /Subagent work · 3 failed/);
 });

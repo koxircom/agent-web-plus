@@ -4,6 +4,7 @@ import type { SubagentIndicatorState } from "@/lib/subagent-status-indicator";
 export interface SubagentStatusGlyphProps {
   state: SubagentIndicatorState;
   size?: number;
+  variant?: "glyph" | "dot";
   className?: string;
   title?: string;
   decorative?: boolean;
@@ -19,12 +20,27 @@ const DEFAULT_LABELS: Record<SubagentIndicatorState, string> = {
 export function SubagentStatusGlyph({
   state,
   size = 14,
+  variant = "glyph",
   className = "",
   title,
   decorative = true,
 }: SubagentStatusGlyphProps) {
   const label = title ?? DEFAULT_LABELS[state];
-  const classes = `ag-status-glyph is-${state}${className ? ` ${className}` : ""}`;
+  const classes = `ag-status-glyph is-${state}${variant === "dot" ? " is-dot" : ""}${className ? ` ${className}` : ""}`;
+  if (variant === "dot") {
+    return (
+      <span
+        className={classes}
+        style={{ width: size, height: size }}
+        data-status-glyph={state}
+        data-status-variant="dot"
+        role={decorative ? undefined : "img"}
+        aria-label={decorative ? undefined : label}
+        aria-hidden={decorative ? "true" : undefined}
+        title={decorative ? undefined : label}
+      />
+    );
+  }
   return (
     <svg
       className={classes}

@@ -180,12 +180,23 @@ export function SubagentWorkPanel({
                 }}
               >
                 <span style={{ display: "grid", placeItems: "center", flexShrink: 0 }}>
-                  <SubagentStatusGlyph
-                    state={subagentStatusToIndicatorState(status)}
-                    size={15}
-                    decorative={false}
-                    title={`${title} · ${statusLabel(status, en)}`}
-                  />
+                  <span className={`ag-live-work-btn is-${subagentStatusToIndicatorState(status)}`} style={{ height: 22, padding: "0 6px", gap: 4, cursor: "inherit" }}>
+                    <SubagentStatusGlyph
+                      state={subagentStatusToIndicatorState(status)}
+                      variant="dot"
+                      size={6}
+                      decorative={false}
+                      title={`${title} · ${statusLabel(status, en)}`}
+                    />
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M12 8V4H8" />
+                      <rect width="16" height="12" x="4" y="8" rx="2" />
+                      <path d="M2 14h2" />
+                      <path d="M20 14h2" />
+                      <path d="M15 13v2" />
+                      <path d="M9 13v2" />
+                    </svg>
+                  </span>
                 </span>
                 <span style={{ flex: 1, minWidth: 0 }}>
                   <span style={{ display: "block", fontSize: 12, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={title}>

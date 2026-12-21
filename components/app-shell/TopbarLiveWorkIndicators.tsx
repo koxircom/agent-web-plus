@@ -61,19 +61,20 @@ export function TopbarLiveWorkIndicators({
           data-live-work-count={swarmCount}
           data-live-work-state={swarmState}
           data-live-work-open={swarmCurrent ? "true" : "false"}
-          className={`${baseClass}${swarmCurrent ? " is-current" : ""}`}
+          className={`${baseClass} is-${swarmState}${swarmCurrent ? " is-current" : ""}`}
           title={swarmLabel}
           aria-label={swarmLabel}
           aria-pressed={swarmCurrent}
           onClick={onOpenSwarm}
         >
-          <SubagentStatusGlyph state={swarmState} size={12} className="ag-live-work-status" />
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <SubagentStatusGlyph state={swarmState} variant="dot" size={6} className="ag-live-work-status" />
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="12" cy="5" r="2.5" />
             <circle cx="5" cy="18" r="2.5" />
             <circle cx="19" cy="18" r="2.5" />
             <path d="M10.7 7.1 6.3 15.8M13.3 7.1l4.4 8.7M7.5 18h9" />
           </svg>
+          <span className="ag-live-work-label" aria-hidden="true">{swarmStateText}</span>
           {swarmCount > 1 && <span className="ag-live-work-count" aria-hidden="true">{swarmCount}</span>}
         </button>
       )}
@@ -84,17 +85,22 @@ export function TopbarLiveWorkIndicators({
           data-live-work-count={subagentCount}
           data-live-work-state={subagentState}
           data-live-work-open={subagentsCurrent ? "true" : "false"}
-          className={`${baseClass}${subagentsCurrent ? " is-current" : ""}`}
+          className={`${baseClass} is-${subagentState}${subagentsCurrent ? " is-current" : ""}`}
           title={subagentLabel}
           aria-label={subagentLabel}
           aria-pressed={subagentsCurrent}
           onClick={onOpenSubagents}
         >
-          <SubagentStatusGlyph state={subagentState} size={12} className="ag-live-work-status" />
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <rect x="5" y="7" width="14" height="11" rx="2" />
-            <path d="M9 11h.01M15 11h.01M9 15h6M12 7V4M10 4h4" />
+          <SubagentStatusGlyph state={subagentState} variant="dot" size={6} className="ag-live-work-status" />
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 8V4H8" />
+            <rect width="16" height="12" x="4" y="8" rx="2" />
+            <path d="M2 14h2" />
+            <path d="M20 14h2" />
+            <path d="M15 13v2" />
+            <path d="M9 13v2" />
           </svg>
+          <span className="ag-live-work-label" aria-hidden="true">{subagentStateText}</span>
           {subagentCount > 1 && <span className="ag-live-work-count" aria-hidden="true">{subagentCount}</span>}
         </button>
       )}
