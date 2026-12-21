@@ -516,7 +516,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
       );
     }
     return (
-      <div style={{ display: "inline-flex", alignItems: "center", gap: 3, minWidth: 0, flex: "0 1 auto", maxWidth: "100%", overflow: "hidden" }}>
+      <div style={{ display: "inline-flex", alignItems: "center", gap: 3, minWidth: 0, flex: "0 0 auto", maxWidth: "100%", overflow: "hidden" }}>
         <HandoffToolbarCluster
           sessionId={selectedSession?.id}
           sessionTitle={selectedSession?.name || selectedSession?.firstMessage}

@@ -49,7 +49,7 @@ test("FileViewer falls back to directory listing when /api/files?type=read retur
   assert.match(viewer, /filePath: dirEntries === null \? filePath : ""/);
 });
 
-test("desktop topbar stats shrink inside maxWidth:100% without overflowing sibling buttons", async () => {
+test("desktop topbar stats keep intrinsic width and prioritize cost instead of clipping beside sibling buttons", async () => {
   const { SessionUsageSummary } = await jiti.import("./SessionUsageSummary.tsx");
   const html = renderToStaticMarkup(React.createElement(SessionUsageSummary, {
     mobile: false,
@@ -60,10 +60,18 @@ test("desktop topbar stats shrink inside maxWidth:100% without overflowing sibli
       tokens: { input: 49300, output: 125, cacheRead: 32800, cacheWrite: 0, total: 82225 },
     },
   }));
-  assert.match(html, /max-width:100%/);
-  assert.match(html, /flex:0 1 auto/);
+  assert.match(html, /class="session-usage-summary ow-topbar-btn"/);
+  assert.match(html, /data-cost-usage="true"/);
+  assert.match(html, /data-token-usage="true"/);
+  const css = await readFile(new URL("./SessionUsageSummary.css", import.meta.url), "utf8");
+  assert.match(css, /\.session-usage-summary\s*\{[^}]*flex:\s*0 0 auto;/);
+  assert.match(css, /\.session-usage-token\s*\{[^}]*text-overflow:\s*ellipsis;/);
+  assert.match(css, /\.session-usage-cost\s*\{[^}]*flex:\s*0 0 auto;/);
+  assert.doesNotMatch(css, /!important/);
   const topbar = await readFile(new URL("./app-shell/AppShellTopBar.tsx", import.meta.url), "utf8");
   const toolbar = await readFile(new URL("./app-shell/AppShellToolbar.tsx", import.meta.url), "utf8");
   assert.match(topbar, /className="ag-topbar-bar"[\s\S]*?minWidth: 0, overflow: "hidden"/);
-  assert.match(toolbar, /display: "inline-flex", alignItems: "center", gap: 3, minWidth: 0, flex: "0 1 auto", maxWidth: "100%", overflow: "hidden"/);
+  assert.match(topbar, /display: "inline-flex", alignItems: "center", gap: 2, minWidth: 0, flex: "0 4 auto", overflow: "hidden"/);
+  assert.match(toolbar, /display: "inline-flex", alignItems: "center", gap: 3, minWidth: 0, flex: "0 0 auto", maxWidth: "100%", overflow: "hidden"/);
+  assert.doesNotMatch(toolbar, /gap: 3, minWidth: 0, flex: "0 1 auto"/);
 });

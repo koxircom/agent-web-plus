@@ -1,8 +1,65 @@
-/* Top-bar circular context ring & responsive narrow-header token/cost hiding (v1.51.23) */
+/* Top-bar circular context ring & responsive usage summary layout */
 
 .ag-topbar-bar {
   container-type: inline-size;
   container-name: ag-topbar;
+}
+
+/* Desktop usage summary keeps its intrinsic width so the session title (flex-shrink: 4)
+   absorbs width pressure instead of clipping the trailing token/cost text beside the ⋮ button. */
+.session-usage-summary {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex: 0 0 auto;
+  gap: 8px;
+  height: 28px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: none;
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition: color 0.14s, background-color 0.14s;
+}
+
+.session-usage-summary.mobile-session-stats {
+  flex: 1;
+  justify-content: flex-end;
+  gap: 7px;
+  height: 100%;
+  border-radius: 0;
+}
+
+.session-usage-summary.is-active {
+  background: var(--ow-selected, var(--bg-selected));
+  color: var(--text);
+}
+
+.session-usage-summary:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+/* If the summary is ever constrained below its intrinsic width, trim the token text first
+   and preserve the amount/cost as a non-shrinking element. */
+.session-usage-token {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-usage-cost {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .session-usage-ring {
@@ -44,26 +101,22 @@
 @container ag-topbar (max-width: 560px) {
   .session-usage-token,
   .session-usage-cost {
-    display: none !important;
+    display: none;
   }
 
   .session-usage-summary:not(.mobile-session-stats) {
-    padding: 0 5px !important;
-    gap: 0 !important;
-  }
-
-  [data-topbar-session-title] {
-    max-width: 100% !important;
+    padding: 0 5px;
+    gap: 0;
   }
 }
 
 @media (max-width: 640px) {
   .session-usage-token,
   .session-usage-cost {
-    display: none !important;
+    display: none;
   }
 
   .session-usage-summary.mobile-session-stats {
-    gap: 0 !important;
+    gap: 0;
   }
 }
