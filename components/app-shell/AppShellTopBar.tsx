@@ -3,6 +3,7 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { GitDeliveryStatus } from "@/lib/git-delivery-logic";
+import type { SessionInfo } from "@/lib/types";
 import { DebugPanelBoundary } from "../DebugPanelBoundary";
 import { SessionUsageSummary } from "../SessionUsageSummary";
 import { GitDeliveryPanel } from "../GitDeliveryPanel";
@@ -13,7 +14,13 @@ import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { formatCompactTokens } from "@/lib/format-tokens";
 import { formatPostCompactionEstimateNote } from "@/lib/post-compaction-context";
-import { reconcileSubagentStatus } from "@/lib/subagent-session-snapshot";
+import { scopedSubagentsForSession } from "@/lib/subagent-scope";
+import {
+  subagentIndicatorStateForSession,
+  summarizeSubagentIndicatorStates,
+  unifiedSubagentStatusToIndicatorState,
+  type SubagentIndicatorState,
+} from "@/lib/subagent-status-indicator";
 import { SUBAGENTS_WORK_TAB_ID, SWARM_WORK_TAB_ID } from "@/lib/live-work-tabs";
 import { TopbarLiveWorkIndicators } from "./TopbarLiveWorkIndicators";
 import { getEngineCapabilities } from "@/lib/execution-engine-capabilities";
@@ -179,25 +186,33 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
       && (item.status === "running" || item.status === "waiting_decision" || item.status === "needs_review")).length;
   }, [tasksSnapshot]);
 
-  const liveSubagentCount = useMemo(() => {
-    const ids = new Set<string>();
-    for (const session of Array.isArray(sessionsWithSelection) ? sessionsWithSelection : []) {
-      if (session.relation?.kind !== "subagent") continue;
-      const running = Boolean(runningSessionIds?.has?.(session.id));
-      const status = reconcileSubagentStatus(session.relation.status, running ? "running" : null);
-      const reportedActive = session.relation.status === "queued" || session.relation.status === "starting";
-      if (running || status === "running" || status === "starting" || status === "queued" || reportedActive) {
-        ids.add(`pi:${session.id}`);
+  const scopedSubagentSessions = useMemo(() => {
+    const sessions: SessionInfo[] = Array.isArray(sessionsWithSelection) ? sessionsWithSelection : [];
+    const byId = new Map<string, SessionInfo>(sessions.map((session) => [session.id, session]));
+    return scopedSubagentsForSession(activeSessionFamily, selectedSession?.id ?? null, byId);
+  }, [activeSessionFamily, selectedSession?.id, sessionsWithSelection]);
+
+  const subagentIndicator = useMemo(() => {
+    const states: SubagentIndicatorState[] = [];
+    for (const session of scopedSubagentSessions) {
+      const state = subagentIndicatorStateForSession(session, runningSessionIds);
+      if (state) states.push(state);
+    }
+    // Codex/ACP subagents are loaded per selected parent session; include them
+    // only when the active engine owns that scoped subagent list.
+    if (selectedSession && (activeExecutionEngine === "codex" || activeExecutionEngine === "acp")) {
+      const items = Array.isArray(tasksSnapshot?.allItems) ? tasksSnapshot.allItems : [];
+      for (const item of items as Array<{ kind?: string; status?: string }>) {
+        if (item.kind === "codex_subagent" || item.kind === "acp_subagent") {
+          states.push(unifiedSubagentStatusToIndicatorState(item.status));
+        }
       }
     }
-    const items = Array.isArray(tasksSnapshot?.activeItems) ? tasksSnapshot.activeItems : [];
-    (items as Array<{ id?: string; kind?: string; status?: string }>).forEach((item, index) => {
-      if ((item.kind === "codex_subagent" || item.kind === "acp_subagent") && item.status === "running") {
-        ids.add(item.id || `${item.kind}:active-${index}`);
-      }
-    });
-    return ids.size;
-  }, [runningSessionIds, sessionsWithSelection, tasksSnapshot]);
+    return summarizeSubagentIndicatorStates(states);
+  }, [activeExecutionEngine, runningSessionIds, scopedSubagentSessions, selectedSession, tasksSnapshot]);
+
+  const liveSubagentCount = subagentIndicator?.count ?? 0;
+  const liveSubagentState = subagentIndicator?.state ?? "completed";
 
   const swarmCurrent = Boolean(swarmWorkTabOpen && rightPanelOpen && activeFileTabId === SWARM_WORK_TAB_ID);
   const subagentsCurrent = Boolean(subagentsWorkTabOpen && rightPanelOpen && activeFileTabId === SUBAGENTS_WORK_TAB_ID);
@@ -297,6 +312,7 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                 mobile
                 swarmCount={liveSwarmCount}
                 subagentCount={liveSubagentCount}
+                subagentState={liveSubagentState}
                 locale={locale}
                 swarmCurrent={swarmCurrent}
                 subagentsCurrent={subagentsCurrent}
@@ -362,6 +378,7 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
               <TopbarLiveWorkIndicators
                 swarmCount={liveSwarmCount}
                 subagentCount={liveSubagentCount}
+                subagentState={liveSubagentState}
                 locale={locale}
                 swarmCurrent={swarmCurrent}
                 subagentsCurrent={subagentsCurrent}

@@ -70,7 +70,7 @@ import {
   workPanelKindOfTab,
   type WorkPanelKind,
 } from "@/lib/live-work-tabs";
-import { reconcileSubagentStatus } from "@/lib/subagent-session-snapshot";
+import { scopedSubagentsForSession } from "@/lib/subagent-scope";
 
 function FileViewerLoading() {
   return <div role="status" style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-dim)", fontSize: 12 }}>正在加载文件预览…</div>;
@@ -313,12 +313,17 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     if (isMobile) setSidebarOpen(false);
   }, [isMobile, setSidebarOpen]);
 
+  const hasSubagentWorkScope = Boolean(
+    activeSessionFamily?.subagents.length
+    || (selectedSession && (activeExecutionEngine === "codex" || activeExecutionEngine === "acp")),
+  );
   const fileOps = useAppShellFileAndTrustOps({
     isMobile,
     locale,
     piExecutionReady,
     initialSafetyPolicyMode: bootstrap?.shellBoot?.safetyPolicyMode,
     activeExecutionEngine,
+    hasSubagentWorkScope,
     selectedCodexConnectionId,
     selectedSession,
     selectedSessionIdRef,
@@ -1186,17 +1191,14 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     sidebarNewSessionRef, sidebarOpen, sidebarResizer, switchExecutionEngine, translate,
   ]);
 
-  const workPanelSubagents = useMemo(() => {
-    const familyIds = new Set(activeSessionFamily?.subagents.map((session) => session.id) ?? []);
-    return sessionsWithSelection.filter((session) => {
-      if (session.relation?.kind !== "subagent") return false;
-      const running = runningSessionIds.has(session.id);
-      const status = reconcileSubagentStatus(session.relation.status, running ? "running" : null);
-      const reportedActive = session.relation.status === "queued" || session.relation.status === "starting";
-      const active = running || status === "running" || status === "starting" || status === "queued" || reportedActive;
-      return familyIds.has(session.id) || active;
-    });
-  }, [activeSessionFamily, runningSessionIds, sessionsWithSelection]);
+  const sessionsById = useMemo(
+    () => new Map(sessionsWithSelection.map((session) => [session.id, session])),
+    [sessionsWithSelection],
+  );
+  const workPanelSubagents = useMemo(
+    () => scopedSubagentsForSession(activeSessionFamily, selectedSession?.id ?? null, sessionsById),
+    [activeSessionFamily, selectedSession?.id, sessionsById],
+  );
 
   const activeWorkPanelKind = workPanelKindOfTab(activeFileTabId);
   const activeCodexSubagentCount = (unifiedTasksSync.snapshot.activeItems || []).filter((item) =>
@@ -1206,6 +1208,15 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     && (activeExecutionEngine === "codex" || activeExecutionEngine === "acp")
     && (activeCodexSubagentCount > 0 || workPanelSubagents.length === 0),
   );
+
+  // The subagent work panel is only valid while the selected session is
+  // associated with scoped subagents (or owns a Codex/ACP subagent list).
+  useEffect(() => {
+    if (!subagentsWorkTabOpen) return;
+    if (showCodexSubagentPanel) return;
+    if (workPanelSubagents.length > 0) return;
+    closeWorkTab("subagents");
+  }, [closeWorkTab, showCodexSubagentPanel, subagentsWorkTabOpen, workPanelSubagents.length]);
 
   const topBarCtx = useMemo(() => ({
     activeCwd, activeExecutionEngine, activeSessionFamily, activeSwarmCount, chatConnectionId,
@@ -1663,6 +1674,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
                   selectedSessionId={selectedSession?.id ?? null}
                   locale={locale}
                   onOpenSession={handleSelectSession ? (sessionId: string) => {
+                    if (!workPanelSubagents.some((item) => item.id === sessionId)) return;
                     const target = sessionsWithSelection.find((item) => item.id === sessionId);
                     if (target) handleSelectSession(target);
                     else void handleOpenSession(sessionId);

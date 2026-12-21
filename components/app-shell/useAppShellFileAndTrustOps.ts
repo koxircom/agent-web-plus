@@ -37,6 +37,8 @@ export function useAppShellFileAndTrustOps(params: {
   piExecutionReady: boolean;
   initialSafetyPolicyMode?: ToolSafetyMode;
   activeExecutionEngine: "pi" | "codex" | "acp";
+  /** False for unrelated sessions with no associated subagents: prevents opening/preserving the subagent work tab. */
+  hasSubagentWorkScope?: boolean;
   selectedCodexConnectionId: string | null;
   selectedSession: SessionInfo | null;
   selectedSessionIdRef: React.MutableRefObject<string | null>;
@@ -73,6 +75,7 @@ export function useAppShellFileAndTrustOps(params: {
     piExecutionReady,
     initialSafetyPolicyMode,
     activeExecutionEngine,
+    hasSubagentWorkScope,
     selectedCodexConnectionId,
     selectedSession,
     selectedSessionIdRef,
@@ -168,7 +171,7 @@ export function useAppShellFileAndTrustOps(params: {
     const prevActiveId = latestFilePanelStateRef.current.activeFileTabId;
     const preserveWorkTab = isWorkPanelTabId(prevActiveId)
       && ((prevActiveId === SWARM_WORK_TAB_ID && swarmWorkTabOpen)
-        || (prevActiveId === SUBAGENTS_WORK_TAB_ID && subagentsWorkTabOpen));
+        || (prevActiveId === SUBAGENTS_WORK_TAB_ID && subagentsWorkTabOpen && hasSubagentWorkScope !== false));
     sessionFilePanelMapRef.current[prevKey] = {
       fileTabs: latestFilePanelStateRef.current.fileTabs,
       activeFileTabId: isWorkPanelTabId(prevActiveId) ? null : prevActiveId,
@@ -198,7 +201,7 @@ export function useAppShellFileAndTrustOps(params: {
         setRightPanelOpen(false);
       }
     }
-  }, [currentPanelScopeKey, setRightPanelOpen, swarmWorkTabOpen, subagentsWorkTabOpen]);
+  }, [currentPanelScopeKey, hasSubagentWorkScope, setRightPanelOpen, swarmWorkTabOpen, subagentsWorkTabOpen]);
 
   useEffect(() => {
     try {
@@ -408,6 +411,7 @@ export function useAppShellFileAndTrustOps(params: {
   }, [isMobile, setActiveTopPanel, setMobileNavigationOpen, setMobileToolbarMoreOpen, setRightPanelOpen, setSidebarOpen]);
 
   const openSubagentsWorkTab = useCallback(() => {
+    if (hasSubagentWorkScope === false) return;
     setSubagentsWorkTabOpen(true);
     setActiveFileTabId(SUBAGENTS_WORK_TAB_ID);
     setRightPanelOpen(true);
@@ -417,7 +421,7 @@ export function useAppShellFileAndTrustOps(params: {
       setSidebarOpen(false);
       setMobileNavigationOpen(false);
     }
-  }, [isMobile, setActiveTopPanel, setMobileNavigationOpen, setMobileToolbarMoreOpen, setRightPanelOpen, setSidebarOpen]);
+  }, [hasSubagentWorkScope, isMobile, setActiveTopPanel, setMobileNavigationOpen, setMobileToolbarMoreOpen, setRightPanelOpen, setSidebarOpen]);
 
   const closeWorkTab = useCallback((kind: WorkPanelKind) => {
     const closingId = kind === "swarm" ? SWARM_WORK_TAB_ID : SUBAGENTS_WORK_TAB_ID;
