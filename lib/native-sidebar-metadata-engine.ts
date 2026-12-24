@@ -188,8 +188,8 @@ const SESSION_ODOO_ADDONS_MIN_REFRESH_GAP_MS = 3000;
 
 const SESSION_PINNED_HEADER_HEIGHT = 28;
 const SESSION_RECENTS_HEADER_HEIGHT = 34;
-const SESSION_NORMAL_ITEM_HEIGHT = 36;
-const SESSION_TAG_ROW_EXTRA = 24;
+const SESSION_NORMAL_ITEM_HEIGHT = 32;
+const SESSION_TAG_ROW_EXTRA = 21;
 
 const activeModelsConfigAbortControllers = new Set<AbortController>();
 let activeSessionTagsSyncPromise: Promise<void> | null = null;
@@ -1661,7 +1661,6 @@ export interface PluginStateChangeDeps {
   syncManifestArchivedEntries?: () => Promise<unknown> | void;
   syncSessionSectionHeaders?: () => void;
   requestSessionListRefresh?: () => void;
-  stopSessionModelRequests?: () => void;
   removeSessionItemCompact?: () => void;
   syncSessionItemCompact?: () => void;
   removeSessionColorEffects?: () => void;
@@ -1853,8 +1852,6 @@ export function runPluginStateChanged(id: string, enabled: boolean, deps: Plugin
     deps.syncSessionSectionHeaders?.();
     if (typeof winRec?.__PI_ENH_RERENDER_SESSIONS__ === "function") (winRec.__PI_ENH_RERENDER_SESSIONS__ as () => void)();
     deps.requestSessionListRefresh?.();
-  } else if (id === "session-model-label") {
-    if (!enabled) deps.stopSessionModelRequests?.();
   } else if (id === "session-item-compact") {
     if (!enabled) deps.removeSessionItemCompact?.();
     else deps.syncSessionItemCompact?.();

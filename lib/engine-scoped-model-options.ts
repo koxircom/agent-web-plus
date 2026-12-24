@@ -29,14 +29,8 @@ export function buildEngineScopedModelOptions(
       .filter((m) => m.provider !== ACP_MODEL_PROVIDER)
       .map((m) => ({ provider: m.provider, modelId: m.id, name: m.name }));
   }
-  return Object.entries(modelNames ?? {})
-    .map(([key, name]) => {
-      const sep = key.indexOf(":");
-      return {
-        provider: sep > 0 ? key.slice(0, sep) : (model?.provider ?? "unknown"),
-        modelId: sep > 0 ? key.slice(sep + 1) : key,
-        name,
-      };
-    })
-    .filter((option) => option.provider !== ACP_MODEL_PROVIDER);
+  // The authoritative enabled-model list arrives from /api/models (enabledModels scope).
+  // Never fall back to bootstrap/cached modelNames: they include disabled models and
+  // caused the menu to flash disabled models for 1-2s before switching to enabled ones.
+  return [];
 }

@@ -23,11 +23,6 @@ import {
   markQueueIdentityRecalled,
   type RecalledPromptRestoration,
 } from "@/lib/queue-recall-client";
-import {
-  addOptimisticSteer,
-  markOptimisticSteerPromoted,
-  removeOptimisticSteer,
-} from "@/lib/optimistic-steer-store";
 
 export interface UseComposerQueueBridgeOptions {
   sessionId: string;
@@ -47,6 +42,7 @@ export interface UseComposerQueueBridgeResult {
   reorder: boolean;
   images: QueuedImage[][];
   tokens: string[];
+  promotedTokens: ReadonlySet<string>;
   statuses?: Array<{ status: string; error?: string }>;
   errorMessage: string | null;
   action: (name: string, index?: number, targetIndex?: number) => Promise<boolean>;
@@ -141,6 +137,7 @@ export function useComposerQueueBridge({
   const [, setRecalledRevision] = useState(0);
   const actionInFlightRef = useRef<{ sessionId: string } | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [promotedTokens, setPromotedTokens] = useState<ReadonlySet<string>>(() => new Set());
 
   const currentSessionIdRef = useRef(sessionId);
   currentSessionIdRef.current = sessionId;
@@ -191,6 +188,26 @@ export function useComposerQueueBridge({
       setBusy(false);
     }
     setErrorMessage(null);
+    setPromotedTokens((prev) => {
+      if (prev.size === 0) return prev;
+      if (state.sessionId !== sessionId) return new Set();
+      // Keep optimistic promoted tokens only while the matching row is still listed as follow-up
+      // awaiting the authoritative steering snapshot from the server.
+      const followUpTokens = new Set<string>();
+      for (let i = 0; i < entriesRef.current.length; i += 1) {
+        if (entriesRef.current[i]?.kind !== "follow-up") continue;
+        const tok = entriesRef.current[i]?.token || (state.signature === signature ? state.tokens[i] : null);
+        if (tok) followUpTokens.add(tok);
+      }
+      if (followUpTokens.size === 0) return new Set();
+      let changed = false;
+      const next = new Set<string>();
+      for (const tok of prev) {
+        if (followUpTokens.has(tok)) next.add(tok);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
 
     const currentEntries = entriesRef.current;
     const currentReqIds = [...entryRequestIdsRef.current];
@@ -351,26 +368,24 @@ export function useComposerQueueBridge({
         } else if (name === "promote") {
           const token = state.tokens[index];
           if (!token) throw new Error("排队消息未绑定或队列状态已变化");
-          const rowEntry = entriesRef.current[index];
-          const reqId = state.requestIds[index] ?? entryRequestIdsRef.current[index] ?? null;
-          const rowImages = state.images[index] ?? [];
-          const optimisticEntry = rowEntry
-            ? addOptimisticSteer({
-                sessionId,
-                token,
-                requestId: reqId,
-                text: rowEntry.text,
-                images: rowImages,
-                timestamp: Date.now(),
-              })
-            : null;
+          // Optimistically upgrade row in-place inside the queue tray (0ms feedback, no fake chat bubble).
+          setPromotedTokens((prev) => {
+            if (prev.has(token)) return prev;
+            const next = new Set(prev);
+            next.add(token);
+            return next;
+          });
           try {
             const ok = await promoteQueuedMessage(sessionId, token);
             if (!ok) throw new Error("转为立即引导失败");
-            if (optimisticEntry) markOptimisticSteerPromoted(sessionId, token);
             return true;
           } catch (promoteErr) {
-            if (optimisticEntry) removeOptimisticSteer(sessionId, token);
+            setPromotedTokens((prev) => {
+              if (!prev.has(token)) return prev;
+              const next = new Set(prev);
+              next.delete(token);
+              return next;
+            });
             throw promoteErr;
           }
         } else if (name === "reorder") {
@@ -499,6 +514,7 @@ export function useComposerQueueBridge({
     reorder: isActionReady && state.reorder,
     images: displayImages,
     tokens: isCurrentSignature ? state.tokens : [],
+    promotedTokens,
     statuses: isCurrentSignature ? state.statuses : undefined,
     errorMessage,
     action,

@@ -3,6 +3,7 @@ import { isAcpSessionId } from "@/lib/execution-engines/acp-session-id";
 import { NextResponse } from "next/server";
 import { listAllSessions } from "@/lib/session-reader";
 import { searchSessionContents, searchSingleSessionContents, type SessionSearchResponse } from "@/lib/session-search";
+import { startSessionSearchIndexWarmup } from "@/lib/session-search-index-warmup";
 import { canUserAccessSession } from "@/lib/web-session-access";
 import { filterSessionsForUser } from "@/lib/web-session-owners";
 import { resolveRequestWebUser } from "@/lib/web-users";
@@ -83,6 +84,11 @@ export async function GET(request: Request) {
     // byte, result, and time caps. A stale catalog can omit sessions created
     // while its background rebuild is pending.
     const allSessions = query && !request.signal.aborted ? await listAllSessions() : [];
+    if (allSessions.length > 0) {
+      // Fire-and-forget: refreshes the persistent index and prunes rows for
+      // sessions deleted/renamed out of the authoritative catalog.
+      startSessionSearchIndexWarmup({ sessions: allSessions, source: "route", reconcile: true });
+    }
     const sessions = webUser?.role === "member" ? filterSessionsForUser(allSessions, webUser) : allSessions;
     return NextResponse.json(await searchSessionContents(sessions, query, request.signal), { headers });
   } catch (error) {

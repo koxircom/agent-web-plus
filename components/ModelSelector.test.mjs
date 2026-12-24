@@ -80,3 +80,67 @@ test("ModelSelector renders aria-expanded=true on initial render when defaultOpe
 
   assert.match(html, /aria-expanded="true"/);
 });
+
+test("ModelSelector grays locked model logos and exposes recovery hints while keeping partial colored", () => {
+  const selectorSrc = readFileSync(new URL("./ModelSelector.tsx", import.meta.url), "utf8");
+  assert.match(selectorSrc, /useModelQuotaLocks/);
+  assert.match(selectorSrc, /exhausted=\{selectedExhausted\}/);
+  assert.match(selectorSrc, /exhausted=\{optionExhausted\}/);
+  assert.match(selectorSrc, /exhausted=\{groupExhausted\}/);
+  assert.match(selectorSrc, /formatQuotaLockHint/);
+  assert.match(selectorSrc, /formatQuotaLockTrailing/);
+
+  const lockedLock = {
+    provider: "workbuddy2api",
+    modelId: "cn:deepseek-v4.1-flash",
+    rawModel: "deepseek-v4.1-flash",
+    realm: "cn",
+    state: "locked",
+    total: 3,
+    servable: 0,
+    locked: 3,
+    unlockAt: new Date(2026, 11, 20, 11, 10, 0).getTime(),
+    fullyUnlockAt: null,
+    reasonCode: 6004,
+  };
+  const partialLock = {
+    ...lockedLock,
+    modelId: "deepseek-v4.1-flash",
+    realm: "global",
+    state: "partial",
+    total: 7,
+    servable: 6,
+    locked: 1,
+    unlockAt: new Date(2026, 11, 20, 11, 28, 0).getTime(),
+  };
+  const lockedHtml = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(ModelSelector, {
+        options: [{ provider: "workbuddy2api", modelId: "cn:deepseek-v4.1-flash", name: "Deepseek-V4.1-Flash" }],
+        value: { provider: "workbuddy2api", modelId: "cn:deepseek-v4.1-flash" },
+        onChange() {},
+        quotaLocks: [lockedLock, partialLock],
+      }),
+    ),
+  );
+  assert.match(lockedHtml, /data-model-logo-exhausted="true"/);
+  assert.match(lockedHtml, /filter:grayscale\(1\)/);
+  assert.match(lockedHtml, /额度已用完 · 预计 (?:\d{2}-\d{2} )?\d{2}:\d{2} 恢复/);
+
+  const partialHtml = renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      null,
+      React.createElement(ModelSelector, {
+        options: [{ provider: "workbuddy2api", modelId: "deepseek-v4.1-flash", name: "Deepseek-V4.1-Flash" }],
+        value: { provider: "workbuddy2api", modelId: "deepseek-v4.1-flash" },
+        onChange() {},
+        quotaLocks: [lockedLock, partialLock],
+      }),
+    ),
+  );
+  assert.doesNotMatch(partialHtml, /data-model-logo-exhausted="true"/);
+  assert.doesNotMatch(partialHtml, /额度已用完/);
+});

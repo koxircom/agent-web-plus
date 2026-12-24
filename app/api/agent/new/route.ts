@@ -4,6 +4,8 @@ import { readExecutionEngineSettings } from "@/lib/execution-engine-settings";
 import { NextResponse } from "next/server";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import { existsSync, mkdirSync, writeFileSync } from "fs";
+import { isRemoteAcpSettings, isWindowsDrivePath } from "@/lib/cwd-os";
+import { readAcpSettings } from "@/lib/execution-engines/acp-settings";
 import { dirname } from "path";
 import { randomUUID } from "crypto";
 import { allowFileRoot } from "@/lib/file-access";
@@ -63,12 +65,13 @@ export async function POST(req: Request) {
       if (connectionId !== undefined) {
         return NextResponse.json({ error: "connectionId 仅支持 Codex" }, { status: 400 });
       }
-      if (!cwd || typeof cwd !== "string" || !existsSync(cwd)) {
+      const remoteWinCwd = process.platform !== "win32" && typeof cwd === "string" && isWindowsDrivePath(cwd) && isRemoteAcpSettings(await readAcpSettings());
+      if (!cwd || typeof cwd !== "string" || (!remoteWinCwd && !existsSync(cwd))) {
         return NextResponse.json({ error: !cwd || typeof cwd !== "string" ? "cwd is required" : `Directory does not exist: ${cwd}` }, { status: 400 });
       }
       const created = await (await import("@/lib/execution-engines/acp-engine")).createAcpSession(cwd, command);
       if (webUser && typeof created.sessionId === "string") recordSessionOwner(created.sessionId, webUser.username);
-      allowFileRoot(cwd);
+      if (!remoteWinCwd) allowFileRoot(cwd);
       invalidateSessionListCache();
       return Response.json(created);
     }
@@ -87,6 +90,14 @@ export async function POST(req: Request) {
     if (!cwd || typeof cwd !== "string") {
       return NextResponse.json({
         error: "cwd is required",
+        ...(commandType === "prompt"
+          ? { code: "prompt_rejected", accepted: false }
+          : {}),
+      }, { status: 400 });
+    }
+    if (process.platform !== "win32" && isWindowsDrivePath(cwd)) {
+      return NextResponse.json({
+        error: `当前执行引擎不支持 Windows 路径：${cwd}`,
         ...(commandType === "prompt"
           ? { code: "prompt_rejected", accepted: false }
           : {}),

@@ -25,7 +25,7 @@ import {
 } from "@/lib/chat-virtual-window";
 import {
   buildEnhancementHistoryState,
-  createEarlierHistoryLoader,
+  createEarlierHistoryLoaderDetailed,
   getEnhancementWindow,
   isEnhancementPluginEnabled,
   registerHistoryViewportBridges,
@@ -634,7 +634,7 @@ export function useChatWindowScrollAndHistory(params: ChatWindowScrollAndHistory
     const win = getEnhancementWindow();
     let bridgeOperation: HistoryLoadOperation | null = null;
     let bridgeLoadFailed = false;
-    const loadEarlier = createEarlierHistoryLoader({
+    const loadEarlierResult = createEarlierHistoryLoaderDetailed({
       isLoading: () => loadingOlderRef.current,
       setLoading: (next) => {
         if (next) {
@@ -692,6 +692,8 @@ export function useChatWindowScrollAndHistory(params: ChatWindowScrollAndHistory
         }
       },
     });
+    const loadEarlier = async (requestedTail?: unknown): Promise<boolean> =>
+      (await loadEarlierResult(requestedTail)) === "loaded";
     return registerHistoryViewportBridges(win, {
       getHistoryState: () => buildEnhancementHistoryState({
         sessionId: session?.id ?? sessionIdRef.current ?? historyBridgeRef.current.sessionId,
@@ -701,6 +703,7 @@ export function useChatWindowScrollAndHistory(params: ChatWindowScrollAndHistory
         oldestEntryId: historyBridgeRef.current.oldestEntryId,
       }),
       loadEarlier,
+      loadEarlierResult,
       prepareHistoryCommit: () => {
         const container = scrollContainerRef.current;
         if (container && isEnhancementPluginEnabled("history-scroll-stability", win)) {

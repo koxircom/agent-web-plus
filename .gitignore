@@ -11,3 +11,11 @@ tmp/
 node_modules
 tsconfig.tsbuildinfo
 scripts/qa/.quality-runs/
+*.key
+test-results/
+.awp-deploy-meta.json
+output/
+*.tsbuildinfo
+coverage/
+.awp-build.lock
+.awp-locks/

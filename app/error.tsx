@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { isChunkLoadError, shouldAutoReloadForChunkError } from "@/lib/chunk-load-recovery";
 
 export default function AppError({
@@ -11,10 +11,12 @@ export default function AppError({
   reset: () => void;
 }) {
   const chunkError = isChunkLoadError(error);
+  const [autoReloading, setAutoReloading] = useState(false);
 
   useEffect(() => {
     if (!chunkError || typeof window === "undefined") return;
     if (shouldAutoReloadForChunkError(window.sessionStorage)) {
+      setAutoReloading(true);
       window.location.reload();
     }
   }, [chunkError]);
@@ -29,71 +31,60 @@ export default function AppError({
     <div
       role="alert"
       style={{
-        minHeight: "100dvh",
         display: "flex",
         alignItems: "center",
-        justifyContent: "center",
-        padding: 24,
-        background: "var(--bg, #0d0d0d)",
+        gap: 12,
+        padding: "10px 14px",
+        margin: "12px auto",
+        maxWidth: 640,
+        borderRadius: 8,
+        border: "1px solid var(--border, rgba(255,255,255,0.12))",
+        background: "var(--bg-panel, #171717)",
         color: "var(--text, #ececec)",
+        fontSize: 13,
+        lineHeight: 1.4,
       }}
     >
-      <div
-        style={{
-          width: "100%",
-          maxWidth: 420,
-          borderRadius: 12,
-          border: "1px solid var(--border, rgba(255,255,255,0.12))",
-          background: "var(--bg-panel, #171717)",
-          padding: "20px 22px",
-          display: "flex",
-          flexDirection: "column",
-          gap: 12,
-        }}
-      >
-        <div style={{ fontSize: 15, fontWeight: 600 }}>
-          {chunkError ? "应用版本已更新" : "页面遇到临时异常"}
-        </div>
-        <div style={{ fontSize: 13, color: "var(--text-muted, #a1a1aa)", lineHeight: 1.5 }}>
-          {chunkError
-            ? "检测到静态资源已切换，请刷新页面载入最新版本。"
-            : error?.message || "渲染状态发生异常，可尝试局部重试或刷新页面。"}
-        </div>
-        <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
-          {!chunkError && (
-            <button
-              type="button"
-              onClick={() => reset()}
-              style={{
-                padding: "7px 14px",
-                borderRadius: 8,
-                border: "1px solid var(--border, rgba(255,255,255,0.14))",
-                background: "transparent",
-                color: "var(--text, #ececec)",
-                fontSize: 13,
-                cursor: "pointer",
-              }}
-            >
-              重试
-            </button>
-          )}
+      <span style={{ flex: 1, minWidth: 0, color: "var(--text-muted, #a1a1aa)" }}>
+        {autoReloading
+          ? "检测到页面版本已更新，正在自动刷新…"
+          : chunkError
+            ? "页面资源已更新或加载失败，可点击重试或刷新页面加载最新版本。"
+            : error?.message || "页面局部渲染异常，可尝试重试或手动刷新。"}
+      </span>
+      <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+        {!autoReloading && (
           <button
             type="button"
-            onClick={handleReload}
+            onClick={() => reset()}
             style={{
-              padding: "7px 14px",
-              borderRadius: 8,
-              border: "none",
-              background: "var(--accent, #ececec)",
-              color: "var(--accent-contrast, #111111)",
-              fontSize: 13,
-              fontWeight: 500,
+              padding: "4px 10px",
+              borderRadius: 6,
+              border: "1px solid var(--border, rgba(255,255,255,0.14))",
+              background: "transparent",
+              color: "var(--text, #ececec)",
+              fontSize: 12,
               cursor: "pointer",
             }}
           >
-            刷新页面
+            重试
           </button>
-        </div>
+        )}
+        <button
+          type="button"
+          onClick={handleReload}
+          style={{
+            padding: "4px 10px",
+            borderRadius: 6,
+            border: "1px solid var(--border, rgba(255,255,255,0.14))",
+            background: "transparent",
+            color: "var(--text-muted, #a1a1aa)",
+            fontSize: 12,
+            cursor: "pointer",
+          }}
+        >
+          {chunkError ? "刷新页面" : "手动刷新"}
+        </button>
       </div>
     </div>
   );

@@ -1491,6 +1491,21 @@ export function createDefaultAwpSubagentExecutor(
       const sessionManager = sdk.SessionManager.create(ctx.workspaceCwd, undefined, {
         parentSession: parent.sessionFile || undefined,
       });
+      try {
+        sessionManager.appendCustomEntry("pi-web:swarm-worker", {
+          version: 1,
+          swarmId: ctx.swarmId,
+          workerId: ctx.worker.id,
+          workerName: ctx.worker.name,
+          role: ctx.worker.role,
+          parentSessionId,
+          parentSessionPath: parent.sessionFile || "",
+          description: ctx.worker.name || ctx.worker.role || "Swarm Worker",
+          createdAt: new Date().toISOString(),
+        });
+      } catch {
+        // Session classification also recognizes the AWP worker prompt prefix.
+      }
       const { session: childSession } = await sdk.createAgentSessionFromServices({
         services,
         sessionManager,

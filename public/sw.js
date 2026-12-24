@@ -26,17 +26,31 @@ self.addEventListener("install", (event) => {
   );
 });
 
+const RETAINED_PREVIOUS_STATIC_CACHES = 2;
+
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
       .keys()
-      .then((keys) =>
-        Promise.all(
+      .then((keys) => {
+        const staticPrefix = `${CACHE_PREFIX}-static-`;
+        const previousStaticKeys = keys.filter(
+          (key) => key.startsWith(staticPrefix) && key !== STATIC_CACHE,
+        );
+        const keepStaticKeys = new Set(
+          previousStaticKeys.slice(-RETAINED_PREVIOUS_STATIC_CACHES),
+        );
+        return Promise.all(
           keys
-            .filter((key) => key.startsWith(`${CACHE_PREFIX}-`) && key !== STATIC_CACHE)
+            .filter(
+              (key) =>
+                key.startsWith(`${CACHE_PREFIX}-`) &&
+                key !== STATIC_CACHE &&
+                !keepStaticKeys.has(key),
+            )
             .map((key) => caches.delete(key)),
-        ),
-      )
+        );
+      })
       .then(() => self.clients.claim()),
   );
 });
@@ -158,7 +172,7 @@ async function cacheFirst(request) {
   if (cached) return cached;
 
   const response = await fetchWithTimeout(request, ASSET_TIMEOUT_MS);
-  if (response.ok && response.type === "basic") {
+  if (response.ok && response.status === 200 && response.type === "basic") {
     const cache = await caches.open(STATIC_CACHE);
     await cache.put(request, response.clone());
   }

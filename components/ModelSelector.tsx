@@ -7,6 +7,14 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { useLiquidGlassMenu } from "@/hooks/useLiquidGlassMenu";
 import { composerModelLabel } from "@/lib/composer-model-label";
 import { resolveProviderGroupBrand } from "@/lib/model-brand";
+import {
+  findModelQuotaLock,
+  formatQuotaLockHint,
+  formatQuotaLockTrailing,
+  isModelQuotaExhausted,
+  type ModelQuotaLockItem,
+} from "@/lib/model-quota-locks";
+import { useModelQuotaLocks } from "@/hooks/useModelQuotaLocks";
 import { ModelLogo } from "./ModelLogo";
 
 export interface ModelSelectorOption {
@@ -47,6 +55,7 @@ interface ModelSelectorProps {
   compactMenu?: boolean;
   defaultOpen?: boolean;
   initialAnchorRect?: ModelSelectorAnchorRect | null;
+  quotaLocks?: ModelQuotaLockItem[];
 }
 
 const MODEL_FILTER_THRESHOLD = 8;
@@ -109,8 +118,11 @@ export function ModelSelector({
   compactMenu = false,
   defaultOpen = false,
   initialAnchorRect = null,
+  quotaLocks,
 }: ModelSelectorProps) {
   const { t } = useI18n();
+  const quotaState = useModelQuotaLocks();
+  const activeQuotaLocks = quotaLocks ?? quotaState.locks;
   const isMobile = useIsMobile();
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -138,12 +150,21 @@ export function ModelSelector({
     ? selectedOption?.name ?? value.modelId
     : emptyLabel ?? (loading ? "加载模型…" : sortedOptions.length > 0 ? t("chat.selectModel") : t("chat.noAvailableModels")));
   const currentName = variant === "toolbar" && value && !selectedLabel ? composerModelLabel(rawName) : rawName;
+  const nowMs = Date.now();
+  const selectedLock = findModelQuotaLock(activeQuotaLocks, value?.provider, value?.modelId);
+  const selectedExhausted = isModelQuotaExhausted(selectedLock);
+  const selectedLockHint = selectedExhausted && selectedLock ? formatQuotaLockHint(selectedLock, nowMs) : null;
 
   useEffect(() => {
     if (!locked) return;
     setOpen(false);
     setFilter("");
   }, [locked]);
+
+  useEffect(() => {
+    if (!open || quotaLocks !== undefined) return;
+    void quotaState.refresh(false);
+  }, [open, quotaLocks, quotaState.refresh]);
 
   useLayoutEffect(() => {
     if (!open || anchorRect) return;
@@ -275,7 +296,7 @@ export function ModelSelector({
         aria-expanded={open}
         aria-busy={busy || undefined}
         disabled={locked}
-        title={busy ? t("chat.switchingModel") : title ?? (locked ? rawName : variant === "toolbar" && value && rawName !== currentName ? rawName : sortedOptions.length > 0 || onClear ? t("chat.changeModel") : t("chat.noAvailableModels"))}
+        title={busy ? t("chat.switchingModel") : selectedLockHint ?? (title ?? (locked ? rawName : variant === "toolbar" && value && rawName !== currentName ? rawName : sortedOptions.length > 0 || onClear ? t("chat.changeModel") : t("chat.noAvailableModels")))}
         style={buttonStyle}
         onClick={(event) => {
           const rect = event.currentTarget.getBoundingClientRect();
@@ -310,6 +331,7 @@ export function ModelSelector({
             modelId={value?.modelId}
             name={value ? selectedOption?.name ?? currentName : undefined}
             size={14}
+            exhausted={selectedExhausted}
           />
         ))}
         <span style={{ flex: "var(--model-selector-label-flex, 1)", minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", lineHeight: 1.45 }}>{renderLabel?.(currentName, value?.modelId) ?? currentName}</span>
@@ -414,27 +436,42 @@ export function ModelSelector({
               ) : modelsByProvider.map((group, index) => {
                 const groupBrand = showIcon ? resolveProviderGroupBrand(group.provider, group.options) : null;
                 const showGroupHeader = modelsByProvider.length > 1 || (showIcon && !compactMenu && group.provider !== "unknown");
+                const providerOptions = options.filter((option) => option.provider === group.provider);
+                const groupExhausted = group.provider === "workbuddy2api"
+                  && providerOptions.length > 0
+                  && providerOptions.every((option) => isModelQuotaExhausted(findModelQuotaLock(activeQuotaLocks, option.provider, option.modelId)));
                 return (
                 <div key={group.provider} data-model-provider-group={group.provider}>
                   {showGroupHeader && (
                     <div data-model-provider-header={group.provider} style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 12px 4px", borderTop: index > 0 || onClear ? "1px solid var(--ow-border, var(--border))" : "none", color: "var(--text-dim)", fontSize: 10.5, fontWeight: 600, letterSpacing: "0.04em", textTransform: "uppercase" }}>
-                      {groupBrand && <ModelLogo brand={groupBrand} size={11} />}
+                      {groupBrand && <ModelLogo brand={groupBrand} size={11} exhausted={groupExhausted} />}
                       <span>{group.provider}</span>
                     </div>
                   )}
-                  {group.options.map((option) => (
-                    <ModelOptionButton
-                      key={`${option.provider}:${option.modelId}`}
-                      active={option.modelId === value?.modelId && option.provider === value?.provider}
-                      disabled={option.disabled}
-                      compact={compactMenu}
-                      label={option.name}
-                      icon={showIcon ? <ModelLogo provider={option.provider} modelId={option.modelId} name={option.name} size={14} /> : undefined}
-                      onClick={() => choose(option)}
-                    >
-                      {(renderOptionLabel ?? renderLabel)?.(option.name, option.modelId)}
-                    </ModelOptionButton>
-                  ))}
+                  {group.options.map((option) => {
+                    const optionLock = findModelQuotaLock(activeQuotaLocks, option.provider, option.modelId);
+                    const optionExhausted = isModelQuotaExhausted(optionLock);
+                    const optionHint = optionLock ? formatQuotaLockHint(optionLock, nowMs) : null;
+                    const optionTrailing = optionLock ? formatQuotaLockTrailing(optionLock, nowMs) : null;
+                    return (
+                      <ModelOptionButton
+                        key={`${option.provider}:${option.modelId}`}
+                        active={option.modelId === value?.modelId && option.provider === value?.provider}
+                        disabled={option.disabled}
+                        compact={compactMenu}
+                        label={option.name}
+                        title={optionHint ?? option.name}
+                        dimmed={optionExhausted}
+                        trailing={optionTrailing ? (
+                          <span style={{ flexShrink: 0, fontSize: 10.5, color: "var(--text-dim)", whiteSpace: "nowrap" }}>{optionTrailing}</span>
+                        ) : undefined}
+                        icon={showIcon ? <ModelLogo provider={option.provider} modelId={option.modelId} name={option.name} size={14} exhausted={optionExhausted} /> : undefined}
+                        onClick={() => choose(option)}
+                      >
+                        {(renderOptionLabel ?? renderLabel)?.(option.name, option.modelId)}
+                      </ModelOptionButton>
+                    );
+                  })}
                 </div>
                 );
               })}
@@ -447,8 +484,9 @@ export function ModelSelector({
   );
 }
 
-function ModelOptionButton({ active, disabled = false, compact = false, label, icon, children, onClick }: { active: boolean; disabled?: boolean; compact?: boolean; label: string; icon?: ReactNode; children?: ReactNode; onClick: () => void }) {
+function ModelOptionButton({ active, disabled = false, compact = false, label, icon, children, trailing, title, dimmed = false, onClick }: { active: boolean; disabled?: boolean; compact?: boolean; label: string; icon?: ReactNode; children?: ReactNode; trailing?: ReactNode; title?: string; dimmed?: boolean; onClick: () => void }) {
   const activeColor = compact ? "var(--pi-brand-fg, var(--text))" : "var(--text)";
+  const restingColor = disabled || dimmed ? "var(--text-dim)" : "var(--text-muted)";
   return (
     <button
       type="button"
@@ -456,13 +494,15 @@ function ModelOptionButton({ active, disabled = false, compact = false, label, i
       aria-selected={active}
       aria-disabled={disabled || undefined}
       disabled={disabled}
+      title={title ?? label}
       onClick={onClick}
-      style={{ display: "flex", alignItems: "center", gap: compact ? 7 : 8, width: "calc(100% - 8px)", margin: "1px 4px", padding: compact ? "5px 8px" : "7px 9px", border: "none", borderRadius: compact ? 7 : 8, background: active ? "var(--ow-menu-selected, var(--ow-hover, var(--bg-hover)))" : "none", color: active ? activeColor : disabled ? "var(--text-dim)" : "var(--text-muted)", cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.55 : 1, fontSize: 12, fontWeight: active ? 600 : 450, textAlign: "left", whiteSpace: "nowrap", transition: "background-color 130ms ease, color 130ms ease" }}
+      style={{ display: "flex", alignItems: "center", gap: compact ? 7 : 8, width: "calc(100% - 8px)", margin: "1px 4px", padding: compact ? "5px 8px" : "7px 9px", border: "none", borderRadius: compact ? 7 : 8, background: active ? "var(--ow-menu-selected, var(--ow-hover, var(--bg-hover)))" : "none", color: active ? activeColor : restingColor, cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.55 : 1, fontSize: 12, fontWeight: active ? 600 : 450, textAlign: "left", whiteSpace: "nowrap", transition: "background-color 130ms ease, color 130ms ease" }}
       onMouseEnter={(event) => { if (!active && !disabled) { event.currentTarget.style.background = "var(--ow-hover, var(--bg-hover))"; event.currentTarget.style.color = activeColor; } }}
-      onMouseLeave={(event) => { if (!active && !disabled) { event.currentTarget.style.background = "none"; event.currentTarget.style.color = "var(--text-muted)"; } }}
+      onMouseLeave={(event) => { if (!active && !disabled) { event.currentTarget.style.background = "none"; event.currentTarget.style.color = restingColor; } }}
     >
       {icon}
-      <span title={label} style={{ flex: 1, display: compact ? "inline-flex" : undefined, alignItems: compact ? "center" : undefined, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{children ?? label}</span>
+      <span title={title ?? label} style={{ flex: 1, display: compact ? "inline-flex" : undefined, alignItems: compact ? "center" : undefined, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>{children ?? label}</span>
+      {trailing}
       {active
         ? <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke={activeColor} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true"><polyline points="1.5 5 4 7.5 8.5 2.5" /></svg>
         : <span style={{ width: 10, flexShrink: 0 }} />}

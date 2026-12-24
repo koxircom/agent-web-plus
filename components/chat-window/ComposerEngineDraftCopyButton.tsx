@@ -167,6 +167,11 @@ export function ComposerEngineDraftCopyButton({
 
   const ariaLabel = isEn ? "Copy input from another engine" : "从其他执行器复制输入内容";
 
+  // Nothing to copy from the other engines: keep the compact composer context
+  // bar free of a permanently disabled, meaningless icon. The trigger appears
+  // only when another engine actually has draft input to offer.
+  if (disabled) return null;
+
   return (
     <div
       className={`chat-new-session-context-chip is-interactive${disabled ? " is-disabled" : ""}`}

@@ -14,6 +14,15 @@ import type { FileLinkTarget } from "@/lib/file-links";
 import { buildAtMentionText, buildFileAtMentionsText, buildFileLineMentionText } from "@/lib/file-fuzzy";
 import { dropDeletedFileTabs, openFileTab, retargetFileTabId, retargetFileTabs, saveFileViewerState, updateKeptFileTabIds } from "../file-tab-state";
 import { orderPanelTabs } from "@/lib/panel-tab-order";
+import {
+  isWorkPanelTabId,
+  nextActiveTabAfterClose,
+  PHONE_SCREEN_WORK_TAB_ID,
+  SUBAGENTS_WORK_TAB_ID,
+  SWARM_WORK_TAB_ID,
+  workPanelKindOfTab,
+  type WorkPanelKind,
+} from "@/lib/live-work-tabs";
 import type { Tab } from "../TabBar";
 import { newTerminalTab, restoreTerminalTabs, TERMINAL_TABS_KEY, type TerminalTab } from "../terminal-tab-state";
 import type { FileViewerState } from "@/lib/file-viewer-state";
@@ -25,9 +34,12 @@ import { codexSessionConnectionId, TOOL_SAFETY_ORDER, type ToolSafetyMode } from
 
 export function useAppShellFileAndTrustOps(params: {
   isMobile: boolean;
+  locale: string;
   piExecutionReady: boolean;
   initialSafetyPolicyMode?: ToolSafetyMode;
   activeExecutionEngine: "pi" | "codex" | "acp";
+  /** False for unrelated sessions with no associated subagents: prevents opening/preserving the subagent work tab. */
+  hasSubagentWorkScope?: boolean;
   selectedCodexConnectionId: string | null;
   selectedSession: SessionInfo | null;
   selectedSessionIdRef: React.MutableRefObject<string | null>;
@@ -57,12 +69,15 @@ export function useAppShellFileAndTrustOps(params: {
   advanceNavigationIntent: () => number;
   invalidateWorkspaceRestore: () => void;
   hydrateSelectedSessionRef: React.MutableRefObject<(sessionId: string, intent?: number, providedSession?: SessionInfo) => void>;
+  onPhoneWorkTabClosed?: () => void;
 }) {
   const {
     isMobile,
+    locale,
     piExecutionReady,
     initialSafetyPolicyMode,
     activeExecutionEngine,
+    hasSubagentWorkScope,
     selectedCodexConnectionId,
     selectedSession,
     selectedSessionIdRef,
@@ -92,6 +107,7 @@ export function useAppShellFileAndTrustOps(params: {
     advanceNavigationIntent,
     invalidateWorkspaceRestore,
     hydrateSelectedSessionRef,
+    onPhoneWorkTabClosed,
   } = params;
 
   const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
@@ -124,6 +140,17 @@ export function useAppShellFileAndTrustOps(params: {
   }, [effectiveKeptFileTabIds, fileTabs]);
   const [terminalTabs, setTerminalTabs] = useState<TerminalTab[]>([]);
   const [terminalsRestored, setTerminalsRestored] = useState(false);
+  const [swarmWorkTabOpen, setSwarmWorkTabOpen] = useState(false);
+  const [swarmWorkTabInitialId, setSwarmWorkTabInitialId] = useState<string | null>(null);
+  const [swarmWorkTabInitialCreate, setSwarmWorkTabInitialCreate] = useState(false);
+  const [swarmWorkTabCreateSeq, setSwarmWorkTabCreateSeq] = useState(0);
+  const [subagentsWorkTabOpen, setSubagentsWorkTabOpen] = useState(false);
+  const [phoneWorkTabOpen, setPhoneWorkTabOpen] = useState(false);
+  const workTabIds = useMemo(() => [
+    ...(swarmWorkTabOpen ? [SWARM_WORK_TAB_ID] : []),
+    ...(subagentsWorkTabOpen ? [SUBAGENTS_WORK_TAB_ID] : []),
+    ...(phoneWorkTabOpen ? [PHONE_SCREEN_WORK_TAB_ID] : []),
+  ], [swarmWorkTabOpen, subagentsWorkTabOpen, phoneWorkTabOpen]);
 
   // Scope right-side file viewer panel tabs & open state per sessionId so switching
   // sessions never leaks Session A's stale open files into Session B.
@@ -146,9 +173,17 @@ export function useAppShellFileAndTrustOps(params: {
   useEffect(() => {
     const prevKey = prevPanelScopeKeyRef.current;
     if (prevKey === currentPanelScopeKey) return;
+    const prevActiveId = latestFilePanelStateRef.current.activeFileTabId;
+    // 手机投屏严格手动：切换会话时不保留、不复用、不自动重开手机面板。
+    if (phoneWorkTabOpen || prevActiveId === PHONE_SCREEN_WORK_TAB_ID) {
+      setPhoneWorkTabOpen(false);
+    }
+    const preserveWorkTab = isWorkPanelTabId(prevActiveId)
+      && ((prevActiveId === SWARM_WORK_TAB_ID && swarmWorkTabOpen)
+        || (prevActiveId === SUBAGENTS_WORK_TAB_ID && subagentsWorkTabOpen && hasSubagentWorkScope !== false));
     sessionFilePanelMapRef.current[prevKey] = {
       fileTabs: latestFilePanelStateRef.current.fileTabs,
-      activeFileTabId: latestFilePanelStateRef.current.activeFileTabId,
+      activeFileTabId: isWorkPanelTabId(prevActiveId) ? null : prevActiveId,
       keptFileTabIds: latestFilePanelStateRef.current.keptFileTabIds,
       rightPanelOpen: latestFilePanelStateRef.current.rightPanelOpen,
     };
@@ -156,16 +191,34 @@ export function useAppShellFileAndTrustOps(params: {
     const saved = sessionFilePanelMapRef.current[currentPanelScopeKey];
     if (saved) {
       setFileTabs(saved.fileTabs);
-      setActiveFileTabId(saved.activeFileTabId);
       setKeptFileTabIds(saved.keptFileTabIds);
-      setRightPanelOpen(saved.rightPanelOpen);
+      if (preserveWorkTab) {
+        setActiveFileTabId(prevActiveId);
+        setRightPanelOpen(true);
+      } else {
+        const savedActive = saved.activeFileTabId === PHONE_SCREEN_WORK_TAB_ID ? null : saved.activeFileTabId;
+        setActiveFileTabId(savedActive);
+        setRightPanelOpen(Boolean(saved.rightPanelOpen && savedActive));
+      }
     } else {
       setFileTabs([]);
-      setActiveFileTabId(null);
       setKeptFileTabIds([]);
-      setRightPanelOpen(false);
+      if (preserveWorkTab) {
+        setActiveFileTabId(prevActiveId);
+        setRightPanelOpen(true);
+      } else {
+        setActiveFileTabId(null);
+        setRightPanelOpen(false);
+      }
     }
-  }, [currentPanelScopeKey, setRightPanelOpen]);
+  }, [currentPanelScopeKey, hasSubagentWorkScope, phoneWorkTabOpen, setRightPanelOpen, swarmWorkTabOpen, subagentsWorkTabOpen]);
+
+  // 隐藏右侧面板即收起手机工作标签，避免残留 open 状态在下次切换会话时自动重开。
+  useEffect(() => {
+    if (rightPanelOpen || !phoneWorkTabOpen) return;
+    setPhoneWorkTabOpen(false);
+    setActiveFileTabId((cur) => (cur === PHONE_SCREEN_WORK_TAB_ID ? null : cur));
+  }, [rightPanelOpen, phoneWorkTabOpen]);
 
   useEffect(() => {
     try {
@@ -184,7 +237,7 @@ export function useAppShellFileAndTrustOps(params: {
     try {
       window.sessionStorage.setItem(TERMINAL_TABS_KEY, JSON.stringify({
         tabs: terminalTabs.map(({ id, cwd }) => ({ id, cwd })),
-        activeId: activeFileTabId,
+        activeId: isWorkPanelTabId(activeFileTabId) ? null : activeFileTabId,
         open: rightPanelOpen,
       }));
     } catch { /* storage is optional */ }
@@ -217,13 +270,25 @@ export function useAppShellFileAndTrustOps(params: {
   }, [isMobile]);
 
   const [panelTabOrder, setPanelTabOrder] = useState<string[]>([]);
+  const zhLabel = locale.toLowerCase().startsWith("zh");
+  const workPanelTabs: Tab[] = useMemo(() => [
+    ...(swarmWorkTabOpen
+      ? [{ id: SWARM_WORK_TAB_ID, label: zhLabel ? "协作看板" : "Swarm", filePath: "", kind: "swarm" as const }]
+      : []),
+    ...(subagentsWorkTabOpen
+      ? [{ id: SUBAGENTS_WORK_TAB_ID, label: zhLabel ? "子代理" : "Subagents", filePath: "", kind: "subagents" as const }]
+      : []),
+    ...(phoneWorkTabOpen
+      ? [{ id: PHONE_SCREEN_WORK_TAB_ID, label: zhLabel ? "手机" : "Phone", filePath: "", kind: "phone" as const }]
+      : []),
+  ], [swarmWorkTabOpen, subagentsWorkTabOpen, phoneWorkTabOpen, zhLabel]);
   const panelTabs: Tab[] = orderPanelTabs([...fileTabs, ...((piExecutionReady || activeExecutionEngine === "acp") ? terminalTabs.map((tab) => ({
     id: tab.id,
     label: getFileName(tab.cwd) || tab.cwd,
     filePath: tab.cwd,
     kind: "terminal" as const,
     closing: Boolean(tab.closing),
-  })) : [])], panelTabOrder);
+  })) : []), ...workPanelTabs], panelTabOrder);
   const panelTabIds = panelTabs.map((tab) => tab.id).join("\n");
   useEffect(() => {
     const open = new Set(panelTabIds.split("\n"));
@@ -309,11 +374,11 @@ export function useAppShellFileAndTrustOps(params: {
       setKeptFileTabIds((ids) => ids.filter((id) => remaining.some((tab) => tab.id === id)));
       setActiveFileTabId((id) => {
         if (!id || remaining.some((tab) => tab.id === id) || !id.startsWith("file:")) return id;
-        return remaining.at(-1)?.id ?? terminalTabs.at(-1)?.id ?? null;
+        return remaining.at(-1)?.id ?? terminalTabs.at(-1)?.id ?? workTabIds.at(-1) ?? null;
       });
-      if (remaining.length === 0 && terminalTabs.length === 0) setRightPanelOpen(false);
+      if (remaining.length === 0 && terminalTabs.length === 0 && workTabIds.length === 0) setRightPanelOpen(false);
     }
-  }, [fileTabs, terminalTabs]);
+  }, [fileTabs, terminalTabs, workTabIds]);
 
   const handleOpenLinkedFile = useCallback((filePath: string, page?: number | FileLinkTarget) => {
     handleOpenFile(filePath, getFileName(filePath), {
@@ -342,27 +407,104 @@ export function useAppShellFileAndTrustOps(params: {
     const replacement = tab.closing === "restart" ? newTerminalTab(tab.cwd) : null;
     const remaining = terminalTabs.filter((item) => item.id !== tab.id);
     setTerminalTabs((tabs) => tabs.flatMap((item) => item.id !== tab.id ? [item] : replacement ? [replacement] : []));
-    setActiveFileTabId((current) => current !== tab.id ? current : replacement?.id ?? remaining.at(-1)?.id ?? fileTabs.at(-1)?.id ?? null);
-    if (!replacement && !remaining.length && !fileTabs.length) setRightPanelOpen(false);
+    setActiveFileTabId((current) => current !== tab.id ? current : replacement?.id ?? remaining.at(-1)?.id ?? fileTabs.at(-1)?.id ?? workTabIds.at(-1) ?? null);
+    if (!replacement && !remaining.length && !fileTabs.length && workTabIds.length === 0) setRightPanelOpen(false);
   };
+
+  const openSwarmWorkTab = useCallback((swarmId?: string | null, options?: { openCreate?: boolean }) => {
+    setSwarmWorkTabInitialId(swarmId ?? null);
+    if (options?.openCreate) {
+      setSwarmWorkTabInitialCreate(true);
+      setSwarmWorkTabCreateSeq((seq) => seq + 1);
+    } else {
+      setSwarmWorkTabInitialCreate(false);
+    }
+    setSwarmWorkTabOpen(true);
+    setActiveFileTabId(SWARM_WORK_TAB_ID);
+    setRightPanelOpen(true);
+    setActiveTopPanel(null);
+    setMobileToolbarMoreOpen(false);
+    if (isMobile) {
+      setSidebarOpen(false);
+      setMobileNavigationOpen(false);
+    }
+  }, [isMobile, setActiveTopPanel, setMobileNavigationOpen, setMobileToolbarMoreOpen, setRightPanelOpen, setSidebarOpen]);
+
+  const openSubagentsWorkTab = useCallback(() => {
+    if (hasSubagentWorkScope === false) return;
+    setSubagentsWorkTabOpen(true);
+    setActiveFileTabId(SUBAGENTS_WORK_TAB_ID);
+    setRightPanelOpen(true);
+    setActiveTopPanel(null);
+    setMobileToolbarMoreOpen(false);
+    if (isMobile) {
+      setSidebarOpen(false);
+      setMobileNavigationOpen(false);
+    }
+  }, [hasSubagentWorkScope, isMobile, setActiveTopPanel, setMobileNavigationOpen, setMobileToolbarMoreOpen, setRightPanelOpen, setSidebarOpen]);
+
+  const openPhoneWorkTab = useCallback(() => {
+    setPhoneWorkTabOpen(true);
+    setActiveFileTabId(PHONE_SCREEN_WORK_TAB_ID);
+    setRightPanelOpen(true);
+    setActiveTopPanel(null);
+    setMobileToolbarMoreOpen(false);
+    if (isMobile) {
+      setSidebarOpen(false);
+      setMobileNavigationOpen(false);
+    }
+  }, [isMobile, setActiveTopPanel, setMobileNavigationOpen, setMobileToolbarMoreOpen, setRightPanelOpen, setSidebarOpen]);
+
+  const closeWorkTab = useCallback((kind: WorkPanelKind) => {
+    const closingId = kind === "swarm"
+      ? SWARM_WORK_TAB_ID
+      : kind === "phone"
+        ? PHONE_SCREEN_WORK_TAB_ID
+        : SUBAGENTS_WORK_TAB_ID;
+    if (kind === "swarm") {
+      setSwarmWorkTabOpen(false);
+      setSwarmWorkTabInitialId(null);
+      setSwarmWorkTabInitialCreate(false);
+    } else if (kind === "phone") {
+      setPhoneWorkTabOpen(false);
+      onPhoneWorkTabClosed?.();
+    } else {
+      setSubagentsWorkTabOpen(false);
+    }
+    const visibleTerminalIds = (activeExecutionEngine === "codex" ? [] : terminalTabs).map((tab) => tab.id);
+    const fileTabIds = fileTabs.map((tab) => tab.id);
+    const remainingWorkIds = workTabIds.filter((id) => id !== closingId);
+    if (remainingWorkIds.length === 0 && fileTabIds.length === 0 && visibleTerminalIds.length === 0) {
+      setRightPanelOpen(false);
+    }
+    setActiveFileTabId((cur) => {
+      if (cur !== closingId) return cur;
+      return nextActiveTabAfterClose({ closingId, fileTabIds, terminalTabIds: visibleTerminalIds, workTabIds: workTabIds });
+    });
+  }, [activeExecutionEngine, fileTabs, terminalTabs, workTabIds, setRightPanelOpen]);
 
   const handleCloseFileTab = useCallback((tabId: string) => {
     if (terminalTabs.some((tab) => tab.id === tabId)) {
       setTerminalTabs((tabs) => tabs.map((tab) => tab.id === tabId && !tab.closing ? { ...tab, closing: "close" } : tab));
       return;
     }
+    if (isWorkPanelTabId(tabId)) {
+      const kind = workPanelKindOfTab(tabId);
+      if (kind) closeWorkTab(kind);
+      return;
+    }
     const visibleTerminalTabs = activeExecutionEngine === "codex" ? [] : terminalTabs;
     setFileTabs((prev) => {
       const next = prev.filter((t) => t.id !== tabId);
-      if (next.length === 0 && visibleTerminalTabs.length === 0) setRightPanelOpen(false);
+      if (next.length === 0 && visibleTerminalTabs.length === 0 && workTabIds.length === 0) setRightPanelOpen(false);
       return next;
     });
     setActiveFileTabId((cur) => {
       if (cur !== tabId) return cur;
       const remaining = fileTabs.filter((t) => t.id !== tabId);
-      return remaining.at(-1)?.id ?? visibleTerminalTabs.at(-1)?.id ?? null;
+      return remaining.at(-1)?.id ?? visibleTerminalTabs.at(-1)?.id ?? workTabIds.at(-1) ?? null;
     });
-  }, [activeExecutionEngine, fileTabs, terminalTabs, setRightPanelOpen]);
+  }, [activeExecutionEngine, closeWorkTab, fileTabs, terminalTabs, workTabIds, setRightPanelOpen]);
 
   const ensureSwarmSessionPromiseRef = useRef<Promise<string | null> | null>(null);
   const ensureActiveSessionForSwarm = useCallback(async (): Promise<string | null> => {
@@ -696,6 +838,17 @@ export function useAppShellFileAndTrustOps(params: {
     handleOpenTerminal,
     handleTerminalClosed,
     handleCloseFileTab,
+    openSwarmWorkTab,
+    openSubagentsWorkTab,
+    openPhoneWorkTab,
+    closeWorkTab,
+    swarmWorkTabOpen,
+    swarmWorkTabInitialId,
+    swarmWorkTabInitialCreate,
+    swarmWorkTabCreateSeq,
+    subagentsWorkTabOpen,
+    phoneWorkTabOpen,
+    workTabIds,
     ensureActiveSessionForSwarm,
     handleTrustProject,
     openProjectTrustDialog,

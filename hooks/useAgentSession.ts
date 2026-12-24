@@ -170,14 +170,16 @@ function isSessionDeletedFailure(error: unknown): boolean {
   return record.status === 410 || record.code === "session_deleted";
 }
 
-export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDeleted?: (sessionId: string) => void }) {
+export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDeleted?: (sessionId: string) => void; onPendingSessionRejected?: (sessionId: string) => void }) {
   const {
-    session, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionDeleted, onSessionForked,
+    session, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionDeleted, onPendingSessionRejected, onSessionForked,
     modelsRefreshKey, onBranchDataChange, onDebugSnapshotReaderChange, onSessionStatsPanelOpen,
     onOpenSettings,
   } = opts;
   const onSessionDeletedRef = useRef(onSessionDeleted);
   onSessionDeletedRef.current = onSessionDeleted;
+  const onPendingSessionRejectedRef = useRef(onPendingSessionRejected);
+  onPendingSessionRejectedRef.current = onPendingSessionRejected;
   const executionEngine = resolveExecutionEngine(opts.executionEngine, "pi", session?.id);
   const connectionId = opts.connectionId;
 
@@ -1062,26 +1064,38 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
         }
         if (modelStateFresh) syncLiveModel(liveState, sid);
         if (liveState) {
-          const persistedAcpCtx = executionEngine === "acp" ? dataRef.current?.usage?.contextUsage ?? null : null;
-          const hasPersistedAcpCtx = Boolean(persistedAcpCtx && persistedAcpCtx.tokens != null);
+          const persistedCtx = executionEngine !== "codex" ? dataRef.current?.usage?.contextUsage ?? null : null;
+          const hasPersistedCtx = Boolean(persistedCtx && (persistedCtx.tokens != null || persistedCtx.postCompaction));
+          let effectiveCtx = liveState.contextUsage;
           if (liveState.contextUsage !== undefined) {
-            if (liveState.contextUsage?.tokens != null || !hasPersistedAcpCtx) {
-              setContextUsage(liveState.contextUsage ?? null);
+            const liveCtx = liveState.contextUsage ?? null;
+            if (liveCtx?.tokens != null || liveCtx?.postCompaction || !hasPersistedCtx) {
+              effectiveCtx = liveCtx;
+              setContextUsage(liveCtx);
+            } else {
+              effectiveCtx = persistedCtx;
+              setContextUsage(persistedCtx);
             }
-          } else if (executionEngine !== "codex" && !hasPersistedAcpCtx) {
-            setContextUsage(null);
+          } else if (executionEngine !== "codex") {
+            if (hasPersistedCtx) {
+              effectiveCtx = persistedCtx;
+              setContextUsage(persistedCtx);
+            } else {
+              effectiveCtx = null;
+              setContextUsage(null);
+            }
           }
           if (executionEngine !== "codex") {
-            const resolvedTokens = liveState.contextUsage?.tokens ?? (hasPersistedAcpCtx ? persistedAcpCtx!.tokens : null);
+            const resolvedTokens = effectiveCtx?.tokens ?? null;
             setContextUsageUnavailable(resolvedTokens == null
               ? {
                   sessionId: sid,
                   engine: executionEngine,
                   reason: executionEngine === "acp"
                     ? "Antigravity 运行态暂未提供上下文窗口占用。"
-                    : liveState.contextUsage?.postCompaction
-                      ? formatPostCompactionContextReason(liveState.contextUsage.compactedFromTokens)
-                      : liveState.contextUsage
+                    : effectiveCtx?.postCompaction
+                      ? formatPostCompactionContextReason(effectiveCtx.compactedFromTokens)
+                      : effectiveCtx
                         ? "运行态没有可用的最近模型用量记录，当前占用 Token 数未知。"
                         : "Pi 运行态未提供上下文占用或上限，当前无法确定。",
                 }
@@ -1099,9 +1113,9 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
         } else if (!agentState.running) {
           if (modelStateFresh) setQueuedMessages({ steering: [], followUp: [] });
           if (executionEngine !== "codex" && agentState.runtimeAlive === false) {
-            const persistedAcpCtx = executionEngine === "acp" ? dataRef.current?.usage?.contextUsage ?? null : null;
-            if (persistedAcpCtx && persistedAcpCtx.tokens != null) {
-              setContextUsage(persistedAcpCtx);
+            const persistedCtx = dataRef.current?.usage?.contextUsage ?? null;
+            if (persistedCtx && (persistedCtx.tokens != null || persistedCtx.postCompaction)) {
+              setContextUsage(persistedCtx);
               setContextUsageUnavailable(null);
             } else {
               setContextUsage(null);
@@ -1119,8 +1133,9 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
       } catch (e) {
         if (isCurrentRead(stateDeadline.signal) && !stateDeadline.callerAborted()) setQueueSyncStatus(current => current === "ready" ? current : "error");
         if (!stateDeadline.callerAborted()) {
-          const persistedAcpCtx = executionEngine === "acp" ? dataRef.current?.usage?.contextUsage ?? null : null;
-          if (executionEngine !== "codex" && isCurrentRead(stateDeadline.signal) && !(persistedAcpCtx && persistedAcpCtx.tokens != null)) {
+          const persistedCtx = executionEngine !== "codex" ? dataRef.current?.usage?.contextUsage ?? null : null;
+          const hasPersistedCtx = Boolean(persistedCtx && (persistedCtx.tokens != null || persistedCtx.postCompaction));
+          if (executionEngine !== "codex" && isCurrentRead(stateDeadline.signal) && !hasPersistedCtx) {
             setContextUsageUnavailable({
               sessionId: sid,
               engine: executionEngine,
@@ -1672,6 +1687,7 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
       newSessionDraftKey,
       newSessionCwd,
       onSessionSubmissionChange,
+      onPendingSessionRejected: (sid) => onPendingSessionRejectedRef.current?.(sid),
       sessionIdRef,
       promptRunIdRef,
       cancelEventStreamGrace,
@@ -1956,6 +1972,7 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
     recoverableSubmissions,
     observePersistedDelivery,
     markInitialCheckSettled,
+    markCancelledObserved,
   } = usePendingSubmissionRecovery({
     currentPromptSessionId,
     sessionIdRef,
@@ -1979,8 +1996,11 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
         sessionHookMountedRef,
         mountTimeMs: mountTimeRef.current,
         isNew,
+        isPendingLocalOnly,
         newSessionDraftKey,
+        onPendingSessionRejected: (sid) => onPendingSessionRejectedRef.current?.(sid),
         observePersistedDelivery,
+        onCancelledObserved: markCancelledObserved,
         restoreRejectedIdentity,
         handleRestoreRecall,
         maintainEventsConnected,
@@ -2024,11 +2044,21 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
         onSessionDeletedRef.current?.(row.sessionId);
         return;
       }
-      await handleConfirmPendingSubmissionError({ error, row, manualCheck, sessionIdRef, restoreRejectedIdentity, addNotice });
+      await handleConfirmPendingSubmissionError({
+        error,
+        row,
+        manualCheck,
+        sessionIdRef,
+        restoreRejectedIdentity,
+        onSessionDeleted: (sid) => onSessionDeletedRef.current?.(sid),
+        isPendingLocalOnly,
+        onPendingSessionRejected: (sid) => onPendingSessionRejectedRef.current?.(sid),
+        addNotice,
+      });
     } finally {
       markInitialCheckSettled(row.sessionId, row.requestId);
     }
-  }, [addNotice, handleRestoreRecall, loadSession, maintainEventsConnected, markInitialCheckSettled, promoteNewSession, reconcileAgentState, restoreRejectedIdentity, isNew, newSessionDraftKey, onSessionSubmissionChange, observePersistedDelivery]);
+  }, [addNotice, handleRestoreRecall, loadSession, maintainEventsConnected, markCancelledObserved, markInitialCheckSettled, promoteNewSession, reconcileAgentState, restoreRejectedIdentity, isNew, isPendingLocalOnly, newSessionDraftKey, onSessionSubmissionChange, observePersistedDelivery]);
   const confirmSavedPromptSubmission = useCallback((row: PendingPromptSubmission) =>
     confirmPendingSubmission(row, row.sessionId === currentPromptSessionId, true),
   [confirmPendingSubmission, currentPromptSessionId]);

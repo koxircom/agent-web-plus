@@ -85,7 +85,6 @@ export interface SessionCacheEngineDeps {
   requestSwitchComposerMode: (mode: string, owner: string) => Promise<boolean>;
   showQueueSecurityWarningToast?: (msg: string) => void;
   getCurrentProjectStatusKey?: () => string;
-  recordSessionModelMetadataFromPayload?: (sessionId: string, payload: unknown) => void;
   handleSessionWakeupIfArchived?: (sessionId: string) => void;
   requestProjectStatusRefresh?: (force?: boolean) => void;
   recordCapturedSubmissionAttachment?: (sessionId: string, kind: string, rawMsg: unknown, rawImgs: unknown[]) => void;
@@ -1592,7 +1591,6 @@ export async function interceptedFetchPre(
             const now = Date.now();
             const stamped = withSessionCacheTimestamp(fullData, now);
             commitSessionDetailSnapshot(targetSessionId, memEntry, `/api/sessions/${encodeURIComponent(targetSessionId)}?deferThinking=1&deferMedia=1&tail=1000`, stamped, now, deps);
-            deps.recordSessionModelMetadataFromPayload?.(targetSessionId, stamped);
           }
         } catch {}
       }).catch(() => {});

@@ -131,6 +131,10 @@ export function useSessionSidebarProjects(options: {
       const project = projectFor(selectedCwdProp);
       lastNotifiedProjectRef.current = { cwd: selectedCwdProp, key: project?.key ?? null };
       setSelectedCwd(selectedCwdProp);
+    } else if (selectedCwdProp === null && lastSyncedCwdPropRef.current !== null) {
+      lastSyncedCwdPropRef.current = null;
+      lastNotifiedProjectRef.current = { cwd: null, key: null };
+      setSelectedCwd(null);
     }
   }, [selectedCwdProp, setSelectedCwd, projectFor]);
 

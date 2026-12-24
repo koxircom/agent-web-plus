@@ -88,6 +88,14 @@ export const SwarmPanel = dynamic(() => import("../SwarmPanel").then((module) =>
   ssr: false,
 });
 
+export const SubagentWorkPanel = dynamic(() => import("../SubagentWorkPanel").then((module) => module.SubagentWorkPanel), {
+  ssr: false,
+});
+
+export const PhoneScreenPanel = dynamic(() => import("../PhoneScreenPanel").then((module) => module.PhoneScreenPanel), {
+  ssr: false,
+});
+
 export const UnifiedTasksPopover = dynamic(() => import("./UnifiedTasksPopover").then((module) => module.UnifiedTasksPopover), {
   ssr: false,
 });

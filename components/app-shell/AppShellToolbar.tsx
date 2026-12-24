@@ -177,7 +177,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
     branchTree,
     chatConnectionId,
     checkpointModal,
-    contextUsage,
+    contextUsage: contextUsageState,
     debugButtonRef,
     handleAutoName,
     handleBranchLeafChange,
@@ -211,6 +211,10 @@ export function useAppShellToolbarRenderers(ctx: any) {
     topBarRef,
     translate
   } = ctx;
+
+  const selectedSessionContextUsage = sessionStats && selectedSession?.id && sessionStats.sessionId === selectedSession.id
+    ? sessionStats.contextUsage ?? null : null;
+  const contextUsage = selectedSessionContextUsage ?? contextUsageState;
 
   const renderProjectTrustWarning = (mobileBanner: boolean) => {
     if (!piExecutionReady || !showChat || !projectTrust?.requiresTrust || projectTrust.trusted) return null;
@@ -496,7 +500,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
     const summaryEl = <SessionUsageSummary mobile={mobile} covered={false} pushRight={false}
       active={activeTopPanel === "session"} locale={locale} onClick={(event) => toggleTopPanel("session", false, event?.currentTarget ?? null)}
       usage={{contextUsage,tokens:sessionStats?.tokenUsageAvailable===false?null:sessionStats?.tokens??null}}
-      contextUsageUnavailableReason={sessionStats?.sessionId === selectedSession?.id ? sessionStats?.contextUsageUnavailableReason : undefined}
+      contextUsageUnavailableReason={sessionStats && selectedSession?.id && sessionStats.sessionId === selectedSession.id ? sessionStats.contextUsageUnavailableReason : undefined}
       cost={sessionStats?.cost??0}/>;
     if (mobile) {
       return (
@@ -512,7 +516,7 @@ export function useAppShellToolbarRenderers(ctx: any) {
       );
     }
     return (
-      <div style={{ display: "inline-flex", alignItems: "center", gap: 3, minWidth: 0, flex: "0 1 auto", maxWidth: "100%", overflow: "hidden" }}>
+      <div style={{ display: "inline-flex", alignItems: "center", gap: 3, minWidth: 0, flex: "0 0 auto", maxWidth: "100%", overflow: "hidden" }}>
         <HandoffToolbarCluster
           sessionId={selectedSession?.id}
           sessionTitle={selectedSession?.name || selectedSession?.firstMessage}

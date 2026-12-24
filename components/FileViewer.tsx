@@ -2,7 +2,7 @@
 
 import { useFileWatch } from "@/lib/file-watch-client";
 
-import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type CSSProperties, type MouseEvent } from "react";
+import { startTransition, useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type CSSProperties, type MouseEvent } from "react";
 import SyntaxHighlighter from "react-syntax-highlighter/dist/esm/prism-async-light";
 import renderSyntaxNode from "react-syntax-highlighter/dist/esm/create-element";
 import type { SyntaxHighlighterProps } from "react-syntax-highlighter";
@@ -84,6 +84,56 @@ const DISPLAY_MODE_LABELS: Record<DisplayMode, string> = {
   preview: "Preview",
   diff: "Diff",
 };
+
+function renderDisplayModeContent(mode: DisplayMode) {
+  if (mode === "source") {
+    return (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <polyline points="16 18 22 12 16 6" />
+        <polyline points="8 6 2 12 8 18" />
+      </svg>
+    );
+  }
+  if (mode === "preview") {
+    return (
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+        <circle cx="12" cy="12" r="3" />
+      </svg>
+    );
+  }
+  return DISPLAY_MODE_LABELS[mode];
+}
+
+async function copyTextWithLanFallback(text: string): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand copy for HTTP LAN origins or restricted permissions.
+    }
+  }
+  if (typeof document === "undefined") return false;
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "true");
+  textarea.style.position = "fixed";
+  textarea.style.left = "-9999px";
+  textarea.style.top = "0";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch {
+    ok = false;
+  } finally {
+    document.body.removeChild(textarea);
+  }
+  return ok;
+}
 
 
 
@@ -363,6 +413,55 @@ function TextFileViewer({
   );
   const [showExcelSource, setShowExcelSource] = useState(false);
   const [data, setData] = useState<FileData | null>(null);
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copying" | "copied" | "error">("idle");
+  const copyResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copyResetTimerRef.current) clearTimeout(copyResetTimerRef.current);
+    };
+  }, []);
+  useEffect(() => {
+    setCopyStatus("idle");
+  }, [filePath]);
+  const handleCopyFullSource = useCallback(async () => {
+    if (!data || copyStatus === "copying") return;
+    if (copyResetTimerRef.current) {
+      clearTimeout(copyResetTimerRef.current);
+      copyResetTimerRef.current = null;
+    }
+    setCopyStatus("copying");
+    try {
+      let fullText = data.content;
+      if (data.truncated) {
+        let nextOffset = data.nextOffset;
+        let truncated = true;
+        let pages = 0;
+        const maxPages = 100;
+        const maxChars = 10 * 1024 * 1024;
+        while (truncated && nextOffset > 0 && pages < maxPages && fullText.length < maxChars) {
+          pages += 1;
+          const res = await fetch(getFileApiUrl(filePath, "read", sourceSessionId, { offset: nextOffset }, executionEngine, connectionId));
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const chunk = await res.json() as FileData;
+          if (typeof chunk.content !== "string") throw new Error("Invalid file chunk");
+          fullText += chunk.content;
+          if (!chunk.truncated || chunk.nextOffset <= nextOffset) {
+            truncated = false;
+            break;
+          }
+          nextOffset = chunk.nextOffset;
+        }
+      }
+      const ok = await copyTextWithLanFallback(fullText);
+      setCopyStatus(ok ? "copied" : "error");
+    } catch {
+      setCopyStatus("error");
+    }
+    copyResetTimerRef.current = setTimeout(() => {
+      setCopyStatus("idle");
+      copyResetTimerRef.current = null;
+    }, 2200);
+  }, [connectionId, copyStatus, data, executionEngine, filePath, sourceSessionId]);
   const [gitDiff, setGitDiff] = useState<GitFileDiffResponse | null>(null);
   const [gitDiffLoading, setGitDiffLoading] = useState(false);
   const [gitDiffResolved, setGitDiffResolved] = useState(false);
@@ -567,7 +666,10 @@ function TextFileViewer({
     isPageVisible,
     onConnected: () => setWatching(true),
     onDisconnected: () => setWatching(false),
-    onChange: (_fp) => {
+    onChange: (_fp, reason) => {
+      // The first fingerprint only establishes the baseline; the mount effect
+      // already loaded the file and git diff, so refreshing here duplicated both.
+      if (reason === "connected") return;
       synchronizeText();
     },
   });
@@ -661,6 +763,26 @@ function TextFileViewer({
   const useLightweightSource = sourceLines.length > SOURCE_HIGHLIGHT_MAX_LINES
     && !(effectiveDisplayMode === "diff" && hasGitDiff)
     && !(effectiveDisplayMode === "preview" && hasPreview);
+  // Render plain source first and upgrade to syntax highlighting after the
+  // browser is idle, so tokenization does not block the first file paint.
+  const highlightKey = `${filePath}\0${sourceSessionId ?? ""}\0${viewerContent.length}\0${viewerContent.slice(0, 32)}\0${viewerContent.slice(-32)}`;
+  const [highlightReadyKey, setHighlightReadyKey] = useState<string | null>(null);
+  const highlightReady = highlightReadyKey === highlightKey;
+  useEffect(() => {
+    if (useLightweightSource) return;
+    let cancelled = false;
+    const enable = () => { if (!cancelled) startTransition(() => setHighlightReadyKey(highlightKey)); };
+    const idleWindow = window as unknown as {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+      cancelIdleCallback?: (handle: number) => void;
+    };
+    if (typeof idleWindow.requestIdleCallback === "function") {
+      const handle = idleWindow.requestIdleCallback(enable, { timeout: 250 });
+      return () => { cancelled = true; idleWindow.cancelIdleCallback?.(handle); };
+    }
+    const timer = window.setTimeout(enable, 60);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [highlightKey, useLightweightSource]);
   // react-syntax-highlighter rebuilds every token element on each render, which
   // costs hundreds of milliseconds on large files. Cache the rendered trees so
   // unrelated re-renders (panel open/close, selection changes) reuse them as-is.
@@ -706,7 +828,7 @@ function TextFileViewer({
     [isDark, language, scanGuard, targetLines, viewerContent, wrapLines],
   );
   const lightweightSourceLines = useMemo(
-    () => useLightweightSource ? sourceLines.map((line, lineIndex) => (
+    () => (useLightweightSource || !highlightReady) ? sourceLines.map((line, lineIndex) => (
       <span
         className="file-source-line"
         data-line-number={lineIndex + 1}
@@ -729,7 +851,7 @@ function TextFileViewer({
         </span>
       </span>
     )) : null,
-    [sourceLines, useLightweightSource, wrapLines],
+    [sourceLines, useLightweightSource, highlightReady, wrapLines],
   );
 
   useEffect(() => {
@@ -990,15 +1112,20 @@ function TextFileViewer({
                     key={mode}
                     type="button"
                     onClick={() => updateDisplayMode(mode)}
-                    title={mode === "diff" ? t("i18n.compareHead") : undefined}
+                    title={mode === "diff" ? t("i18n.compareHead") : DISPLAY_MODE_LABELS[mode]}
+                    aria-label={DISPLAY_MODE_LABELS[mode]}
                     aria-pressed={active}
+                    data-file-view-mode={mode}
                     className="file-viewer-mode-button"
                     style={{
                       background: active ? "var(--bg-selected)" : "transparent",
                       color: active ? "var(--text)" : "var(--text-muted)",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      justifyContent: "center",
                     }}
                   >
-                    {DISPLAY_MODE_LABELS[mode]}
+                    {renderDisplayModeContent(mode)}
                   </button>
                 );
               })}
@@ -1055,6 +1182,47 @@ function TextFileViewer({
           )}
 
         <div className="file-viewer-actions">
+          {!isDeletedDiff && data && (
+            <button
+              type="button"
+              data-file-viewer-copy="true"
+              onClick={() => { void handleCopyFullSource(); }}
+              disabled={copyStatus === "copying"}
+              title={
+                copyStatus === "copying"
+                  ? "复制中…"
+                  : copyStatus === "copied"
+                    ? "已复制源码全文"
+                    : copyStatus === "error"
+                      ? "复制失败，请重试"
+                      : "复制源码全文"
+              }
+              aria-label={
+                copyStatus === "copying"
+                  ? "复制中…"
+                  : copyStatus === "copied"
+                    ? "已复制源码全文"
+                    : copyStatus === "error"
+                      ? "复制失败，请重试"
+                      : "复制源码全文"
+              }
+              className="file-viewer-icon-button"
+              style={{
+                color: copyStatus === "copied" ? "#4ade80" : copyStatus === "error" ? "#f87171" : undefined,
+              }}
+            >
+              {copyStatus === "copied" ? (
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <polyline points="20 6 9 17 4 12" />
+                </svg>
+              ) : (
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                </svg>
+              )}
+            </button>
+          )}
           {(onAtMention || onMentionLines) && (
               <button
                 type="button"
@@ -1277,7 +1445,7 @@ function TextFileViewer({
               {markdownPreview}
             </ReactMarkdown>
           </div>
-        ) : useLightweightSource ? (
+        ) : (useLightweightSource || !highlightReady) ? (
           <div
             className="file-source-view is-lightweight"
             style={{

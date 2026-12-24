@@ -108,7 +108,6 @@ export function isMemberAllowedApiRoute(pathname: string, method: string): boole
   if (pathname === "/api/share" || pathname.startsWith("/api/share/")) {
     return m === "GET" || m === "HEAD" || m === "POST" || m === "DELETE";
   }
-  if (pathname === "/api/portals/probe") return m === "POST";
 
   // Deny-by-default for all admin/privileged endpoints (models-config, http-proxy, tools, auth, updates, diagnostics, mcp, skills, plugins, learning, notifications, swarm, subagents, write config endpoints)
   return false;

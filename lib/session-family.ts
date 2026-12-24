@@ -6,6 +6,10 @@ export interface SessionFamily {
   latestModified: string;
 }
 
+export function isHiddenSidebarSession(session: Pick<SessionInfo, "relation">): boolean {
+  return session.relation?.kind === "subagent" || session.relation?.kind === "swarm_worker";
+}
+
 function resolveFamilyRoots(sessions: readonly SessionInfo[]): Map<string, string | null> {
   const byId = new Map(sessions.map((session) => [session.id, session]));
   const roots = new Map<string, string | null>();
@@ -48,7 +52,7 @@ export function listSessionFamilies(sessions: readonly SessionInfo[]): SessionFa
   const families = new Map<string, SessionFamily>();
 
   for (const session of sessions) {
-    if (session.relation?.kind === "subagent") continue;
+    if (isHiddenSidebarSession(session)) continue;
     families.set(session.id, {
       root: session,
       subagents: [],

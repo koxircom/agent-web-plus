@@ -114,13 +114,14 @@ import {
   reconcileDeliveredImageOnlyMessage,
   reorderQueued,
   snapshot,
+  type PromoteQueuedMessageResult,
 } from "../queue-actions";
 
 import { findAskUserQuestion } from "../ask-user";
 import { readOmpFeaturesConfig } from "../omp-features-config";
 import { resolveMagicKeywordTurnPlan, setPendingMagicKeywordNotice } from "../magic-keywords";
 import { checkFallbackRevertTarget } from "../retry-fallback-chains";
-import { cancelUsageLimitRecovery, recordUsageLimitFailure, recordUsageLimitRunSucceeded } from "../usage-limit-recovery";
+import { cancelUsageLimitRecovery, recordUsageLimitFailureWithFallback, recordUsageLimitRunSucceeded } from "../usage-limit-recovery";
 import { cancelIdleCompactionSession, forgetIdleCompactionSession, noteIdleCompactionActivity, type IdleCompactionSessionHandle } from "../idle-compaction";
 
 import {
@@ -427,7 +428,7 @@ export async function executeRpcCommand(
       await registered.handler(action, runner.createCommandContext());
 
       const text = host.extensionStatuses.get("composer-modes");
-      let ackStatus: { version?: number; mode?: string; activeMode?: string; goal?: string; paused?: boolean; goalStatus?: string } | null = null;
+      let ackStatus: { version?: number; mode?: string; activeMode?: string; goal?: string; paused?: boolean; pausePending?: boolean; goalStatus?: string } | null = null;
       try {
         ackStatus = typeof text === "string" ? JSON.parse(text) : (typeof text === "object" ? text : null);
       } catch { /* fail closed below */ }
@@ -441,10 +442,22 @@ export async function executeRpcCommand(
         throw new Error("目标状态已改变，操作未确认。");
       }
 
-      if (action === "pause" && ackStatus.paused !== true && ackStatus.goalStatus !== "paused") {
+      if (
+        action === "pause" &&
+        ackStatus.paused !== true &&
+        ackStatus.goalStatus !== "paused" &&
+        ackStatus.pausePending !== true &&
+        ackStatus.goalStatus !== "pending"
+      ) {
         throw new Error("暂停未生效，请检查会话状态。");
       }
-      if (action === "resume" && (ackStatus.paused === true || ackStatus.goalStatus === "paused")) {
+      if (
+        action === "resume" &&
+        (ackStatus.paused === true ||
+          ackStatus.goalStatus === "paused" ||
+          ackStatus.pausePending === true ||
+          ackStatus.goalStatus === "pending")
+      ) {
         throw new Error("恢复未生效，请稍后重试。");
       }
 
@@ -966,15 +979,15 @@ export async function executeRpcCommand(
           // A preflight rejection is returned by the POST itself. Only an
           // unexpected failure after acceptance needs the asynchronous event.
           if (preflightAccepted) {
-            try {
-              recordUsageLimitFailure({
-                sessionId: host.sessionId,
-                sessionFile: host.sessionFile || null,
-                runId: host.activePiRunId ?? requestId ?? `prompt-err-${Date.now()}`,
-                error,
-                runCompletedAt: Date.now(),
-              });
-            } catch { /* ignore */ }
+            void recordUsageLimitFailureWithFallback({
+              sessionId: host.sessionId,
+              sessionFile: host.sessionFile || null,
+              runId: host.activePiRunId ?? requestId ?? `prompt-err-${Date.now()}`,
+              error,
+              runCompletedAt: Date.now(),
+              provider: host.inner.model?.provider ?? null,
+              modelId: host.inner.model?.id ?? null,
+            }).catch(() => {});
             host.emit({
               type: "prompt_error",
               errorMessage: error instanceof Error ? error.message : String(error),
@@ -1442,16 +1455,24 @@ export async function executeRpcCommand(
           info = null;
         }
         if (info && info.kind === "followUp") {
+          let queuedIdentity: ReturnType<typeof getQueuedMessageIdentity> | null = null;
+          let queuedRequestId: string | undefined;
+          try {
+            queuedIdentity = getQueuedMessageIdentity(host.inner, token);
+            queuedRequestId = queuedIdentity ? host.promptReceiptMessages.get(queuedIdentity) : undefined;
+          } catch { /* stale queue token */ }
           const outcome = await host.dispatchGuardedActiveSidecarTurn({
             promptText: String(info.text ?? ""),
             images: info.images?.length
               ? info.images.map((img) => ({ type: "image" as const, data: img.data, mimeType: img.mimeType }))
               : undefined,
+            ...(queuedRequestId ? { requestId: queuedRequestId } : {}),
             whenBusy: "steer",
           });
           if (outcome.kind !== "not_sent") {
             try {
-              deleteQueued(host.inner, token);
+              if (host.consumePromotedQueuedMessage) host.consumePromotedQueuedMessage(token, queuedRequestId);
+              else deleteQueued(host.inner, token);
             } catch { /* already drained */ }
             const snap = snapshot(host.inner);
             return {
@@ -1464,11 +1485,74 @@ export async function executeRpcCommand(
           }
         }
       }
+      if (!host.inner.isStreaming) {
+        // An idle session with residual queued messages (for example after a
+        // legacy pause abort) cannot "steer" a running turn. Promote the item
+        // and explicitly start one turn so the SDK drains the queue instead of
+        // rejecting the user's request with "session is not streaming".
+        const releaseAdmission = await host.acquirePromptAdmission();
+        try {
+          if (host.inner.isStreaming) return promote(host.inner, token);
+          if (host.inner.isCompacting) {
+            throw new Error("Cannot promote queued message: session is currently compacting");
+          }
+          if (host.inner.isBashRunning) {
+            throw new Error("Cannot promote queued message: a shell command is running");
+          }
+          const queued = getQueuedMessage(host.inner, token);
+          let result: PromoteQueuedMessageResult;
+          if (queued.kind === "followUp") {
+            result = promote(host.inner, token, { allowIdle: true });
+          } else {
+            const snap = snapshot(host.inner);
+            result = {
+              version: 2,
+              queuedMessages: {
+                steering: snap.steering.map((item) => item.text),
+                followUp: snap.followUp.map((item) => item.text),
+              },
+            };
+          }
+          const retryErrorGuard = ensureQueueRetryErrorGuard(host);
+          if (retryErrorGuard) {
+            retryErrorGuard.lastAssistantErrored = false;
+            retryErrorGuard.retrying = false;
+          }
+          host.queuePausedByStop = false;
+          try { cancelUsageLimitRecovery(host.sessionId, "user_message"); } catch { /* ignore */ }
+          const start = host.inner.sendCustomMessage({
+            customType: "pi-web-queued-dispatch",
+            content: "[队列引导] 用户已将排队消息转为立即执行，请处理随后的用户消息。",
+            display: false,
+            details: { reason: "promote_queued_message", token },
+          }, { triggerTurn: true });
+          void Promise.resolve(start).catch((error: unknown) => {
+            const message = error instanceof Error ? error.message : String(error);
+            console.error("[pi-web] idle queued message dispatch failed:", message);
+            try {
+              host.emit({
+                type: "extension_ui_request",
+                id: randomUUID(),
+                method: "notify",
+                notifyType: "error",
+                message: `排队任务启动失败：${message}`,
+              } as ExtensionUiRequest as AgentEvent);
+            } catch { /* ignore */ }
+          });
+          return result;
+        } finally {
+          releaseAdmission();
+        }
+      }
       return promote(host.inner, token);
     }
 
     case "recall_queued_message": {
       return host.withQueueAdmission(() => host.mutatePromptQueue(() => recall(host.inner, command.token as string), true));
+    }
+
+    case "recall_pending_prompt": {
+      return host.recallPendingPrompt(command.requestId as string);
     }
 
     case "delete_queued_message": {

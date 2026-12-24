@@ -7,23 +7,43 @@ import windowsPrivateConfigStore from "../windows-private-config-store.cjs";
 
 export type AcpPermissionPolicy = "ask" | "accept-edits" | "bypass";
 
-export interface AcpSettings {
-  enabled: boolean;
+export interface AcpProfile {
+  id: string;
+  name: string;
   binaryPath: string;
   homeDir: string;
   permissionPolicy: AcpPermissionPolicy;
   sandbox: boolean;
   defaultModel: string;
+  defaultCwd?: string;
+  remote?: boolean;
+}
+
+export interface AcpSettings {
+  enabled: boolean;
+  activeProfileId?: string;
+  profiles?: AcpProfile[];
+  binaryPath: string;
+  homeDir: string;
+  permissionPolicy: AcpPermissionPolicy;
+  sandbox: boolean;
+  defaultModel: string;
+  defaultCwd?: string;
+  remote?: boolean;
   apiKey: string;
 }
 
 export interface PublicAcpSettings {
   enabled: boolean;
+  activeProfileId?: string;
+  profiles?: AcpProfile[];
   binaryPath: string;
   homeDir: string;
   permissionPolicy: AcpPermissionPolicy;
   sandbox: boolean;
   defaultModel: string;
+  defaultCwd?: string;
+  remote?: boolean;
   hasApiKey: boolean;
 }
 
@@ -83,10 +103,39 @@ function isPermissionPolicy(value: unknown): value is AcpPermissionPolicy {
   return value === "ask" || value === "accept-edits" || value === "bypass";
 }
 
+function normalizeProfiles(raw: unknown, fallback: AcpSettings): AcpProfile[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: AcpProfile[] = [];
+  for (const item of raw.slice(0, 16)) {
+    if (!isRecord(item)) continue;
+    const id = typeof item.id === "string" ? item.id.trim().slice(0, 64) : "";
+    const name = typeof item.name === "string" ? item.name.trim().slice(0, 80) : "";
+    const binaryPath = typeof item.binaryPath === "string" && item.binaryPath.trim() ? item.binaryPath.trim() : "";
+    const homeDir = typeof item.homeDir === "string" && item.homeDir.trim() ? resolve(item.homeDir.trim()) : "";
+    if (!id || !name || !binaryPath || !homeDir || seen.has(id)) continue;
+    seen.add(id);
+    const defaultCwd = typeof item.defaultCwd === "string" && item.defaultCwd.trim() ? item.defaultCwd.trim().slice(0, 512) : undefined;
+    const remote = typeof item.remote === "boolean" ? item.remote : undefined;
+    out.push({
+      id,
+      name,
+      binaryPath,
+      homeDir,
+      permissionPolicy: isPermissionPolicy(item.permissionPolicy) ? item.permissionPolicy : fallback.permissionPolicy,
+      sandbox: typeof item.sandbox === "boolean" ? item.sandbox : fallback.sandbox,
+      defaultModel: typeof item.defaultModel === "string" ? item.defaultModel.trim().slice(0, 160) : fallback.defaultModel,
+      ...(defaultCwd ? { defaultCwd } : {}),
+      ...(remote !== undefined ? { remote } : {}),
+    });
+  }
+  return out;
+}
+
 function normalizeSettings(raw: unknown, agentDir?: string): AcpSettings {
   const base = defaults(agentDir);
   if (!isRecord(raw)) return base;
-  return {
+  const top: AcpSettings = {
     enabled: typeof raw.enabled === "boolean" ? raw.enabled : base.enabled,
     binaryPath: typeof raw.binaryPath === "string" && raw.binaryPath.trim() ? raw.binaryPath.trim() : base.binaryPath,
     homeDir: typeof raw.homeDir === "string" && raw.homeDir.trim() ? resolve(raw.homeDir.trim()) : base.homeDir,
@@ -94,6 +143,22 @@ function normalizeSettings(raw: unknown, agentDir?: string): AcpSettings {
     sandbox: typeof raw.sandbox === "boolean" ? raw.sandbox : base.sandbox,
     defaultModel: typeof raw.defaultModel === "string" ? raw.defaultModel.trim().slice(0, 160) : base.defaultModel,
     apiKey: typeof raw.apiKey === "string" ? raw.apiKey.trim().slice(0, 512) : base.apiKey,
+  };
+  const profiles = normalizeProfiles(raw.profiles, top);
+  if (profiles.length === 0) return top;
+  const requestedId = typeof raw.activeProfileId === "string" ? raw.activeProfileId.trim() : "";
+  const active = profiles.find((p) => p.id === requestedId) ?? profiles[0];
+  return {
+    ...top,
+    activeProfileId: active.id,
+    profiles,
+    binaryPath: active.binaryPath,
+    homeDir: active.homeDir,
+    permissionPolicy: active.permissionPolicy,
+    sandbox: active.sandbox,
+    defaultModel: active.defaultModel,
+    defaultCwd: active.defaultCwd,
+    remote: active.remote,
   };
 }
 
@@ -164,6 +229,8 @@ export async function readAcpSettings(options: AcpSettingsStorageOptions = {}): 
 
 export interface AcpSettingsPatch {
   enabled?: boolean;
+  activeProfileId?: string;
+  profiles?: AcpProfile[];
   binaryPath?: string;
   homeDir?: string;
   permissionPolicy?: AcpPermissionPolicy;
@@ -191,7 +258,7 @@ export async function saveAcpSettings(
         current = defaults(agentDir);
       }
     }
-    const next: AcpSettings = {
+    const baseNext: AcpSettings = {
       ...current,
       ...(typeof patch.enabled === "boolean" ? { enabled: patch.enabled } : {}),
       ...(typeof patch.binaryPath === "string" && patch.binaryPath.trim() ? { binaryPath: patch.binaryPath.trim() } : {}),
@@ -205,6 +272,87 @@ export async function saveAcpSettings(
           ? { apiKey: patch.apiKey.trim().slice(0, 512) }
           : {}),
     };
+
+    const hasExplicitFieldEdit = (
+      patch.binaryPath !== undefined
+      || patch.homeDir !== undefined
+      || patch.permissionPolicy !== undefined
+      || patch.sandbox !== undefined
+      || patch.defaultModel !== undefined
+    );
+
+    let nextProfiles = patch.profiles !== undefined
+      ? normalizeProfiles(patch.profiles, baseNext)
+      : (current.profiles ?? []).map((p) => ({ ...p }));
+
+    if (patch.activeProfileId !== undefined) {
+      const targetId = typeof patch.activeProfileId === "string" ? patch.activeProfileId.trim() : "";
+      if (nextProfiles.length === 0) {
+        throw new Error("当前未配置可切换的 Antigravity 环境");
+      }
+      const target = nextProfiles.find((p) => p.id === targetId);
+      if (!target) {
+        throw new Error(`未找到指定的 Antigravity 环境：${targetId}`);
+      }
+      if (hasExplicitFieldEdit && current.activeProfileId && current.activeProfileId !== target.id) {
+        nextProfiles = nextProfiles.map((p) => p.id === current.activeProfileId ? {
+          ...p,
+          binaryPath: baseNext.binaryPath,
+          homeDir: baseNext.homeDir,
+          permissionPolicy: baseNext.permissionPolicy,
+          sandbox: baseNext.sandbox,
+          defaultModel: baseNext.defaultModel,
+        } : p);
+      }
+      const next: AcpSettings = {
+        ...baseNext,
+        activeProfileId: target.id,
+        profiles: nextProfiles,
+        binaryPath: target.binaryPath,
+        homeDir: target.homeDir,
+        permissionPolicy: target.permissionPolicy,
+        sandbox: target.sandbox,
+        defaultModel: target.defaultModel,
+        defaultCwd: target.defaultCwd,
+        remote: target.remote,
+      };
+      await writePrivateText(agentDir, JSON.stringify(next, null, 2) + "\n");
+      return toPublicAcpSettings(next);
+    }
+
+    let next: AcpSettings = baseNext;
+    if (nextProfiles.length > 0) {
+      const activeId = nextProfiles.some((p) => p.id === current.activeProfileId)
+        ? (current.activeProfileId as string)
+        : nextProfiles[0].id;
+      if (hasExplicitFieldEdit) {
+        nextProfiles = nextProfiles.map((p) => p.id === activeId ? {
+          ...p,
+          binaryPath: baseNext.binaryPath,
+          homeDir: baseNext.homeDir,
+          permissionPolicy: baseNext.permissionPolicy,
+          sandbox: baseNext.sandbox,
+          defaultModel: baseNext.defaultModel,
+        } : p);
+      }
+      const active = nextProfiles.find((p) => p.id === activeId) ?? nextProfiles[0];
+      next = {
+        ...baseNext,
+        activeProfileId: active.id,
+        profiles: nextProfiles,
+        binaryPath: active.binaryPath,
+        homeDir: active.homeDir,
+        permissionPolicy: active.permissionPolicy,
+        sandbox: active.sandbox,
+        defaultModel: active.defaultModel,
+        defaultCwd: active.defaultCwd,
+        remote: active.remote,
+      };
+    } else if (patch.profiles !== undefined) {
+      const { activeProfileId: _dropId, profiles: _dropProfiles, ...stripped } = baseNext;
+      next = stripped;
+    }
+
     await writePrivateText(agentDir, JSON.stringify(next, null, 2) + "\n");
     return toPublicAcpSettings(next);
   });

@@ -297,8 +297,20 @@ export class ClientEventMux {
       }
     }
 
+    const alreadyStreamingChannel = Boolean(
+      this.source && this.activeStreamChannels.includes(normalized),
+    );
+    const alreadyServedAsFollower = Boolean(
+      this.role === "follower" && this.isSharedChannelFn(normalized),
+    );
+
     if (isNewChannel || this.role === "idle") {
       this.scheduleReconcile();
+      if (this.status !== "idle" && (alreadyStreamingChannel || alreadyServedAsFollower)) {
+        try {
+          typedSub.onStatusChange?.(this.status);
+        } catch {}
+      }
     } else if (this.status !== "idle") {
       try {
         typedSub.onStatusChange?.(this.status);

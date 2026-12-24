@@ -330,13 +330,6 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
     "moduleId": "session-sidebar",
     "moduleDefaultEnabled": true
   },
-  "session-model-label": {
-    "defaultEnabled": true,
-    "alwaysOn": false,
-    "alwaysOff": false,
-    "moduleId": "session-sidebar",
-    "moduleDefaultEnabled": true
-  },
   "session-item-compact": {
     "defaultEnabled": true,
     "alwaysOn": false,
@@ -559,6 +552,13 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
     "alwaysOn": false,
     "alwaysOff": true,
     "moduleId": "session-sidebar",
+    "moduleDefaultEnabled": true
+  },
+  "sidebar-phone-screen-shortcut": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": null,
     "moduleDefaultEnabled": true
   }
 };

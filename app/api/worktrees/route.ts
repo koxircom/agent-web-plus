@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { existsSync } from "fs";
+import { isCwdCompatibleWithLocalServer } from "@/lib/cwd-os";
 import { addWorktree, diagnoseWorktrees, findCurrentWorktreePath, removeWorktree, resolveProject } from "@/lib/worktree";
 import { allowFileRoot, getAllowedFileRootsForRequest, isExistingFilePathAllowed, isFilePathAllowed } from "@/lib/file-access";
 import { cwdMissingBody } from "@/lib/missing-cwd";
@@ -33,6 +34,19 @@ export async function GET(req: Request) {
       const { fetchCodexWorktrees } = await import("@/lib/execution-engines/codex-workspaces");
       const data = await fetchCodexWorktrees(cwd, connectionId || undefined);
       return NextResponse.json(data);
+    }
+    if (!isCwdCompatibleWithLocalServer(cwd)) {
+      return NextResponse.json({
+        projectRoot: cwd,
+        projectKey: cwd,
+        isGit: false,
+        gitAvailable: false,
+        unavailableReason: "remote-windows",
+        unavailableMessage: "远程 Windows 工作区暂不支持容器侧 Git 工作树",
+        isTopLevel: true,
+        currentWorktreePath: null,
+        worktrees: [],
+      });
     }
     if (!existsSync(cwd) && isFilePathAllowed(cwd, await getAllowedFileRootsForRequest(req))) {
       return NextResponse.json(cwdMissingBody(cwd), { status: 400 });

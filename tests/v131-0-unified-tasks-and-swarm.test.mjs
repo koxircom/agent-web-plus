@@ -196,7 +196,12 @@ test("v1.31.0 enforces zero idle polling, status reconciliation, dynamic split, 
     readFile(path.join(root, "app/globals.css"), "utf8"),
   ]);
 
-  assert.doesNotMatch(syncSrc, /\bsetInterval\s*\(/, "useUnifiedTasksSync must NOT use idle setInterval polling");
+  const intervalCount = (syncSrc.match(/\bsetInterval\s*\(/g) || []).length;
+  assert.equal(intervalCount, 1, "useUnifiedTasksSync may only schedule the active Codex/ACP subagent refresh interval");
+  const activeGuardIndex = syncSrc.indexOf("if (!codexSessionId || !parentCodexRunning) return;");
+  const intervalIndex = syncSrc.indexOf("window.setInterval(");
+  assert.ok(activeGuardIndex > -1 && intervalIndex > activeGuardIndex, "the subagent interval must be gated by parentCodexRunning");
+  assert.match(syncSrc, /if \(!codexSessionId \|\| !parentCodexRunning\) return;[\s\S]{0,300}?window\.setInterval\(\(\) => \{[\s\S]{0,200}?document\.visibilityState === "visible"[\s\S]{0,200}?\}, 5000\);/, "the 5s refresh must stay inside the active parentCodexRunning guard and visibility check");
   assert.doesNotMatch(syncSrc, /server-only/, "useUnifiedTasksSync must NOT import server-only modules");
   assert.match(syncSrc, /getSharedClientEventMux/);
   assert.match(agentPanelSrc, /reconcileSubagentStatus/);
@@ -207,7 +212,10 @@ test("v1.31.0 enforces zero idle polling, status reconciliation, dynamic split, 
   assert.doesNotMatch(toolbarSrc, /data-topbar-panel-trigger="agents"/);
   assert.doesNotMatch(toolbarSrc, /data-topbar-panel-trigger="codex-subagents"/);
   assert.match(topBarSrc, /activeTopPanel === "tasks"/);
-  assert.match(topBarSrc, /onBackToTasks/);
+  assert.match(topBarSrc, /<UnifiedTasksPopover/);
+  assert.match(topBarSrc, /onReturnToParent=/);
+  assert.match(topBarSrc, /onOpenSwarm=/);
+  assert.match(topBarSrc, /onOpenCodexSubagent=/);
   assert.match(globalsCss, /\.pi-subagent-return-bar/);
   assert.match(globalsCss, /\.ag-unified-tasks-popover/);
 });

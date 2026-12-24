@@ -19,12 +19,15 @@ import {
 } from "@/lib/session-reader";
 import { getRpcSession, getRpcSessionInfos } from "@/lib/rpc-manager";
 import { reconcileSubagentStatus } from "@/lib/subagent-session-snapshot";
+import { isSwarmWorkerTaskPrompt, swarmWorkerRelation } from "@/lib/swarm-worker-meta";
 import { getPromptEntryIds, getObservedPromptEntryIds } from "@/lib/prompt-delivery";
 import { startServerPerf } from "@/lib/perf";
 import { jsonResponse } from "@/lib/json-response";
 import { negotiateSessionSync, type SessionSyncScope } from "@/lib/session-sync-server";
 import { getSessionHistoryPool, HistoryAbortedError } from "@/lib/session-history-pool";
 import { buildSessionDetailSnapshot, type SessionDetailSnapshot } from "@/lib/session-detail-snapshot";
+import { resolveModelContextWindow } from "@/lib/model-context-window";
+import { derivePiContextUsageFromMessages } from "@/lib/pi-context-usage";
 import { ensureHalfMonthlyPricingScheduler } from "@/lib/model-pricing-sync";
 import { attachTranscriptNotices, hasAnyNoticeSetting, readSessionTranscriptNotices } from "@/lib/transcript-notices-server";
 import type { SessionEntry } from "@/lib/types";
@@ -310,9 +313,11 @@ async function handleGet(
         parentSessionId,
         ...(subagent
           ? { relation: { kind: "subagent" as const, parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: liveRpc?.isRunning() ? "running" as const : reconcileSubagentStatus(subagent.status, globalThis.__piSubagentRuns?.get(header.id)?.run?.status) } }
-          : header.parentSession
-            ? { relation: { kind: "fork" as const, ...(parentSessionId ? { originSessionId: parentSessionId } : {}) } }
-            : {}),
+          : header.parentSession && isSwarmWorkerTaskPrompt(snapshot.firstMessage)
+            ? { relation: swarmWorkerRelation({ version: 1, swarmId: "", workerId: "", description: snapshot.firstMessage }, parentSessionId) }
+            : header.parentSession
+              ? { relation: { kind: "fork" as const, ...(parentSessionId ? { originSessionId: parentSessionId } : {}) } }
+              : {}),
         transient: !actualFilePath || !existsSync(actualFilePath),
       }]))[0] : null;
       if (req.signal.aborted) throw new HistoryAbortedError();
@@ -347,6 +352,17 @@ async function handleGet(
             models: liveRpc?.inner.modelRuntime,
           }))
         : context;
+      const fallbackUsage = snapshot.stats.tokens.total > 0
+        ? (() => {
+            const contextUsage = derivePiContextUsageFromMessages({
+              messages: contextWithNotices.messages,
+              entryIds: contextWithNotices.entryIds,
+              fallbackModel: contextWithNotices.model,
+              resolveContextWindow: (model) => resolveModelContextWindow(model?.modelId, model?.provider),
+            });
+            return contextUsage ? { contextUsage, tokens: snapshot.stats.tokens } : undefined;
+          })()
+        : undefined;
       return {
         sessionId: id,
         observedPromptEntryIds: Object.fromEntries(Object.entries(getObservedPromptEntryIds(id)).filter(([, entryId]) =>
@@ -361,6 +377,7 @@ async function handleGet(
         snapshotRevision,
         context: contextWithNotices,
         stats,
+        ...(fallbackUsage ? { usage: fallbackUsage } : {}),
         totalActiveMs,
         ...(toolNames !== undefined ? { toolNames } : {}),
         ...(wrapperRebuilt ? { wrapperRebuilt: true } : {}),

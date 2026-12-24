@@ -155,7 +155,9 @@ export function useChatWindowSwarmHandlers({
 
   const openSwarmForStartedCommand = useCallback(async (goal: string) => {
     try {
-      const res = await fetch(SWARM_API_BASE, {
+      const activeSid = sessionIdRef.current ?? session?.id ?? null;
+      const query = activeSid ? `?sessionId=${encodeURIComponent(activeSid)}` : "";
+      const res = await fetch(`${SWARM_API_BASE}${query}`, {
         method: "GET",
         cache: "no-store",
         headers: { Accept: "application/json" },
@@ -163,11 +165,10 @@ export function useChatWindowSwarmHandlers({
       if (res.ok) {
         const json = await res.json();
         const boards = normalizeSwarmListResponse(json);
-        const activeSid = sessionIdRef.current ?? session?.id ?? null;
-        const matched =
-          boards.find((b) => (!activeSid || b.parentSessionId === activeSid) && (b.goal === goal || b.title === goal))
-          ?? (activeSid ? boards.find((b) => b.parentSessionId === activeSid) : undefined)
-          ?? boards[0];
+        const matched = activeSid
+          ? (boards.find((b) => b.parentSessionId === activeSid && (b.goal === goal || b.title === goal))
+            ?? boards.find((b) => b.parentSessionId === activeSid))
+          : (boards.find((b) => b.goal === goal || b.title === goal) ?? boards[0]);
         onOpenSwarmRef.current?.(matched?.id ?? null);
         return;
       }

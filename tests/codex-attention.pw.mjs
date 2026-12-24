@@ -273,11 +273,11 @@ test("presentation-only: 基于 React 展示层输入契约验证 SessionSidebar
 
       await page.goto(baseUrl);
 
-      // 验证 React 展示层输入契约处于 attention 状态下呈现 "待回复" 且具备专有类名
+      // 验证 React 展示层输入契约处于 attention 状态下在右侧槽位呈现黄色问号 SVG 指示器
       await page.waitForFunction(() => {
         const row = document.querySelector(".pi-enh-session-needs-attention");
-        const statusSpan = document.querySelector('span[title="等待你的回复"]');
-        return Boolean(row && statusSpan && statusSpan.textContent.includes("待回复"));
+        const statusSpan = document.querySelector('span[data-pi-session-status="attention"]');
+        return Boolean(row && statusSpan && statusSpan.getAttribute("aria-label") === "待回复" && statusSpan.querySelector("svg"));
       });
 
       // 更新展示层输入契约为 idle，验证 UI 解除待回复状态

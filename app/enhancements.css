@@ -1899,31 +1899,6 @@
       box-sizing: border-box;
       line-height: 1;
     }
-    .pi-enh-session-row-host:not([data-pi-native-session-menu-owner]) .pi-enh-session-model-badge {
-      display: inline-block;
-      vertical-align: middle;
-      max-width: 100%;
-      min-width: 0;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-      padding: 0;
-      border: 0;
-      background: transparent;
-      color: inherit;
-      font: inherit;
-      line-height: inherit;
-      flex: 0 1 auto;
-    }
-    html:not(.pi-enh-session-compact-active) .pi-enh-session-row-host:not([data-pi-native-session-menu-owner]) .pi-enh-session-model-badge {
-      display: inline;
-      margin-left: 12px;
-      white-space: nowrap;
-    }
-    html.pi-enh-session-compact-active .pi-enh-session-row-host:not([data-pi-native-session-menu-owner]) .pi-enh-session-model-badge {
-      margin-left: 0 !important;
-    }
-
     /* 会话行主体内容与行内编辑输入框：视觉锁定在左侧最前，排版稳定 */
     .pi-enh-session-row-host {
       touch-action: pan-y manipulation !important;
@@ -1936,7 +1911,6 @@
     .pi-enh-session-title,
     .pi-enh-session-meta,
     .pi-enh-session-msg-count,
-    .pi-enh-session-model-badge,
     .pi-enh-session-time {
       -webkit-user-select: none !important;
       -moz-user-select: none !important;
@@ -1949,7 +1923,7 @@
       user-select: text !important;
       -webkit-touch-callout: default !important;
     }
-    .pi-enh-session-row-host > div:not(.pi-enh-session-model-badge),
+    .pi-enh-session-row-host > div,
     .pi-enh-session-row-host > input:not([type="checkbox"]) {
       order: 1 !important;
       flex: 1 1 0 !important;
@@ -1963,8 +1937,6 @@
     }
 
     /* 编辑状态下：严禁强行显示模型名字，隐藏置顶图钉与标签徽标以提供最大输入空间 */
-    .pi-enh-session-row-host:has(input:not([type="checkbox"])) .pi-enh-session-model-badge,
-    .pi-enh-session-row-host[data-pi-enh-editing="true"] .pi-enh-session-model-badge,
     .pi-enh-session-row-host:has(input:not([type="checkbox"])) .pi-enh-session-tags-row,
     .pi-enh-session-row-host[data-pi-enh-editing="true"] .pi-enh-session-tags-row {
       display: none !important;
@@ -2036,17 +2008,12 @@
         min-width: 0 !important;
         white-space: nowrap !important;
       }
-      html.pi-enh-session-compact-active .pi-enh-session-row-host:not([data-pi-native-session-menu-owner]) .pi-enh-session-msg-count,
-      html.pi-enh-session-compact-active .pi-enh-session-row-host:not([data-pi-native-session-menu-owner]) .pi-enh-session-model-badge {
+      html.pi-enh-session-compact-active .pi-enh-session-row-host:not([data-pi-native-session-menu-owner]) .pi-enh-session-msg-count {
         overflow: hidden !important;
         text-overflow: ellipsis !important;
       }
       html.pi-enh-session-compact-active .pi-enh-session-row-host:not([data-pi-native-session-menu-owner]) .pi-enh-session-msg-count {
         max-width: 40% !important;
-      }
-      html.pi-enh-session-compact-active .pi-enh-session-row-host:not([data-pi-native-session-menu-owner]) .pi-enh-session-model-badge {
-        flex: 1 1 auto !important;
-        max-width: 100% !important;
       }
       html.pi-enh-session-compact-active .pi-enh-session-row-host:not([data-pi-native-session-menu-owner]) .pi-enh-session-msg-count {
         display: none !important;
@@ -2131,13 +2098,13 @@
        ========================================== */
     /* 立即同步提升包含有标签行的外层绝对定位容器高度，绝不延迟溢出 */
     [data-pi-native-session-scroll="true"] div:has(> .pi-enh-session-row-host[data-pi-enh-has-tags="true"]:not([data-pi-enh-has-odoo-addons="true"])):not(:has(> [data-pi-workgroup-children])) {
-      min-height: 60px !important;
+      min-height: 53px !important;
     }
     .pi-enh-session-row-host[data-pi-enh-has-tags="true"]:not([data-pi-enh-has-odoo-addons="true"]) {
-      height: 60px !important;
-      min-height: 60px !important;
-      padding-top: 6px !important;
-      padding-bottom: 7px !important;
+      height: 53px !important;
+      min-height: 53px !important;
+      padding-top: 4px !important;
+      padding-bottom: 4px !important;
       box-sizing: border-box !important;
     }
     .pi-enh-session-row-host[data-pi-enh-has-odoo-addons="true"] .pi-enh-session-tags-row {
@@ -2149,7 +2116,7 @@
       display: flex;
       align-items: center;
       gap: 5px;
-      margin-top: 5px;
+      margin-top: 3px;
       margin-bottom: 0;
       padding: 1px 0;
       flex-wrap: nowrap;
@@ -4424,7 +4391,7 @@
     html.pi-enh-scrollbar-active [class*="[scrollbar-width:none]"]:not([data-pi-native-scroll-owner])::-webkit-scrollbar-thumb {
       background-color: color-mix(in srgb, var(--text-dim) 42%, transparent) !important;
       background-clip: padding-box !important;
-      border: 1.5px solid transparent !important;
+      border: 1px solid transparent !important;
       border-radius: 999px !important;
     }
     html.pi-enh-scrollbar-active .chat-content .overflow-y-auto:not([data-pi-native-scroll-owner])::-webkit-scrollbar-thumb:hover,
@@ -4677,18 +4644,29 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      width: 20px;
-      height: 20px;
-      border-radius: 4px;
-      border: 1px solid var(--border, #3f3f46);
-      background: var(--bg-card, rgba(39, 39, 42, 0.7));
-      color: var(--text, #e4e4e7);
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      background: rgba(15, 23, 42, 0.36);
+      color: rgba(255, 255, 255, 0.94);
       cursor: pointer;
       font-size: 11px;
       line-height: 1;
       padding: 0;
-      transition: all 0.15s ease;
-      box-shadow: 0 1px 2px rgba(0,0,0,0.15);
+      transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.18);
+    }
+    .pi-enh-path-btn svg {
+      display: block;
+      width: 13px;
+      height: 13px;
+      pointer-events: none;
+    }
+    .pi-enh-path-btn.errored {
+      background: #dc2626 !important;
+      border-color: #f87171 !important;
+      color: #ffffff !important;
     }
     .pi-enh-path-btn:hover {
       background: var(--bg-hover, #52525b);
@@ -5936,41 +5914,7 @@
 
 
 
-    /* 正在同步最新内容微型胶囊浮标：吸附在输入框或队列的左上方，醒目半透明微光呈现 */
-    [data-session-sync-status="syncing"] {
-      position: fixed !important;
-      left: max(16px, env(safe-area-inset-left, 16px)) !important;
-      bottom: calc(var(--pi-enh-composer-height, 120px) + 24px) !important;
-      z-index: 45 !important;
-      display: inline-flex !important;
-      align-items: center !important;
-      gap: 8px !important;
-      width: auto !important;
-      min-width: 0 !important;
-      padding: 5px 13px 5px 10px !important;
-      border-radius: 999px !important;
-      background: rgba(17, 24, 39, 0.94) !important;
-      backdrop-filter: blur(12px) !important;
-      -webkit-backdrop-filter: blur(12px) !important;
-      border: 1px solid rgba(129, 140, 248, 0.55) !important;
-      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45), 0 0 12px rgba(99, 102, 241, 0.3) !important;
-      color: #e0e7ff !important;
-      font-size: 11.5px !important;
-      font-weight: 600 !important;
-      line-height: 1 !important;
-      pointer-events: none !important;
-      animation: pi-sync-pop 0.22s cubic-bezier(0.16, 1, 0.3, 1) !important;
-    }
-
-    /* 当队列面板可见展开时，动态提高 bottom 偏移，精确居于队列栏左上方 */
-    .chat-content:has(.pi-enh-queue-panel:not([hidden])) [data-session-sync-status="syncing"] {
-      bottom: calc(var(--pi-enh-composer-height, 120px) + 68px) !important;
-    }
-
-    @keyframes pi-sync-pop {
-      from { opacity: 0; transform: translateY(6px) scale(0.96); }
-      to { opacity: 1; transform: translateY(0) scale(1); }
-    }
+    /* [v1.52.43] Sync indicator migrated into the unified composer bottom status bar (app/composer.css). */
 
 
 

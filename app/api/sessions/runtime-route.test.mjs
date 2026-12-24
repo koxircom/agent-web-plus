@@ -212,7 +212,7 @@ test("deleting an unpersisted session shuts down its runtime and invalidates cac
     );
 
     assert.equal(response.status, 200, response.status === 200 ? undefined : JSON.stringify(await response.clone().json()));
-    assert.deepEqual(await response.json(), { ok: true });
+    assert.deepEqual(await response.json(), { ok: true, deletedSessionIds: [id] });
     assert.equal(shutdownCalled, true);
     assert.equal(globalThis.__piSessions.has(id), false);
     assert.equal(globalThis.__piSessionPathCache.has(id), false);
@@ -448,6 +448,65 @@ test("disk session detail uses the worker and preserves summary, info and usage 
   assert.equal(detail.treeFormat, "summary");
   assert.equal(typeof detail.snapshotRevision, "string");
   assert.ok(detail.usageDeleteGuard);
+});
+
+test("disk session detail derives Pi context usage from the last authoritative assistant usage", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "pi-web-disk-context-"));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  const previousSessionsDir = process.env.PI_SESSIONS_DIR;
+  const previousRegistry = globalThis.__piSessions;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  process.env.PI_SESSIONS_DIR = dir;
+  globalThis.__piSessions = new Map();
+
+  await writeFile(join(dir, "models.json"), JSON.stringify({
+    providers: {
+      "fixture-prov": { models: [{ id: "fixture-model", contextWindow: 1000 }] },
+    },
+  }));
+  const manager = SessionManager.create(dir, dir);
+  manager.appendMessage({ role: "user", content: "context fixture", timestamp: Date.now() });
+  manager.appendMessage({
+    role: "assistant",
+    provider: "fixture-prov",
+    model: "fixture-model",
+    content: [{ type: "text", text: "done" }],
+    stopReason: "stop",
+    usage: {
+      input: 100,
+      output: 20,
+      cacheRead: 300,
+      cacheWrite: 0,
+      totalTokens: 420,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+    },
+    timestamp: Date.now(),
+  });
+  const id = manager.getSessionId();
+  cacheSessionPath(id, manager.getSessionFile());
+  invalidateSessionListCache();
+
+  t.after(async () => {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    if (previousSessionsDir === undefined) delete process.env.PI_SESSIONS_DIR;
+    else process.env.PI_SESSIONS_DIR = previousSessionsDir;
+    globalThis.__piSessions = previousRegistry;
+    invalidateSessionPathCache(id);
+    invalidateSessionListCache();
+    await getSessionHistoryPool().closeAll();
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const response = await getSessionDetail(
+    new Request(`http://localhost/api/sessions/${id}?tree=summary`),
+    { params: Promise.resolve({ id }) },
+  );
+  const detail = await response.json();
+  assert.equal(response.status, 200, response.status === 200 ? undefined : JSON.stringify(detail));
+  assert.equal(detail.stats.tokens.total, 420);
+  assert.deepEqual(detail.usage.contextUsage, { tokens: 420, contextWindow: 1000, percent: 42 });
+  assert.equal(detail.usage.tokens.total, detail.stats.tokens.total);
 });
 
 test("session detail returns unencoded JSON for HTTP-layer compression", async (t) => {

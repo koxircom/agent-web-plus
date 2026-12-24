@@ -5,7 +5,11 @@
  * extracted from enhancement module 05.
  */
 
-import { matchConservativeQuickReplyFromText as fallbackMatchConservativeQuickReplyFromText } from "./native-composer-enhancements.ts";
+import {
+  isMobileEnvironment as detectMobileEnvironment,
+  matchConservativeQuickReplyFromText as fallbackMatchConservativeQuickReplyFromText,
+  resolveMobileEnterDeviceMode,
+} from "./native-composer-enhancements.ts";
 
 export const QUICK_ACTIONS_BRIDGE_URL = "http://127.0.0.1:30149/quick-actions";
 export const QUICK_ACTIONS_STORAGE_KEY = "pi-enh-ai-quick-actions-v1";
@@ -300,47 +304,7 @@ export function formatComposerModesStatusText(rawText: string, options: any = {}
 }
 
 export function isMobileEnvironmentImpl(getPluginSetting?: (id: string, key: string) => any): boolean {
-  try {
-    if (typeof window !== "undefined") {
-      if (typeof (window as any).__PI_ENH_FORCE_MOBILE__ === "boolean") return (window as any).__PI_ENH_FORCE_MOBILE__;
-      if (typeof (window as any).__PI_FORCE_MOBILE__ === "boolean") return (window as any).__PI_FORCE_MOBILE__;
-    }
-    if (typeof window !== "undefined") {
-      let mode = getPluginSetting?.("mobile-enter-newline", "deviceMode") ?? null;
-      if (!mode) {
-        try {
-          const settings = JSON.parse(localStorage.getItem("pi-enh-settings-v1") || "{}")?.settings?.["mobile-enter-newline"];
-          mode = settings?.deviceMode ?? settings?.environmentMode ?? null;
-        } catch {}
-      }
-      if (!mode) {
-        try {
-          mode = localStorage.getItem("pi-enh-mobile-enter-device-mode")
-            ?? localStorage.getItem("pi-enh-device-mode-override");
-        } catch {}
-      }
-      if (mode === "desktop") return false;
-      if (mode === "mobile") return true;
-    }
-    const win = typeof window !== "undefined" ? window : null;
-    const hasCoarsePrimary = Boolean(win?.matchMedia?.("(pointer: coarse)")?.matches);
-    const hasFinePrimary = Boolean(win?.matchMedia?.("(pointer: fine)")?.matches);
-    const hasHover = Boolean(win?.matchMedia?.("(hover: hover)")?.matches);
-    const hasTouch = Boolean(win && ("ontouchstart" in win || (navigator?.maxTouchPoints || 0) > 0));
-    if (hasCoarsePrimary && !hasFinePrimary && !hasHover && hasTouch) return true;
-    const uaData = (navigator as any)?.userAgentData;
-    if (uaData && typeof uaData.mobile === "boolean") {
-      if (uaData.mobile) return true;
-      if (typeof uaData.platform === "string" && ["Windows", "macOS", "Linux", "Chrome OS", "Chromium OS"].includes(uaData.platform)) return false;
-    }
-    const ua = typeof navigator !== "undefined" ? navigator?.userAgent || "" : "";
-    if (/Android.*Mobile|iPhone|iPod|Windows Phone|BlackBerry|IEMobile|Opera Mini/i.test(ua)) return true;
-    if (/Windows NT|Macintosh|X11|CrOS/i.test(ua) && !/Mobile|Android|iPhone|iPad/i.test(ua)) return false;
-    if (/iPad|Android/i.test(ua)) return true;
-    return false;
-  } catch {
-    return false;
-  }
+  return detectMobileEnvironment(resolveMobileEnterDeviceMode(getPluginSetting));
 }
 
 export function syncPwaStandaloneStateImpl(): void {
@@ -772,7 +736,9 @@ export async function executeComposerGoalAction(
       });
       const data = await res.json().catch(() => null);
       const parsed = deps.parseExtensionStatus(data, "composer-modes");
-      const exp = norm === "pause" ? "paused" : "active";
+      const actionSettled = norm === "pause"
+        ? (parsed?.paused === true || parsed?.pausePending === true || parsed?.goalStatus === "paused" || parsed?.goalStatus === "pending")
+        : (parsed?.goalStatus === "active" || (parsed?.paused !== true && parsed?.pausePending !== true));
       const ok =
         parsed?.version === 1 &&
         parsed.goalKnown === true &&
@@ -780,7 +746,7 @@ export async function executeComposerGoalAction(
           ? !parsed.goal && !parsed.goalIdentity
           : parsed.goalIdentity?.objective === id.objective &&
             parsed.goalIdentity?.createdAt === id.createdAt &&
-            parsed.goalStatus === exp);
+            actionSettled);
       if (!res.ok || data?.success !== true || !ok) {
         deps.showToast(data?.error || "目标操作尚未确认，请刷新状态", null, 3000);
         return false;

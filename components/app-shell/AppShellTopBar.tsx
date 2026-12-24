@@ -3,6 +3,7 @@
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { GitDeliveryStatus } from "@/lib/git-delivery-logic";
+import type { SessionInfo } from "@/lib/types";
 import { DebugPanelBoundary } from "../DebugPanelBoundary";
 import { SessionUsageSummary } from "../SessionUsageSummary";
 import { GitDeliveryPanel } from "../GitDeliveryPanel";
@@ -13,9 +14,17 @@ import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { formatCompactTokens } from "@/lib/format-tokens";
 import { formatPostCompactionEstimateNote } from "@/lib/post-compaction-context";
+import { scopedSubagentsForSession } from "@/lib/subagent-scope";
+import {
+  subagentDetailStatusForSession,
+  summarizeSubagentStatuses,
+  unifiedSubagentStatusToDetailStatus,
+  type SubagentDetailStatus,
+} from "@/lib/subagent-status-indicator";
+import { PHONE_SCREEN_WORK_TAB_ID, SUBAGENTS_WORK_TAB_ID, SWARM_WORK_TAB_ID } from "@/lib/live-work-tabs";
+import { TopbarLiveWorkIndicators } from "./TopbarLiveWorkIndicators";
 import { getEngineCapabilities } from "@/lib/execution-engine-capabilities";
 import {
-  type SessionCopyField,
   AGENT_PANEL_WIDTH,
   TOP_BAR_ICON_BUTTON_SIZE,
   hasSessionBranches,
@@ -24,9 +33,7 @@ import {
   AgentSessionPanel,
   BranchNavigator,
   CheckpointRollbackModal,
-  CodexSubagentsPanel,
   DebugPanel,
-  SwarmPanel,
   UnifiedTasksPopover,
 } from "./AppShellDynamicPanels";
 
@@ -62,10 +69,8 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
     closeDebugPanel,
     codexInitialAgentId,
     contextUsage,
-    copiedSessionField,
     debugSnapshotReaderRef,
     handleBranchLeafChange,
-    handleCopySessionField,
     handleMobileNavigationOpenChange,
     handleMobileToolbarMoreToggle,
     handleSelectSession,
@@ -77,6 +82,16 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
     mobileToolbarRef,
     openCodexSubagentsPanel,
     openSwarmPanel,
+    openSwarmWorkTab,
+    openSubagentsWorkTab,
+    openPhoneWorkTab,
+    swarmWorkTabOpen,
+    subagentsWorkTabOpen,
+    phoneWorkTabOpen,
+    phoneBridgeAvailable,
+    phoneActive,
+    closeWorkTab,
+    activeFileTabId,
     overflowMenuRect,
     overflowMenuRef,
     overflowTriggerRef,
@@ -169,6 +184,115 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
     ? tasksSnapshot.badgeCount
     : activeSwarmCount;
 
+  const liveSwarmCount = useMemo(() => {
+    const items = Array.isArray(tasksSnapshot?.activeItems) ? tasksSnapshot.activeItems : [];
+    return items.filter((item: { kind?: string; status?: string }) =>
+      item.kind === "swarm_board"
+      && (item.status === "running" || item.status === "waiting_decision" || item.status === "needs_review")).length;
+  }, [tasksSnapshot]);
+
+  const scopedSubagentSessions = useMemo(() => {
+    const sessions: SessionInfo[] = Array.isArray(sessionsWithSelection) ? sessionsWithSelection : [];
+    const byId = new Map<string, SessionInfo>(sessions.map((session) => [session.id, session]));
+    return scopedSubagentsForSession(activeSessionFamily, selectedSession?.id ?? null, byId);
+  }, [activeSessionFamily, selectedSession?.id, sessionsWithSelection]);
+
+  const subagentIndicator = useMemo(() => {
+    const detailStatuses: SubagentDetailStatus[] = [];
+    for (const session of scopedSubagentSessions) {
+      const status = subagentDetailStatusForSession(session, runningSessionIds);
+      if (status) detailStatuses.push(status);
+    }
+    // Codex/ACP subagents are loaded per selected parent session; include them
+    // only when the active engine owns that scoped subagent list.
+    if (selectedSession && (activeExecutionEngine === "codex" || activeExecutionEngine === "acp")) {
+      const items = Array.isArray(tasksSnapshot?.allItems) ? tasksSnapshot.allItems : [];
+      for (const item of items as Array<{ kind?: string; status?: string }>) {
+        if (item.kind === "codex_subagent" || item.kind === "acp_subagent") {
+          detailStatuses.push(unifiedSubagentStatusToDetailStatus(item.status));
+        }
+      }
+    }
+    return summarizeSubagentStatuses(detailStatuses);
+  }, [activeExecutionEngine, runningSessionIds, scopedSubagentSessions, selectedSession, tasksSnapshot]);
+
+  const liveSubagentState = subagentIndicator?.state ?? "completed";
+  const liveSubagentCount = subagentIndicator?.count ?? 0;
+
+  const swarmCurrent = Boolean(swarmWorkTabOpen && rightPanelOpen && activeFileTabId === SWARM_WORK_TAB_ID);
+  const subagentsCurrent = Boolean(subagentsWorkTabOpen && rightPanelOpen && activeFileTabId === SUBAGENTS_WORK_TAB_ID);
+  const phoneCurrent = Boolean(phoneWorkTabOpen && rightPanelOpen && activeFileTabId === PHONE_SCREEN_WORK_TAB_ID);
+  const handleToggleSwarmWorkTab = () => {
+    if (swarmCurrent) {
+      closeWorkTab?.("swarm");
+    } else if (typeof openSwarmWorkTab === "function") {
+      openSwarmWorkTab(null);
+    } else {
+      openSwarmPanel?.(null);
+    }
+  };
+  const handleToggleSubagentsWorkTab = () => {
+    if (subagentsCurrent) {
+      closeWorkTab?.("subagents");
+    } else if (typeof openSubagentsWorkTab === "function") {
+      openSubagentsWorkTab();
+    } else {
+      openCodexSubagentsPanel?.(null);
+    }
+  };
+  const phoneButton = phoneBridgeAvailable ? (
+    <button
+      type="button"
+      data-topbar-phone-screen="true"
+      aria-pressed={phoneCurrent}
+      aria-label={locale?.toLowerCase().startsWith("en") ? "Phone live screen" : "手机实时画面"}
+      title={locale?.toLowerCase().startsWith("en") ? "Phone live screen" : "手机实时画面"}
+      className={isMobile ? undefined : "ow-topbar-btn"}
+      onClick={() => {
+        if (phoneCurrent) {
+          closeWorkTab?.("phone");
+        } else {
+          openPhoneWorkTab?.();
+        }
+      }}
+      style={{
+        position: "relative",
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: isMobile ? TOP_BAR_ICON_BUTTON_SIZE : 28,
+        height: isMobile ? TOP_BAR_ICON_BUTTON_SIZE : 28,
+        padding: 0,
+        border: "none",
+        borderRadius: isMobile ? 0 : 8,
+        background: phoneCurrent ? "color-mix(in srgb, var(--accent) 14%, transparent)" : "transparent",
+        color: phoneCurrent ? "var(--accent)" : "var(--text-muted)",
+        cursor: "pointer",
+        flexShrink: 0,
+        transition: "color 0.14s, background-color 0.14s",
+      }}
+    >
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="6" y="2" width="12" height="20" rx="2.5" />
+        <line x1="12" y1="18" x2="12.01" y2="18" />
+      </svg>
+      {phoneActive && (
+        <span
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            top: 4,
+            right: 4,
+            width: 6,
+            height: 6,
+            borderRadius: "50%",
+            background: "#10b981",
+          }}
+        />
+      )}
+    </button>
+  ) : null;
+
   const closeOverflow = useCallback(() => {
     setMobileToolbarMoreOpen?.(false);
   }, [setMobileToolbarMoreOpen]);
@@ -260,6 +384,19 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
               }}
             >
               {renderSessionStatsButton(true)}
+              <TopbarLiveWorkIndicators
+                mobile
+                swarmCount={liveSwarmCount}
+                subagentCount={liveSubagentCount}
+                subagentState={liveSubagentState}
+                subagentSummary={subagentIndicator}
+                locale={locale}
+                swarmCurrent={swarmCurrent}
+                subagentsCurrent={subagentsCurrent}
+                onOpenSwarm={handleToggleSwarmWorkTab}
+                onOpenSubagents={handleToggleSubagentsWorkTab}
+              />
+              {phoneButton}
               {tasksBadgeCount > 0 && typeof renderTasksButton === "function" && renderTasksButton(true)}
               <TopbarOverflowButton
                 buttonRef={resolvedOverflowTriggerRef}
@@ -310,6 +447,18 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                   />
                 </div>
               )}
+              <TopbarLiveWorkIndicators
+                swarmCount={liveSwarmCount}
+                subagentCount={liveSubagentCount}
+                subagentState={liveSubagentState}
+                subagentSummary={subagentIndicator}
+                locale={locale}
+                swarmCurrent={swarmCurrent}
+                subagentsCurrent={subagentsCurrent}
+                onOpenSwarm={handleToggleSwarmWorkTab}
+                onOpenSubagents={handleToggleSubagentsWorkTab}
+              />
+              {phoneButton}
               {renderSafetyModeButton(false)}
               {renderSessionStatsButton(false)}
               {overflowItems.length > 0 && (
@@ -469,46 +618,6 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                   onClose={() => setActiveTopPanel(null)}
                 />
               )}
-              {activeTopPanel === "codex-subagents" && selectedSession && (
-                <CodexSubagentsPanel
-                  embedded
-                  sessionId={selectedSession.id}
-                  sessionTitle={selectedSession.name || selectedSession.id}
-                  isMobile={isMobile}
-                  initialAgentId={codexInitialAgentId ?? null}
-                  parentRunning={Boolean(runningSessionIds?.has?.(selectedSession.id))}
-                  onBackToTasks={() => setActiveTopPanel("tasks")}
-                  onClose={() => setActiveTopPanel(null)}
-                />
-              )}
-              {activeTopPanel === "swarm" && (
-                <SwarmPanel
-                  open
-                  mode="topbar"
-                  sessionId={selectedSession?.id ?? null}
-                  cwd={activeCwd ?? null}
-                  initialSwarmId={swarmInitialId}
-                  initialCreate={Boolean(swarmInitialCreate)}
-                  defaultExecutionEngine={activeExecutionEngine}
-                  onBackToTasks={() => setActiveTopPanel("tasks")}
-                  onOpenGitDiffReview={activeCwd && typeof openGitDiffModal === "function" ? () => {
-                    setActiveTopPanel(null);
-                    openGitDiffModal();
-                  } : undefined}
-                  onBoardsChange={setSwarmBoardsFromPanel}
-                  onClose={() => {
-                    setActiveTopPanel(null);
-                    setSwarmInitialId(null);
-                    setSwarmInitialCreate?.(false);
-                  }}
-                  onActiveCountChange={setActiveSwarmCount}
-                  onEnsureSession={ensureActiveSessionForSwarm}
-                  onOpenWorkerSession={handleOpenSession ? (sid: string) => {
-                    setActiveTopPanel(null);
-                    void handleOpenSession(sid);
-                  } : undefined}
-                />
-              )}
               {activeTopPanel === "checkpoints" && (
                 <CheckpointRollbackModal
                   open
@@ -562,36 +671,6 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                   </div>
                   <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "12px 16px" }}>
                   {sessionStats ? (() => {
-                    const formatDuration = (ms: number) => {
-                      if (ms <= 0) return "0s";
-                      const totalSec = Math.floor(ms / 1000);
-                      const h = Math.floor(totalSec / 3600);
-                      const m = Math.floor((totalSec % 3600) / 60);
-                      const s = totalSec % 60;
-                      if (h > 0) return `${h}h ${m}m`;
-                      if (m > 0) return `${m}m ${s}s`;
-                      return `${s}s`;
-                    };
-                    const totalActiveMs = sessionStats.totalActiveMs ?? 0;
-                    const ws = selectedSession;
-                    const sessionRows = [
-                       ...(sessionStats.sessionName ? [{ label: translate("session.name"), value: sessionStats.sessionName, copyField: null }] : []),
-                       { label: translate("session.file"), value: sessionStats.sessionFile ?? translate("session.inMemory"), copyField: "file" as const },
-                       { label: translate("session.id"), value: sessionStats.sessionId, copyField: "id" as const },
-                       ...(totalActiveMs > 0 ? [{ label: translate("session.totalActive"), value: formatDuration(totalActiveMs), copyField: null }] : []),
-                    ];
-                    const projectRows = [
-                      ...(ws ? [{ label: translate("session.projectDir"), value: ws.projectRoot ?? ws.cwd, copyField: "projectDir" as const }] : []),
-                      ...(ws?.branch ? [{ label: translate("session.gitBranch"), value: ws.branch, copyField: "gitBranch" as const }] : []),
-                      ...(ws?.isWorktree ? [{ label: translate("session.gitWorktree"), value: ws.cwd, copyField: "gitWorktree" as const }] : []),
-                    ];
-                    const messageRows = [
-                       [translate("session.user"), sessionStats.userMessages.toLocaleString(locale)],
-                       [translate("session.assistant"), sessionStats.assistantMessages.toLocaleString(locale)],
-                       [translate("session.toolCalls"), sessionStats.toolCalls.toLocaleString(locale)],
-                       [translate("session.toolResults"), sessionStats.toolResults.toLocaleString(locale)],
-                       [translate("session.total"), sessionStats.totalMessages.toLocaleString(locale)],
-                    ];
                     const tokenRows = sessionStats.tokenUsageAvailable===false ? [["Token", "待同步"]] : [
                        [translate("session.input"), formatCompactTokens(sessionStats.tokens.input)],
                        [translate("session.output"), formatCompactTokens(sessionStats.tokens.output)],
@@ -599,8 +678,8 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                        ...(sessionStats.tokens.cacheWrite > 0 ? [[translate("session.cacheWrite"), formatCompactTokens(sessionStats.tokens.cacheWrite)]] : []),
                        [translate("session.total"), formatCompactTokens(sessionStats.tokens.total)],
                     ];
-                    const ctx = contextUsage ?? sessionStats.contextUsage;
-                    const contextUsageUnavailableReason = sessionStats.sessionId === selectedSession?.id
+                    const ctx = (selectedSession?.id && sessionStats.sessionId === selectedSession.id ? sessionStats.contextUsage : undefined) ?? contextUsage;
+                    const contextUsageUnavailableReason = selectedSession?.id && sessionStats.sessionId === selectedSession.id
                       ? sessionStats.contextUsageUnavailableReason : undefined;
                     const contextSummary = ctx?.contextWindow
                       ? ctx.tokens !== null
@@ -617,148 +696,27 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                          ? [[translate("session.cacheHitRate"), `${(sessionStats.tokens.cacheRead / (sessionStats.tokens.cacheRead + sessionStats.tokens.cacheWrite + sessionStats.tokens.input) * 100).toFixed(1)}%`]]
                          : []),
                     ];
-                    const section = (
-                      title: string,
-                      sectionRows: string[][],
-                      valueAlign: "left" | "right" = "left",
-                      compact = false,
-                    ) => (
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 11, fontWeight: 700, color: "var(--text)", marginBottom: 6 }}>{title}</div>
-                          <div style={{
-                            display: "grid",
-                            gridTemplateColumns: compact ? "max-content max-content" : "auto minmax(0, 1fr)",
-                            columnGap: compact ? 14 : 12,
-                            rowGap: 4,
-                            justifyContent: compact ? "start" : undefined,
-                          }}>
-                            {sectionRows.map(([label, value]) => (
-                              <div key={`${title}:${label}`} style={{ display: "contents" }}>
-                                <div style={{ color: "var(--text-dim)", whiteSpace: "nowrap" }}>{label}</div>
-                                <div style={{
-                                  color: "var(--text-muted)",
-                                  minWidth: 0,
-                                  overflowWrap: compact ? "normal" : "anywhere",
-                                  textAlign: valueAlign,
-                                  whiteSpace: valueAlign === "right" ? "nowrap" : "normal",
-                                }}>{value}</div>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      );
-                    const copyTitleKey: Record<SessionCopyField, string> = {
-                      file: "session.copyFile",
-                      id: "session.copyId",
-                      projectDir: "session.copyProjectDir",
-                      gitBranch: "session.copyGitBranch",
-                      gitWorktree: "session.copyGitWorktree",
-                    };
-                    const copyButton = (field: SessionCopyField, value: string) => {
-                      const copied = copiedSessionField === field;
-                      return (
-                        <button
-                          type="button"
-                          title={copied ? translate("session.copied") : translate(copyTitleKey[field])}
-                          onClick={() => handleCopySessionField(field, value)}
-                          style={{
-                            alignSelf: "start",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            width: 22,
-                            height: 22,
-                            marginTop: -2,
-                            color: copied ? "var(--accent)" : "var(--text-dim)",
-                            background: "transparent",
-                            border: "1px solid var(--border)",
-                            borderRadius: 4,
-                            cursor: "pointer",
-                            flex: "0 0 auto",
-                            transition: "color 0.12s, border-color 0.12s, background 0.12s",
-                          }}
-                          onMouseEnter={(e) => {
-                            e.currentTarget.style.color = "var(--accent)";
-                            e.currentTarget.style.borderColor = "var(--accent)";
-                            e.currentTarget.style.background = "var(--bg-hover)";
-                          }}
-                          onMouseLeave={(e) => {
-                            e.currentTarget.style.color = copied ? "var(--accent)" : "var(--text-dim)";
-                            e.currentTarget.style.borderColor = "var(--border)";
-                            e.currentTarget.style.background = "transparent";
-                          }}
-                        >
-                          {copied ? (
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                              <polyline points="20 6 9 17 4 12" />
-                            </svg>
-                          ) : (
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                              <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                            </svg>
-                          )}
-                        </button>
-                      );
-                    };
-                    const sessionInfoSection = (
-                      <div style={{ minWidth: 0 }}>
-                         <div style={{ fontSize: 11, fontWeight: 700, color: "var(--text)", marginBottom: 6 }}>{translate("session.infoSection")}</div>
-                        <div style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr) auto", columnGap: 12, rowGap: 8, alignItems: "start" }}>
-                          {sessionRows.map((row) => (
-                            <div key={`session-info:${row.label}`} style={{ display: "contents" }}>
-                              <div style={{ color: "var(--text-dim)", whiteSpace: "nowrap" }}>{row.label}</div>
-                              <div style={{
-                                color: "var(--text-muted)",
-                                minWidth: 0,
-                                overflowWrap: "anywhere",
-                                wordBreak: "break-word",
-                                whiteSpace: "normal",
-                              }}>{row.value}</div>
-                              <div>{row.copyField ? copyButton(row.copyField, row.value) : null}</div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                    const projectInfoSection = projectRows.length > 0 ? (
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 11, fontWeight: 700, color: "var(--text)", marginBottom: 6 }}>{translate("session.projectSection")}</div>
-                        <div style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr) auto", columnGap: 12, rowGap: 8, alignItems: "start" }}>
-                          {projectRows.map((row) => (
-                            <div key={`project-info:${row.label}`} style={{ display: "contents" }}>
-                              <div style={{ color: "var(--text-dim)", whiteSpace: "nowrap" }}>{row.label}</div>
-                              <div style={{
-                                color: "var(--text-muted)",
-                                minWidth: 0,
-                                overflowWrap: "anywhere",
-                                wordBreak: "break-word",
-                                whiteSpace: "normal",
-                              }}>{row.value}</div>
-                              <div>{row.copyField ? copyButton(row.copyField, row.value) : null}</div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ) : null;
-
+                    const tokenSectionRows = [...tokenRows, ...extraTokenRows];
                     return (
                       <div style={{
-                        display: "grid",
-                        gridTemplateColumns: isMobile
-                          ? "1fr"
-                          : "repeat(auto-fit, minmax(min(100%, 240px), 1fr))",
-                        gap: isMobile ? 16 : 24,
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 12,
                         fontSize: 12,
                         lineHeight: 1.5,
                         fontFamily: "var(--font-mono)",
                       }}>
-                        <div style={{ display: "flex", flexDirection: "column", gap: isMobile ? 16 : 20 }}>
-                          {sessionInfoSection}
-                          {projectInfoSection}
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: 11, fontWeight: 700, color: "var(--text)", marginBottom: 6 }}>{translate("session.tokens")}</div>
+                          <div style={{ display: "grid", gridTemplateColumns: "auto minmax(0, 1fr)", columnGap: 12, rowGap: 4 }}>
+                            {tokenSectionRows.map(([label, value]) => (
+                              <div key={label} style={{ display: "contents" }}>
+                                <div style={{ color: "var(--text-dim)", whiteSpace: "nowrap" }}>{label}</div>
+                                <div style={{ color: "var(--text-muted)", minWidth: 0, overflowWrap: "anywhere", wordBreak: "break-word", textAlign: "right", whiteSpace: "normal" }}>{value}</div>
+                              </div>
+                            ))}
+                          </div>
                         </div>
-                         {section(sessionStats.messageCountsScope==="loaded"?"消息统计（已加载部分）":translate("session.messages"), messageRows)}
-                         {section(translate("session.tokens"), [...tokenRows, ...extraTokenRows], "right", true)}
                       </div>
                     );
                   })() : (

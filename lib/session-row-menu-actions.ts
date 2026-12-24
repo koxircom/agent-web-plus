@@ -224,6 +224,11 @@ export function dispatchOptimisticSessionDelete(ids: readonly string[], pending:
   if (typeof window === "undefined" || !ids.length) return;
   window.dispatchEvent(new CustomEvent(SESSION_OPTIMISTIC_DELETE_EVENT, { detail: { ids: [...ids], pending } }));
 }
-export function clampSessionMenu(x: number, y: number, width: number, height: number, viewportWidth: number, viewportHeight: number) {
-  return { x: Math.max(8, Math.min(x, viewportWidth - width - 8)), y: Math.max(8, Math.min(y, viewportHeight - height - 8)) };
+export const SESSION_MENU_VIEWPORT_MARGIN = 12;
+export function clampSessionMenu(x: number, y: number, width: number, height: number, viewportWidth: number, viewportHeight: number, margin = SESSION_MENU_VIEWPORT_MARGIN) {
+  const safeMargin = Math.max(0, margin);
+  return {
+    x: Math.max(safeMargin, Math.min(x, Math.max(safeMargin, viewportWidth - width - safeMargin))),
+    y: Math.max(safeMargin, Math.min(y, Math.max(safeMargin, viewportHeight - height - safeMargin))),
+  };
 }

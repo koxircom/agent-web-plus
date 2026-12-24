@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { CodexUpgradeControl } from "./CodexUpgradeControl";
 import { CodexCliUpgradeControl, type CodexCliStatusSnapshot } from "./CodexCliUpgradeControl";
 import { AcpCliUpgradeControl, type AcpCliStatusSnapshot } from "./AcpCliUpgradeControl";
-import { RuntimePackageUpgradeControl } from "./RuntimePackageUpgradeControl";
+import { RuntimePackageUpgradeControl, isRuntimeUpgradeInProgress } from "./RuntimePackageUpgradeControl";
 import { useI18n } from "@/hooks/useI18n";
 import { BRAND_GITHUB_URL, CODEX_CLI_GITHUB_URL } from "@/lib/branding";
 import type { AppUpdateResponse, CodexCliReleaseStatus, DurableVersionStatus, PiAgentUpdateResponse } from "@/lib/api-types";
@@ -203,10 +203,17 @@ export function NewSessionBrandHeader({
   const { t } = useI18n();
   const [piRelease, setPiRelease] = useState<PiAgentUpdateResponse | null>(null);
   const [fetchedAppUpdate, setFetchedAppUpdate] = useState<AppUpdateResponse | null>(null);
+  const [webUpgradeConfirming, setWebUpgradeConfirming] = useState(false);
+  const appUpgradeTriggerRef = useRef<(() => void) | null>(null);
   const [fetchedDurableRelease, setFetchedDurableRelease] = useState<DurableVersionStatus | null>(null);
   const [piUpdateEnabled, setPiUpdateEnabled] = useState(true);
+  const [upgradeTargetsRunning, setUpgradeTargetsRunning] = useState<Record<string, boolean>>({});
+  const handleUpgradeRunningChange = (target: string, running: boolean) => {
+    setUpgradeTargetsRunning((prev) => (prev[target] === running ? prev : { ...prev, [target]: running }));
+  };
   const activeDurableRelease = durableReleaseStatus !== undefined ? durableReleaseStatus : fetchedDurableRelease;
   const effectiveDurableVersion = activeDurableRelease?.installedVersion || (durableVersion && durableVersion !== "unknown" ? durableVersion : "");
+  const effectivePiVersion = piRelease?.installedVersion || (piVersion && piVersion !== "unknown" ? piVersion : "0.0.0");
   const effectiveSidecarVersion = activeDurableRelease?.sidecarVersion || null;
   const [fetchedCodexStatus, setFetchedCodexStatus] = useState<CodexCliReleaseStatus | null>(null);
   const [fetchedConnectionId, setFetchedConnectionId] = useState<string | null | undefined>(undefined);
@@ -575,6 +582,8 @@ export function NewSessionBrandHeader({
   }, [executionEngine, codexStatus, connectionId]);
 
   const getReleaseLabel = releaseNotesLabel ?? ((version: string) => t("appUpdate.releaseNotes", { version }));
+  // 输入框卡片圆角 18px：上方信息栏左右各内缩同等距离，对齐输入框顶部直线段两端。
+  const composerTopStraightInset = 18;
   const isPending = codexStatus === undefined && activeCodexStatus === null;
   const installedCodexVersion = activeCodexStatus?.installedVersion ?? activeCodexStatus?.currentVersion ?? null;
   const isSelfReportedRunningOnly =
@@ -589,14 +598,66 @@ export function NewSessionBrandHeader({
     activeCodexStatus?.canUpgrade === true &&
     activeCodexStatus.runtimeKind !== "windows-desktop";
 
+  // 版本号有更新（或有升级任务进行中）时，版本信息列改为多行胶囊边框柱，
+  // 避免更新按钮/进度文案与版本号同行造成宽度过宽；更新完成后自动恢复纯文本横排状态。
+  const appUpdateStatus = updateData !== undefined ? updateData : fetchedAppUpdate;
+  const appUpgradeRunning = Boolean(upgradeTargetsRunning.app) || isRuntimeUpgradeInProgress(appUpdateStatus?.upgradeProgress);
+  const piUpgradeRunning = Boolean(upgradeTargetsRunning.pi) || isRuntimeUpgradeInProgress(piRelease?.upgradeProgress);
+  const durableUpgradeRunning = Boolean(upgradeTargetsRunning.durable) || isRuntimeUpgradeInProgress(activeDurableRelease?.upgradeProgress);
+  const webHasPendingUpdate = Boolean(appUpdateStatus?.updateAvailable || appUpgradeRunning);
+  const webCanOneClickUpgrade = Boolean(
+    appUpdateStatus?.updateAvailable
+    && appUpdateStatus.canManage !== false
+    && appUpdateStatus.canUpgrade !== false,
+  );
+  const piHasPendingUpdate = piUpdateEnabled && Boolean(
+    (piRelease?.latestVersion && piRelease.releaseUrl && isNewerReleaseVersion(piRelease.latestVersion, effectivePiVersion))
+    || piUpgradeRunning,
+  );
+  const durableHasPendingUpdate = piUpdateEnabled && Boolean(
+    effectiveDurableVersion
+    && ((activeDurableRelease?.latestVersion && activeDurableRelease.releaseUrl && isNewerReleaseVersion(activeDurableRelease.latestVersion, effectiveDurableVersion))
+      || durableUpgradeRunning),
+  );
+  const hasVersionUpdate = Boolean(webHasPendingUpdate || piHasPendingUpdate || durableHasPendingUpdate);
+  // 只给“有更新或升级中”的那一个版本行加胶囊边框，其余版本行保持普通纯文本行。
+  const buildVersionRowStyle = (active: boolean): React.CSSProperties => active
+    ? {
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "flex-end",
+        justifyContent: "flex-end",
+        gap: 3,
+        minWidth: 0,
+        maxWidth: "100%",
+        padding: "6px 10px",
+        border: "1px solid color-mix(in srgb, var(--border, #3f3f46) 88%, transparent)",
+        borderRadius: 14,
+        background: "color-mix(in srgb, var(--text) 8%, var(--bg-panel, var(--bg)))",
+      }
+    : { display: "flex", flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 6, minWidth: 0, maxWidth: "100%" };
+  const versionUpdateGroupStyle = (active: boolean): React.CSSProperties => active
+    ? { display: "inline-flex", flexDirection: "row", alignItems: "center", justifyContent: "flex-end", flexWrap: "wrap", gap: 6, minWidth: 0, maxWidth: "100%" }
+    : { display: "contents" };
+  const versionLineStyle = (active: boolean): React.CSSProperties => ({
+    display: "inline-flex",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    flexWrap: active ? "wrap" : "nowrap",
+    gap: 6,
+    minWidth: 0,
+    maxWidth: "100%",
+  });
+
   return (
     <div
       data-pi-element="new-session-brand-header"
       data-pi-native-version-header="true"
       className="w-full"
       style={{
-        flex: "1 0 auto",
-        minHeight: "100%",
+        flex: "1 1 auto",
+        minHeight: 0,
         display: "flex",
         flexDirection: "column",
         justifyContent: "flex-end",
@@ -610,11 +671,11 @@ export function NewSessionBrandHeader({
       <div
         data-pi-element="hero-ambient-watermark"
         aria-hidden="true"
+        className="pi-new-session-watermark"
         style={{
           flex: "1 1 auto",
           width: "100%",
           minHeight: isMobile ? 96 : 156,
-          display: "flex",
           alignItems: "center",
           justifyContent: "center",
           padding: isMobile ? "12px 20px 24px" : "24px 32px 44px",
@@ -656,7 +717,9 @@ export function NewSessionBrandHeader({
           width: "100%",
           maxWidth: `calc(var(--chat-content-max-width, 820px) + ${isMobile ? 16 : 32 + Math.max(0, columnEndInset)}px)`,
           margin: "0 auto",
-          padding: isMobile ? "8px 8px 8px" : `10px ${16 + Math.max(0, columnEndInset)}px 8px 16px`,
+          padding: isMobile
+            ? `8px ${8 + composerTopStraightInset}px`
+            : `10px ${16 + composerTopStraightInset + Math.max(0, columnEndInset)}px 8px ${16 + composerTopStraightInset}px`,
           boxSizing: "border-box",
           display: "flex",
           alignItems: "flex-end",
@@ -686,13 +749,47 @@ export function NewSessionBrandHeader({
             flexDirection: "column",
             alignItems: "flex-end",
             textAlign: "right",
-            gap: 3,
+            gap: hasVersionUpdate ? 6 : 3,
             minWidth: 0,
             maxWidth: "100%",
+            // 窄屏换行后仍贴齐输入框顶部直线段右端（space-between 对单元素行会靠左）。
+            marginLeft: "auto",
             lineHeight: 1.35,
           }}
         >
-          <div data-pi-element="web-version-row" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6, minWidth: 0, maxWidth: "100%" }}>
+          <div
+            data-pi-element="web-version-row"
+            data-pi-version-pill={webHasPendingUpdate ? "true" : undefined}
+            style={buildVersionRowStyle(webHasPendingUpdate)}
+          >
+          <div data-pi-version-line="true" style={versionLineStyle(webHasPendingUpdate)}>
+          {webCanOneClickUpgrade ? (
+          <button
+            type="button"
+            data-pi-element="web-version"
+            data-pi-upgrade-trigger="true"
+            title={webUpgradeConfirming
+              ? `再次点击确认升级 AWP 至 v${appUpdateStatus?.latestVersion}`
+              : `发现新版本 v${appUpdateStatus?.latestVersion}，点击一键升级 AWP`}
+            onClick={() => appUpgradeTriggerRef.current?.()}
+            style={{
+              fontSize: 11,
+              whiteSpace: "nowrap",
+              flexShrink: 0,
+              color: webUpgradeConfirming ? "#f59e0b" : "var(--text-dim)",
+              background: "transparent",
+              border: "none",
+              padding: 0,
+              fontFamily: "inherit",
+              cursor: "pointer",
+              transition: "opacity 0.15s",
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.opacity = "0.75")}
+            onMouseLeave={(e) => (e.currentTarget.style.opacity = "1")}
+          >
+            web <span style={{ color: "var(--pi-footer-name-fg, var(--text))" }}>{webUpgradeConfirming ? `确认升级 v${appUpdateStatus?.latestVersion}` : `v${appVersion}`}</span>
+          </button>
+          ) : (
           <a
             href={BRAND_GITHUB_URL}
             target="_blank"
@@ -713,21 +810,30 @@ export function NewSessionBrandHeader({
           >
             web <span style={{ color: "var(--pi-footer-name-fg, var(--text))" }}>v{appVersion}</span>
           </a>
+          )}
           <NewSessionUpdateLink
             label={getReleaseLabel}
             updateData={updateData}
             installedVersion={appVersion}
             onStatusResolved={(next) => setFetchedAppUpdate(next)}
           />
+          </div>
+          {(!hasVersionUpdate || webHasPendingUpdate) ? (
+          <div data-pi-version-updates="true" style={versionUpdateGroupStyle(webHasPendingUpdate)}>
           <RuntimePackageUpgradeControl
             target="app"
             variant="compact"
             status={updateData !== undefined ? updateData : fetchedAppUpdate}
+            onRunningChange={(running) => handleUpgradeRunningChange("app", running)}
+            onConfirmChange={setWebUpgradeConfirming}
+            triggerRef={appUpgradeTriggerRef}
             onStatusUpdate={(next) => {
               writeCachedUpdateResponse("/api/app-update", next);
               setFetchedAppUpdate(next as AppUpdateResponse);
             }}
           />
+          </div>
+          ) : null}
           </div>
           {executionEngine === "codex" ? isNativeCodexHeader ? (() => {
             const nativeStatus: CodexCliStatusSnapshot | null = fetchedNativeCodexStatus
@@ -935,47 +1041,61 @@ export function NewSessionBrandHeader({
             );
           })() : (
           <>
-          <div data-pi-element="pi-version-row" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6, minWidth: 0, maxWidth: "100%" }}>
+          <div
+            data-pi-element="pi-version-row"
+            data-pi-version-pill={piHasPendingUpdate ? "true" : undefined}
+            style={buildVersionRowStyle(piHasPendingUpdate)}
+          >
+            <div data-pi-version-line="true" style={versionLineStyle(piHasPendingUpdate)}>
             <a
               href="https://pi.dev/"
               target="_blank"
               rel="noopener noreferrer"
               data-pi-element="pi-version"
-              title={`当前已安装的 Pi Agent 版本：v${piVersion}；打开 Pi Agent 官方网站`}
-              aria-label={`Pi Agent 当前版本 v${piVersion}，在新标签页打开官方网站`}
+              title={`当前已安装的 Pi Agent 版本：v${effectivePiVersion}；打开 Pi Agent 官方网站`}
+              aria-label={`Pi Agent 当前版本 v${effectivePiVersion}，在新标签页打开官方网站`}
               style={{ fontSize: 11, color: "var(--text-dim)", whiteSpace: "nowrap", flexShrink: 0, textDecoration: "none", cursor: "pointer", transition: "opacity 0.15s" }}
               onMouseEnter={(e) => (e.currentTarget.style.opacity = "0.75")}
               onMouseLeave={(e) => (e.currentTarget.style.opacity = "1")}
             >
-              pi <span style={{ color: "var(--pi-footer-name-fg, var(--text))" }}>v{piVersion}</span>
+              pi <span style={{ color: "var(--pi-footer-name-fg, var(--text))" }}>v{effectivePiVersion}</span>
             </a>
-            {piUpdateEnabled && piRelease?.latestVersion && piRelease.releaseUrl && isNewerReleaseVersion(piRelease.latestVersion, piVersion) ? (
+            {piUpdateEnabled && piRelease?.latestVersion && piRelease.releaseUrl && isNewerReleaseVersion(piRelease.latestVersion, effectivePiVersion) ? (
               <a
                 href={piRelease.releaseUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 data-pi-element="pi-latest-release"
-                title={`GitHub 官方最新版本：v${piRelease.latestVersion}（当前已安装：v${piVersion}）`}
-                aria-label={`在 GitHub 查看 Pi Agent 最新版本 v${piRelease.latestVersion}；当前已安装 v${piVersion}`}
+                title={`GitHub 官方最新版本：v${piRelease.latestVersion}（当前已安装：v${effectivePiVersion}）`}
+                aria-label={`在 GitHub 查看 Pi Agent 最新版本 v${piRelease.latestVersion}；当前已安装 v${effectivePiVersion}`}
                 style={{ display: "inline-flex", alignItems: "center", gap: 3, minWidth: 0, fontSize: 11, color: "var(--accent)", textDecoration: "none", whiteSpace: "nowrap" }}
               >
                 <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>v{piRelease.latestVersion}</span><span style={{ flexShrink: 0 }}>↗</span>
               </a>
             ) : null}
-            {piUpdateEnabled && piRelease ? (
-              <RuntimePackageUpgradeControl
-                target="pi"
-                variant="compact"
-                status={piRelease}
-                onStatusUpdate={(next) => {
-                  writeCachedUpdateResponse("/api/pi-update", next);
-                  setPiRelease(next as PiAgentUpdateResponse);
-                }}
-              />
+            </div>
+            {piUpdateEnabled && piRelease && (!hasVersionUpdate || piHasPendingUpdate) ? (
+              <div data-pi-version-updates="true" style={versionUpdateGroupStyle(piHasPendingUpdate)}>
+                <RuntimePackageUpgradeControl
+                  target="pi"
+                  variant="compact"
+                  status={piRelease}
+                  onRunningChange={(running) => handleUpgradeRunningChange("pi", running)}
+                  onStatusUpdate={(next) => {
+                    writeCachedUpdateResponse("/api/pi-update", next);
+                    setPiRelease(next as PiAgentUpdateResponse);
+                  }}
+                />
+              </div>
             ) : null}
           </div>
           {effectiveDurableVersion ? (
-            <div data-pi-element="durable-version-row" style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 6, minWidth: 0, maxWidth: "100%" }}>
+            <div
+              data-pi-element="durable-version-row"
+              data-pi-version-pill={durableHasPendingUpdate ? "true" : undefined}
+              style={buildVersionRowStyle(durableHasPendingUpdate)}
+            >
+              <div data-pi-version-line="true" style={versionLineStyle(durableHasPendingUpdate)}>
               <a
                 href={`https://www.npmjs.com/package/@earendil-works/pi-durable/v/${encodeURIComponent(effectiveDurableVersion)}`}
                 target="_blank"
@@ -1004,16 +1124,20 @@ export function NewSessionBrandHeader({
                   <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>v{activeDurableRelease.latestVersion}</span><span style={{ flexShrink: 0 }}>↗</span>
                 </a>
               ) : null}
-              {piUpdateEnabled && activeDurableRelease ? (
-                <RuntimePackageUpgradeControl
-                  target="durable"
-                  variant="compact"
-                  status={activeDurableRelease}
-                  onStatusUpdate={(next) => {
-                    writeCachedUpdateResponse("/api/durable-update", next);
-                    setFetchedDurableRelease(next as DurableVersionStatus);
-                  }}
-                />
+              </div>
+              {piUpdateEnabled && activeDurableRelease && (!hasVersionUpdate || durableHasPendingUpdate) ? (
+                <div data-pi-version-updates="true" style={versionUpdateGroupStyle(durableHasPendingUpdate)}>
+                  <RuntimePackageUpgradeControl
+                    target="durable"
+                    variant="compact"
+                    status={activeDurableRelease}
+                    onRunningChange={(running) => handleUpgradeRunningChange("durable", running)}
+                    onStatusUpdate={(next) => {
+                      writeCachedUpdateResponse("/api/durable-update", next);
+                      setFetchedDurableRelease(next as DurableVersionStatus);
+                    }}
+                  />
+                </div>
               ) : null}
             </div>
           ) : null}

@@ -274,10 +274,12 @@ async function prepareSessionDelete(id: string, context: DeleteContext): Promise
   const { sessions, knownPaths, directoryFiles } = context;
   const childrenByParent = new Map<string, string[]>();
   for (const session of sessions) {
-    if (session.relation?.kind !== "subagent") continue;
-    const children = childrenByParent.get(session.relation.parentSessionId) ?? [];
+    if (session.relation?.kind !== "subagent" && session.relation?.kind !== "swarm_worker") continue;
+    const parentId = session.relation.parentSessionId;
+    if (!parentId) continue;
+    const children = childrenByParent.get(parentId) ?? [];
     children.push(session.id);
-    childrenByParent.set(session.relation.parentSessionId, children);
+    childrenByParent.set(parentId, children);
   }
   const sessionPaths = new Map(sessions.map((session) => [session.id, session.path]));
   // Include local files even when the global catalogue is stale or incomplete.

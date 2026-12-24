@@ -317,13 +317,6 @@
       "defaultEnabled": true
     },
     {
-      "id": "session-model-label",
-      "name": "会话模型与思考深度",
-      "desc": "在会话列表中显示该会话当前活动分支的模型名与思考深度；悬浮可查看完整 Provider 信息。",
-      "category": "显示增强",
-      "defaultEnabled": true
-    },
-    {
       "id": "session-item-compact",
       "name": "会话列表紧凑与排版自适应",
       "desc": "优化会话列表在手机浏览器与窄屏侧边栏的排版：手机端精简掉排不下的“多少条消息”，时间与标签强制单行防折行撑高，模型名称支持自适应省略截断，彻底避免挤压导致标题丢失与文字竖排问题。",
@@ -548,6 +541,13 @@
       "category": "显示增强",
       "defaultEnabled": false,
       "alwaysOff": true
+    },
+    {
+      "id": "sidebar-phone-screen-shortcut",
+      "name": "底栏手机投屏快捷入口",
+      "desc": "检测到已接入手机投屏桥接后，在左下角账号与设置之间显示手机直接查看与控制按钮，无需运行会话即可打开。关闭后隐藏该入口。",
+      "category": "快捷操作",
+      "defaultEnabled": true
     }
   ],
   "pluginSettings": {
@@ -741,7 +741,6 @@
         "context-menu",
         "session-pin-archive",
         "session-section-headers",
-        "session-model-label",
         "session-item-compact",
         "session-tags",
         "session-odoo-addons",

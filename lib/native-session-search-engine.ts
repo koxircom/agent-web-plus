@@ -143,11 +143,13 @@ export function createSearchCacheHandlers() {
       for (const item of parentResults) {
         const fullSnippet = `${item.before || ""} ${item.match || ""} ${item.after || ""}`.toLowerCase();
         const sid = item.session?.id;
+        // Prefix narrowing must never resurrect results whose session identity is gone from the current catalogue.
+        if (sid && deps.knownSessionsMap.size > 0 && !deps.knownSessionsMap.has(sid)) continue;
         const sess = sid ? deps.knownSessionsMap.get(sid) : null;
         const sessMeta = `${sess?.name || ""} ${sess?.firstMessage || ""} ${sess?.id || ""}`.toLowerCase();
         const combined = `${fullSnippet} ${sessMeta}`;
         if (keywords.every((kw) => combined.includes(kw.toLowerCase()))) {
-          filtered.push(item);
+          filtered.push(sess ? { ...item, session: sess } : item);
         }
       }
       if (filtered.length > 0) {

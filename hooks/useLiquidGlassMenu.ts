@@ -25,6 +25,8 @@ const DEFAULT_ITEM_SELECTOR =
 const DEFAULT_SELECTED_SELECTOR =
   '[aria-selected="true"], [aria-checked="true"], [aria-current="page"], .is-checked, .is-active';
 
+const PANEL_EDGE_SAFE_MARGIN = 12;
+
 function prefersReducedMotion(): boolean {
   return (
     typeof window !== "undefined" &&
@@ -82,16 +84,19 @@ export function useLiquidGlassMenu({
     let rafDragUpdate = 0;
     let rafAutoScroll = 0;
     let holdTimer = 0;
+    let leaveResetTimer = 0;
     let hoveredItem: HTMLElement | null = null;
     let activeScrubItem: HTMLElement | null = null;
     let downItem: HTMLElement | null = null;
     let downPoint: { clientX: number; clientY: number } | null = null;
+    let appliedDy = 0;
     let isScrubbing = false;
     let pendingPointer: { clientX: number; clientY: number } | null = null;
     let suppressNextClickTarget: HTMLElement | null = null;
     let suppressNextClickUntil = 0;
 
-    const HOLD_TO_SCRUB_MS = 120;
+    const HOLD_TO_SCRUB_MS = 90;
+    const LEAVE_RESET_MS = 180;
     const HOLD_SLOP_PX = 8;
     const EDGE_SCROLL_ZONE_PX = 28;
     const EDGE_SCROLL_STEP_PX = 4.5;
@@ -107,6 +112,21 @@ export function useLiquidGlassMenu({
       if (holdTimer) {
         window.clearTimeout(holdTimer);
         holdTimer = 0;
+      }
+    };
+
+    const clearLeaveReset = () => {
+      if (leaveResetTimer) {
+        window.clearTimeout(leaveResetTimer);
+        leaveResetTimer = 0;
+      }
+    };
+
+    const isKeyboardFocus = (el: HTMLElement): boolean => {
+      try {
+        return typeof el.matches === "function" ? el.matches(":focus-visible") : true;
+      } catch {
+        return true;
       }
     };
 
@@ -135,7 +155,7 @@ export function useLiquidGlassMenu({
 
     const placePill = (target: HTMLElement | null, immediate: boolean) => {
       if (!pill) return;
-      if (!target || !listEl.contains(target)) {
+      if (!target || !listEl.contains(target) || target.classList.contains("is-confirming")) {
         pill.style.opacity = "0";
         return;
       }
@@ -149,24 +169,26 @@ export function useLiquidGlassMenu({
       const scaleY = listEl.offsetHeight > 0 ? listRect.height / listEl.offsetHeight : 1;
       const safeScaleX = Number.isFinite(scaleX) && scaleX > 0.1 ? scaleX : 1;
       const safeScaleY = Number.isFinite(scaleY) && scaleY > 0.1 ? scaleY : 1;
-      const top = (itemRect.top - listRect.top) / safeScaleY - listEl.clientTop + listEl.scrollTop;
-      const left = (itemRect.left - listRect.left) / safeScaleX - listEl.clientLeft + listEl.scrollLeft;
-      const width = itemRect.width / safeScaleX;
-      const height = itemRect.height / safeScaleY;
+      const top = Math.round((itemRect.top - listRect.top) / safeScaleY - listEl.clientTop + listEl.scrollTop);
+      const left = Math.round((itemRect.left - listRect.left) / safeScaleX - listEl.clientLeft + listEl.scrollLeft);
+      const width = Math.round(itemRect.width / safeScaleX);
+      const height = Math.round(itemRect.height / safeScaleY);
 
-      if (immediate || reduced) {
+      if (immediate) {
         pill.style.transition = "none";
       } else {
-        // Clear inline override so CSS rules govern either silky 70ms scrub or 330ms idle glide.
+        // Keep the subtle sliding hover highlight flowing smoothly even when OS
+        // reduced-motion disables panel parallax float (common on Windows).
         pill.style.transition = "";
       }
+      pill.dataset.awpPlaced = "1";
       pill.style.width = `${width}px`;
       pill.style.height = `${height}px`;
       pill.style.transform = `translate3d(${left}px, ${top}px, 0)`;
       pill.style.opacity = "1";
 
-      if (immediate && !reduced) {
-        // Commit immediate snap without fly-in, then re-enable CSS transition next frame.
+      if (immediate) {
+        // Commit immediate snap without fly-in from (0,0), then re-enable CSS glide next frame.
         void pill.offsetHeight;
         cancelAnimationFrame(rafEnableTransition);
         rafEnableTransition = requestAnimationFrame(() => {
@@ -218,9 +240,11 @@ export function useLiquidGlassMenu({
     };
 
     const updateHovered = (item: HTMLElement | null, immediate = false) => {
+      if (item) clearLeaveReset();
       if (item && item !== hoveredItem) {
+        const firstShow = hoveredItem === null && pill?.dataset.awpPlaced !== "1";
         hoveredItem = item;
-        placePill(item, immediate);
+        placePill(item, immediate || firstShow);
       }
     };
 
@@ -230,8 +254,20 @@ export function useLiquidGlassMenu({
       if (rect.height <= 0) return;
       const rawNorm = ((clientY - rect.top) / rect.height) * 2 - 1;
       const clamped = Math.max(-1, Math.min(1, rawNorm));
-      const amp = scrubbing ? Math.min(floatAmplitude, 5) : floatAmplitude;
-      const dy = Math.round(clamped * amp * 10) / 10;
+      const amp = floatAmplitude;
+      let dy = Math.round(clamped * amp * 10) / 10;
+      // Never let the damped float push a viewport-clamped panel past its safe edge.
+      const viewport = window.visualViewport;
+      const viewportTop = viewport?.offsetTop ?? 0;
+      const viewportBottom = viewportTop + (viewport?.height ?? window.innerHeight);
+      const baseTop = rect.top - appliedDy;
+      const baseBottom = rect.bottom - appliedDy;
+      const minDy = viewportTop + PANEL_EDGE_SAFE_MARGIN - baseTop;
+      const maxDy = viewportBottom - PANEL_EDGE_SAFE_MARGIN - baseBottom;
+      const lower = Math.max(-amp, minDy);
+      const upper = Math.min(amp, maxDy);
+      dy = lower <= upper ? Math.max(lower, Math.min(upper, dy)) : 0;
+      appliedDy = dy;
       panelEl.style.setProperty("--awp-lg-dy", `${dy}px`);
     };
 
@@ -302,6 +338,10 @@ export function useLiquidGlassMenu({
       if (downPoint && holdTimer && !isScrubbing) {
         const dx = event.clientX - downPoint.clientX;
         const dy = event.clientY - downPoint.clientY;
+        // Keep the damped vertical panel float responsive immediately on touch drag.
+        if (event.pointerType === "touch" || event.pointerType === "pen") {
+          updatePanelNudge(event.clientY, true);
+        }
         if (Math.hypot(dx, dy) > HOLD_SLOP_PX) {
           // User started a quick scroll swipe before hold timer completed: cancel scrub, let native scroll win.
           clearHoldTimer();
@@ -375,6 +415,7 @@ export function useLiquidGlassMenu({
       activeScrubItem = null;
 
       if (floatAmplitude > 0 && !reduced) {
+        appliedDy = 0;
         panelEl.style.setProperty("--awp-lg-dy", "0px");
       }
 
@@ -407,16 +448,29 @@ export function useLiquidGlassMenu({
     const onFocusIn = (event: FocusEvent) => {
       if (isScrubbing) return;
       const item = resolveItem(event.target);
-      if (item) {
-        hoveredItem = item;
-        placePill(item, false);
-      }
+      if (!item) return;
+      // Ignore non-keyboard programmatic refocus (e.g. submenu hover-close) so the pill
+      // never jumps to the first row while the pointer is hovering elsewhere or outside.
+      if (!isKeyboardFocus(item) && hoveredItem !== item) return;
+      clearLeaveReset();
+      hoveredItem = item;
+      placePill(item, false);
     };
 
     const onListLeave = () => {
       if (isScrubbing) return;
+      clearLeaveReset();
       hoveredItem = null;
-      placePill(findSelected(), false);
+      const selected = findSelected();
+      placePill(selected, false);
+      if (!selected && pill) {
+        leaveResetTimer = window.setTimeout(() => {
+          leaveResetTimer = 0;
+          if (!hoveredItem && !findSelected() && pill) {
+            delete pill.dataset.awpPlaced;
+          }
+        }, LEAVE_RESET_MS);
+      }
     };
 
     listEl.addEventListener("pointerdown", onPointerDown, { passive: true });
@@ -434,12 +488,14 @@ export function useLiquidGlassMenu({
     let onPanelPointerReset: (() => void) | null = null;
 
     if (floatAmplitude > 0 && !reduced) {
+      appliedDy = 0;
       panelEl.style.setProperty("--awp-lg-dy", "0px");
       onPanelPointerMove = (event: PointerEvent) => {
         updatePanelNudge(event.clientY, isScrubbing);
       };
       onPanelPointerReset = () => {
         if (!isScrubbing) {
+          appliedDy = 0;
           panelEl.style.setProperty("--awp-lg-dy", "0px");
         }
       };
@@ -451,6 +507,7 @@ export function useLiquidGlassMenu({
 
     return () => {
       clearHoldTimer();
+      clearLeaveReset();
       stopAutoScroll();
       cancelAnimationFrame(rafEnableTransition);
       cancelAnimationFrame(rafResync);

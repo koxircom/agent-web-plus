@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname as osHostname } from "node:os";
 import path from "node:path";
 import { writePrivateFileAtomicSync } from "./atomic-file.ts";
 import {
@@ -122,9 +122,65 @@ export function getSwarmHttpErrorInfo(error: unknown): SwarmHttpErrorInfo | null
   };
 }
 
+export interface SwarmBoardOwnerLease {
+  pid: number;
+  instanceId: string;
+  hostname?: string;
+  startedAt: string;
+  heartbeatAt: string;
+}
+
+export const SWARM_OWNER_HEARTBEAT_INTERVAL_MS = 20_000;
+export const SWARM_OWNER_LEASE_TIMEOUT_MS = 90_000;
+
+const SWARM_PROCESS_INSTANCE_SYMBOL = Symbol.for("pi-web:swarm-process-instance-id-v1");
+
+export function getSwarmProcessInstanceId(): string {
+  const g = globalThis as Record<symbol, string | undefined>;
+  if (!g[SWARM_PROCESS_INSTANCE_SYMBOL]) {
+    g[SWARM_PROCESS_INSTANCE_SYMBOL] = `${process.pid}-${randomUUID()}`;
+  }
+  return g[SWARM_PROCESS_INSTANCE_SYMBOL]!;
+}
+
+export function createSwarmBoardOwnerLease(nowMs = Date.now()): SwarmBoardOwnerLease {
+  const iso = new Date(nowMs).toISOString();
+  return {
+    pid: process.pid,
+    instanceId: getSwarmProcessInstanceId(),
+    hostname: osHostname(),
+    startedAt: iso,
+    heartbeatAt: iso,
+  };
+}
+
+export function isSwarmBoardOwnerAlive(
+  owner: SwarmBoardOwnerLease | undefined | null,
+  nowMs = Date.now(),
+  leaseTimeoutMs = SWARM_OWNER_LEASE_TIMEOUT_MS,
+): boolean {
+  if (!owner || typeof owner !== "object") return false;
+  if (!Number.isInteger(owner.pid) || owner.pid <= 0) return false;
+  if (typeof owner.instanceId !== "string" || !owner.instanceId.trim()) return false;
+  const heartbeatMs = Date.parse(owner.heartbeatAt);
+  if (!Number.isFinite(heartbeatMs)) return false;
+  if (nowMs - heartbeatMs >= leaseTimeoutMs) return false;
+  if (owner.hostname && owner.hostname !== osHostname()) {
+    return true;
+  }
+  try {
+    process.kill(owner.pid, 0);
+    return true;
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    return code === "EPERM";
+  }
+}
+
 export interface SwarmBoardRuntimeMetadata {
   cwd?: string;
   workerWorktreePaths: Record<string, string>;
+  owner?: SwarmBoardOwnerLease;
 }
 
 export interface StoredSwarmBoardRecord {
@@ -744,6 +800,9 @@ export interface SwarmBoardStore {
   recordMerge(swarmId: string, record: SwarmMergeRecord, checkpointRef?: string): SwarmBoard;
   setWorkerRuntimePath(swarmId: string, workerId: string, worktreePath: string): void;
   clearWorkerRuntimePath(swarmId: string, workerId: string): void;
+  claimBoardOwner(swarmId: string, owner: SwarmBoardOwnerLease): { claimed: boolean; existingOwner?: SwarmBoardOwnerLease };
+  touchBoardOwner(swarmId: string, instanceId: string): boolean;
+  clearBoardOwner(swarmId: string, instanceId: string): boolean;
 }
 
 export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): SwarmBoardStore {
@@ -782,6 +841,9 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
           runtime: {
             ...(parsed.runtime?.cwd ? { cwd: parsed.runtime.cwd } : {}),
             workerWorktreePaths: { ...(parsed.runtime?.workerWorktreePaths ?? {}) },
+            ...(parsed.runtime?.owner && typeof parsed.runtime.owner === "object"
+              ? { owner: { ...parsed.runtime.owner } }
+              : {}),
           },
         };
       }
@@ -2097,6 +2159,41 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
     recordMerge: (...args: Parameters<typeof recordMerge>) => withLockedBoard(args[0], () => recordMerge(...args)),
     setWorkerRuntimePath: (...args: Parameters<typeof setWorkerRuntimePath>) => withLockedBoard(args[0], () => setWorkerRuntimePath(...args)),
     clearWorkerRuntimePath: (...args: Parameters<typeof clearWorkerRuntimePath>) => withLockedBoard(args[0], () => clearWorkerRuntimePath(...args)),
+    claimBoardOwner: (swarmId: string, owner: SwarmBoardOwnerLease) =>
+      withLockedBoard(swarmId, () => {
+        const rec = requireStoredRecord(swarmId);
+        const existing = rec.runtime.owner;
+        if (
+          existing
+          && existing.instanceId !== owner.instanceId
+          && isSwarmBoardOwnerAlive(existing, nowFn())
+        ) {
+          return { claimed: false, existingOwner: existing };
+        }
+        rec.runtime.owner = { ...owner };
+        writeStoredRecord(rec);
+        return { claimed: true };
+      }),
+    touchBoardOwner: (swarmId: string, instanceId: string) =>
+      withLockedBoard(swarmId, () => {
+        const rec = readStoredRecord(swarmId);
+        if (!rec || !rec.runtime.owner || rec.runtime.owner.instanceId !== instanceId) {
+          return false;
+        }
+        rec.runtime.owner.heartbeatAt = new Date(nowFn()).toISOString();
+        writeStoredRecord(rec);
+        return true;
+      }),
+    clearBoardOwner: (swarmId: string, instanceId: string) =>
+      withLockedBoard(swarmId, () => {
+        const rec = readStoredRecord(swarmId);
+        if (!rec || !rec.runtime.owner || rec.runtime.owner.instanceId !== instanceId) {
+          return false;
+        }
+        delete rec.runtime.owner;
+        writeStoredRecord(rec);
+        return true;
+      }),
   };
 }
 

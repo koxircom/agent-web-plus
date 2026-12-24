@@ -38,6 +38,19 @@ import {
 } from "@/lib/sidebar-decorations-store";
 
 const DELETE_CONFIRM_MIN_ARM_MS = 180;
+const MENU_VIEWPORT_MARGIN = 12;
+const SUBMENU_GAP = 6;
+
+function layoutOffsetTopWithin(element: HTMLElement, ancestor: HTMLElement): number | null {
+  let offset = 0;
+  let current: HTMLElement | null = element;
+  while (current && current !== ancestor) {
+    offset += current.offsetTop;
+    const parent: Element | null = current.offsetParent;
+    current = parent instanceof HTMLElement ? parent : null;
+  }
+  return current === ancestor ? offset : null;
+}
 
 interface Tag { id: string; name: string; color: string }
 type BatchActionOutcome = true | { ok: false; message: string };
@@ -72,12 +85,19 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
   const root = useRef<HTMLDivElement>(null);
   const soleTagButton = useRef<HTMLButtonElement>(null);
   const hoverOpen = useRef(false);
+  const hoverClose = useRef(false);
   const returnToTagsTrigger = useRef(false);
   const editTrigger = useRef<HTMLButtonElement | null>(null);
+  const mainPanelRef = useRef<HTMLDivElement>(null);
+  const tagsPanelRef = useRef<HTMLDivElement>(null);
+  const editorPanelRef = useRef<HTMLDivElement>(null);
   const [panelPositions, setPanelPositions] = useState<Record<string, { left: number; top: number; maxHeight: number }>>({});
   const releaseGuard = useRef<{ pointerId: number; x: number; y: number; at: number } | null>(null);
   const previousFocus = useRef(typeof document !== "undefined" ? document.activeElement as HTMLElement | null : null);
   const [position, setPosition] = useState<{ x: number; y: number; maxHeight?: number }>({ x, y });
+  const positionRef = useRef(position);
+  positionRef.current = position;
+  const fitChildrenRef = useRef<() => void>(() => {});
   const [view, setView] = useState<"main" | "tags">("main");
   const deleteArmedAt = useRef(0);
   const actionInFlight = useRef(false);
@@ -144,50 +164,114 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     return () => clearTimeout(timer);
   }, [removeTag]);
   useLayoutEffect(() => {
+    const main = mainPanelRef.current;
+    if (!main) return;
+    const viewport = window.visualViewport;
+    const fitMain = () => {
+      const width = viewport?.width ?? window.innerWidth;
+      const height = viewport?.height ?? window.innerHeight;
+      const left = viewport?.offsetLeft ?? 0;
+      const top = viewport?.offsetTop ?? 0;
+      const maxHeight = Math.max(0, height - MENU_VIEWPORT_MARGIN * 2);
+      // offsetWidth/offsetHeight are layout sizes and ignore the panel's scale/translate animation.
+      const panelWidth = main.offsetWidth || Math.min(280, width - MENU_VIEWPORT_MARGIN * 2);
+      const naturalHeight = Math.max(main.scrollHeight + main.offsetHeight - main.clientHeight, main.offsetHeight);
+      const clampedHeight = Math.min(naturalHeight, maxHeight);
+      const anchor = clampSessionMenu(x - left, y - top, panelWidth, clampedHeight, width, height);
+      // Reserve +/-8px float headroom inside the 12px safe margin when viewport permits,
+      // so moving the pointer onto the bottom rows still floats smoothly like Model/Thinking menus.
+      const FLOAT_HEADROOM = 8;
+      let anchorY = anchor.y;
+      if (height - clampedHeight >= (MENU_VIEWPORT_MARGIN + FLOAT_HEADROOM) * 2) {
+        anchorY = Math.max(
+          MENU_VIEWPORT_MARGIN + FLOAT_HEADROOM,
+          Math.min(anchorY, height - clampedHeight - MENU_VIEWPORT_MARGIN - FLOAT_HEADROOM),
+        );
+      }
+      const next = { x: anchor.x + left, y: anchorY + top, maxHeight };
+      const current = positionRef.current;
+      if (current.x !== next.x || current.y !== next.y || current.maxHeight !== next.maxHeight) {
+        positionRef.current = next;
+        setPosition(next);
+        fitChildrenRef.current();
+      }
+    };
+    fitMain();
+    // Only the main panel's own layout size can refit its anchor. Submenus never move it.
+    const observer = new ResizeObserver(fitMain);
+    observer.observe(main);
+    window.addEventListener("resize", fitMain);
+    viewport?.addEventListener("resize", fitMain);
+    viewport?.addEventListener("scroll", fitMain);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", fitMain);
+      viewport?.removeEventListener("resize", fitMain);
+      viewport?.removeEventListener("scroll", fitMain);
+    };
+  }, [x, y, batch.active, error, batch.ids.length]);
+  useLayoutEffect(() => {
     const node = root.current;
     if (!node) return;
     const viewport = window.visualViewport;
-    const fit = () => {
-      const width = viewport?.width ?? window.innerWidth, height = viewport?.height ?? window.innerHeight;
-      const left = viewport?.offsetLeft ?? 0, top = viewport?.offsetTop ?? 0;
-      const main = node.querySelector<HTMLElement>('[data-menu-panel="main"]');
+    const fitChildren = () => {
+      const main = mainPanelRef.current;
       if (!main) return;
-      const rect = main.getBoundingClientRect(), maxHeight = Math.max(0, height - 16);
-      const naturalHeight = main.scrollHeight + rect.height - main.clientHeight;
-      // Only the main panel determines its anchor. Descendants never move it.
-      const anchor = clampSessionMenu(x - left, y - top, rect.width, Math.min(naturalHeight, maxHeight), width, height);
-      setPosition(current => current.x === anchor.x + left && current.y === anchor.y + top && current.maxHeight === maxHeight
-        ? current : { x: anchor.x + left, y: anchor.y + top, maxHeight });
+      const width = viewport?.width ?? window.innerWidth;
+      const height = viewport?.height ?? window.innerHeight;
+      const left = viewport?.offsetLeft ?? 0;
+      const top = viewport?.offsetTop ?? 0;
+      const maxHeight = Math.max(0, height - MENU_VIEWPORT_MARGIN * 2);
       const next: Record<string, { left: number; top: number; maxHeight: number }> = {};
-      let parentLeft = anchor.x + left, parentWidth = rect.width;
+      let parentLeft = positionRef.current.x;
+      let parentTop = positionRef.current.y;
+      let parentWidth = main.offsetWidth;
+      let parentEl: HTMLElement = main;
       for (const name of ["tags", "editor"]) {
         const child = node.querySelector<HTMLElement>(`[data-menu-panel="${name}"]`);
         if (!child) continue;
-        const bounds = child.getBoundingClientRect();
+        const childWidth = child.offsetWidth || 260;
+        const naturalHeight = Math.max(child.scrollHeight + child.offsetHeight - child.clientHeight, child.offsetHeight);
+        const childHeight = Math.min(naturalHeight, maxHeight);
         const trigger = name === "tags" ? node.querySelector<HTMLElement>('[data-action="tags"]') : editTrigger.current;
-        const triggerTop = trigger?.getBoundingClientRect().top ?? anchor.y + top;
-        const right = parentLeft + parentWidth + 6;
-        const childLeft = right + bounds.width <= left + width - 8 ? right
-          : parentLeft - bounds.width - 6 >= left + 8 ? parentLeft - bounds.width - 6
-          : Math.max(left + 8, Math.min(parentLeft + 20, left + width - bounds.width - 8));
-        const childHeight = Math.min(child.scrollHeight + bounds.height - child.clientHeight, maxHeight);
-        next[name] = { left: childLeft, top: Math.max(top + 8, Math.min(triggerTop, top + height - childHeight - 8)), maxHeight };
-        parentLeft = childLeft; parentWidth = bounds.width;
+        const triggerOffset = trigger ? layoutOffsetTopWithin(trigger, parentEl) : null;
+        const triggerTop = triggerOffset === null ? parentTop : parentTop + parentEl.clientTop + triggerOffset;
+        const right = parentLeft + parentWidth + SUBMENU_GAP;
+        const childLeft = right + childWidth <= left + width - MENU_VIEWPORT_MARGIN ? right
+          : parentLeft - childWidth - SUBMENU_GAP >= left + MENU_VIEWPORT_MARGIN ? parentLeft - childWidth - SUBMENU_GAP
+          : Math.max(left + MENU_VIEWPORT_MARGIN, Math.min(parentLeft + 20, left + width - childWidth - MENU_VIEWPORT_MARGIN));
+        const childHeadroom = height - childHeight >= (MENU_VIEWPORT_MARGIN + 8) * 2 ? 8 : 0;
+        const childTop = Math.max(
+          top + MENU_VIEWPORT_MARGIN + childHeadroom,
+          Math.min(triggerTop, top + height - childHeight - MENU_VIEWPORT_MARGIN - childHeadroom),
+        );
+        next[name] = { left: childLeft, top: childTop, maxHeight };
+        parentLeft = childLeft;
+        parentTop = childTop;
+        parentWidth = childWidth;
+        parentEl = child;
       }
       setPanelPositions(current => JSON.stringify(current) === JSON.stringify(next) ? current : next);
     };
-    fit();
-    const observer = new ResizeObserver(fit);
-    node.querySelectorAll("[data-menu-panel]").forEach(panel => observer.observe(panel));
-    window.addEventListener("resize", fit);
-    viewport?.addEventListener("resize", fit);
-    viewport?.addEventListener("scroll", fit);
-    return () => { observer.disconnect(); window.removeEventListener("resize", fit); viewport?.removeEventListener("resize", fit); viewport?.removeEventListener("scroll", fit); };
-  }, [x, y, position.x, position.y, view, batch.active, batch.ids.length, error, editingTag, tags.length, query, removeTag]);
-  const mainPanelRef = useRef<HTMLDivElement>(null);
-  const tagsPanelRef = useRef<HTMLDivElement>(null);
-  const editorPanelRef = useRef<HTMLDivElement>(null);
-  useLiquidGlassMenu({ open: true, panelRef: mainPanelRef, syncKey: `${view}:${batch.active ? 1 : 0}` });
+    fitChildrenRef.current = fitChildren;
+    fitChildren();
+    const observer = new ResizeObserver(fitChildren);
+    for (const name of ["tags", "editor"]) {
+      const child = node.querySelector<HTMLElement>(`[data-menu-panel="${name}"]`);
+      if (child) observer.observe(child);
+    }
+    window.addEventListener("resize", fitChildren);
+    viewport?.addEventListener("resize", fitChildren);
+    viewport?.addEventListener("scroll", fitChildren);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", fitChildren);
+      viewport?.removeEventListener("resize", fitChildren);
+      viewport?.removeEventListener("scroll", fitChildren);
+      if (fitChildrenRef.current === fitChildren) fitChildrenRef.current = () => {};
+    };
+  }, [view, editingTag, tags.length, query, removeTag, error, batch.active, batch.ids.length]);
+  useLiquidGlassMenu({ open: true, panelRef: mainPanelRef, syncKey: `${batch.active ? 1 : 0}` });
   useLiquidGlassMenu({ open: view === "tags", panelRef: tagsPanelRef, syncKey: `${view}:${tags.length}:${query}:${batch.active ? 1 : 0}` });
   useLiquidGlassMenu({ open: Boolean(editingTag) && view === "tags" && !batch.active, panelRef: editorPanelRef, syncKey: `${editingTag?.id ?? ""}:${removeTag ?? ""}` });
   useEffect(() => {
@@ -200,9 +284,9 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       const inTags = Boolean(target?.closest('[data-action="tags"], [data-menu-panel="tags"], [data-menu-panel="editor"]'));
       const inEditor = Boolean(target?.closest('[data-edit-tag="true"], [data-menu-panel="editor"]'));
       if (inTags) { clearTimeout(closeTags); closeTags = undefined; }
-      else if (!closeTags) closeTags = setTimeout(() => { setView("main"); setEditingTag(null); setRemoveTag(null); }, 180);
+      else if (!closeTags) closeTags = setTimeout(() => { hoverClose.current = true; setView("main"); closeTagEditor(); }, 180);
       if (inEditor) { clearTimeout(closeEditor); closeEditor = undefined; }
-      else if (editingTag && !closeEditor) closeEditor = setTimeout(() => { setEditingTag(null); setRemoveTag(null); }, 180);
+      else if (editingTag && !closeEditor) closeEditor = setTimeout(() => closeTagEditor(), 180);
     };
     window.addEventListener("pointermove", track);
     return () => { window.removeEventListener("pointermove", track); clearTimeout(closeTags); clearTimeout(closeEditor); };
@@ -212,7 +296,8 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     return tag && !tag.disabled ? tag : root.current?.querySelector<HTMLElement>(fallback);
   }
   useLayoutEffect(() => {
-    if (returnToTagsTrigger.current && view === "main") { returnToTagsTrigger.current = false; root.current?.querySelector<HTMLElement>('[data-action="tags"]')?.focus({ preventScroll: true }); return; }
+    if (returnToTagsTrigger.current && view === "main") { returnToTagsTrigger.current = false; hoverClose.current = false; root.current?.querySelector<HTMLElement>('[data-action="tags"]')?.focus({ preventScroll: true }); return; }
+    if (hoverClose.current && view === "main") { hoverClose.current = false; return; }
     if (hoverOpen.current) { hoverOpen.current = false; return; }
     entryFocusTarget(view === "tags" ? ".pi-native-session-menu-tags input" : "button:not(:disabled)")?.focus({ preventScroll: true });
   }, [view]);
@@ -253,8 +338,8 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       if (event.key !== "Escape") return;
       event.preventDefault(); event.stopPropagation();
       if (busy) return;
-      if (editingTag) { setEditingTag(null); setRemoveTag(null); editTrigger.current?.focus({ preventScroll: true }); }
-      else if (view === "main") onClose(); else { returnToTagsTrigger.current = true; setView("main"); setEditingTag(null); setRemoveTag(null); root.current?.querySelector<HTMLElement>('[data-action="tags"]')?.focus(); }
+      if (editingTag) { closeTagEditor(true); }
+      else if (view === "main") onClose(); else { returnToTagsTrigger.current = true; hoverClose.current = false; setView("main"); setEditingTag(null); setRemoveTag(null); root.current?.querySelector<HTMLElement>('[data-action="tags"]')?.focus(); }
     };
     window.addEventListener("keydown", escape, true);
     return () => window.removeEventListener("keydown", escape, true);
@@ -326,6 +411,20 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     setTags(definitions);
     setTagMappings(mappings);
     setSelectedTags(mappings[id] || []);
+  }
+  function openTagEditor(tag: Tag, trigger: HTMLButtonElement) {
+    editTrigger.current = trigger;
+    setEditingTag(tag);
+    setTagName(tag.name);
+    setTagColor(tag.color);
+    setRemoveTag(null);
+  }
+  function closeTagEditor(focusTrigger = false) {
+    setEditingTag(null);
+    setRemoveTag(null);
+    setTagName("");
+    setTagColor("#60a5fa");
+    if (focusTrigger) editTrigger.current?.focus({ preventScroll: true });
   }
   async function applyTagState(ids: string[], tagId: string, desired: boolean): Promise<BatchActionOutcome> {
     return forEachTarget(ids, sessionId => {
@@ -632,11 +731,11 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     return <button type="button" role="menuitem" data-action={action} key={action}
       title={options.confirming && (action === "delete" || action === "batch-delete") ? `永久删除所选会话${deleteIncludesChildren ? "及子会话" : ""}，无法撤销。再次确认才执行。` : options.title}
       aria-label={options.confirming && (action === "delete" || action === "batch-delete") ? `确认永久删除${action === "batch-delete" ? batch.ids.length + "个" : ""}会话${deleteIncludesChildren ? "及子会话" : ""}，无法撤销` : undefined}
-      style={action === "delete" || action === "batch-delete" ? { height: 34, minHeight: 34, whiteSpace: "nowrap" } : undefined}
+      style={action === "delete" || action === "batch-delete" ? { height: 32, minHeight: 32, whiteSpace: "nowrap" } : undefined}
       aria-haspopup={action === "tags" ? "menu" : undefined}
       aria-expanded={action === "tags" ? view === action : undefined}
-      onPointerEnter={event => { if (event.pointerType === "mouse" && !busy && !batch.busy && !options.disabled && (action === "tags") && view !== action) { hoverOpen.current = true; setConfirmation(null); handler(); } }}
-      onKeyDown={event => { if ((action === "delete" || action === "batch-delete") && event.repeat) { event.preventDefault(); return; } if (event.key === "ArrowRight" && (action === "tags")) { event.preventDefault(); handler(); requestAnimationFrame(() => entryFocusTarget(".pi-native-session-submenu input, .pi-native-session-submenu button:not(:disabled)")?.focus()); } }}
+      onPointerEnter={event => { if (event.pointerType === "mouse" && !busy && !batch.busy && !options.disabled && (action === "tags") && view !== action) { hoverOpen.current = true; hoverClose.current = false; setConfirmation(null); handler(); } }}
+      onKeyDown={event => { if ((action === "delete" || action === "batch-delete") && event.repeat) { event.preventDefault(); return; } if (event.key === "ArrowRight" && (action === "tags")) { event.preventDefault(); hoverClose.current = false; handler(); requestAnimationFrame(() => entryFocusTarget(".pi-native-session-submenu input, .pi-native-session-submenu button:not(:disabled)")?.focus()); } }}
       className={`pi-native-session-menu-item${options.danger ? " is-danger" : ""}${options.confirming ? " is-confirming" : ""}`}
       disabled={busy || batch.busy || options.disabled} onClick={event => {
         if (action === "tags" && event.detail === 0) soleTagButton.current?.focus({ preventScroll: true });
@@ -678,7 +777,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       event.stopPropagation();
       if ((event.target as HTMLElement).matches("input")) return;
       const panel = (event.target as HTMLElement).closest("[data-menu-panel]") || root.current;
-      if (event.key === "ArrowLeft" && panel !== root.current?.firstElementChild) { event.preventDefault(); if (editingTag) { setEditingTag(null); setRemoveTag(null); editTrigger.current?.focus({ preventScroll: true }); } else { returnToTagsTrigger.current = true; setView("main"); setEditingTag(null); setRemoveTag(null); root.current?.querySelector<HTMLElement>('[data-action="tags"]')?.focus(); } return; }
+      if (event.key === "ArrowLeft" && panel !== root.current?.firstElementChild) { event.preventDefault(); if (editingTag) { closeTagEditor(true); } else { returnToTagsTrigger.current = true; hoverClose.current = false; setView("main"); closeTagEditor(); root.current?.querySelector<HTMLElement>('[data-action="tags"]')?.focus(); } return; }
       const controls = Array.from(panel?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') || []);
       const index = controls.indexOf(document.activeElement as HTMLButtonElement);
       const next = event.key === "ArrowDown" ? (index + 1) % controls.length : event.key === "ArrowUp" ? (index - 1 + controls.length) % controls.length : event.key === "Home" ? 0 : event.key === "End" ? controls.length - 1 : -1;
@@ -757,7 +856,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
     {error && <div role="alert" className="pi-native-session-menu-error">{error}</div>}
     </div>
     {view === "tags" && <div ref={tagsPanelRef} className="pi-native-session-menu pi-native-session-submenu pi-native-session-menu-tags" data-menu-panel="tags" style={panelPositions.tags} role="menu" aria-label="会话标签">
-      <button type="button" className="pi-menu-back" onClick={() => { setView("main"); setEditingTag(null); setRemoveTag(null); }}>‹ 返回</button>
+      <button type="button" className="pi-menu-back" onClick={() => { setView("main"); closeTagEditor(); }}>‹ 返回</button>
       {batch.active && <div className="pi-native-session-menu-note" role="note">标签归属按全部所选统一添加或移除；混合状态会统一添加。标签名称与删除影响所有会话，批量模式下不提供。</div>}
       {tags.length > 12 && <input aria-label="搜索会话标签" placeholder="搜索标签" value={query} onChange={e => setQuery(e.target.value)} />}
       {tags.filter(tag => (tags.length <= 12 || tag.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))).map(tag => {
@@ -768,13 +867,17 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
         const checked = total > 0 && selectedCount === total;
         const mixed = selectedCount > 0 && selectedCount < total;
         const tagLabel = batch.active ? mixed ? `${tag.name} · 统一添加` : checked ? `${tag.name} · 全部移除` : `${tag.name} · 全部添加` : tag.name;
-        return <div className="pi-native-session-menu-tag-row" key={tag.id}>
+        return <div className={`pi-native-session-menu-tag-row${checked ? " is-selected" : ""}`} key={tag.id}>
           <button ref={tags.length === 1 ? soleTagButton : undefined} type="button" role="menuitemcheckbox" aria-checked={mixed ? "mixed" : checked} disabled={busy || batch.busy || (batch.active && !canUseBatchActions)}
-            style={{ justifyContent: "space-between" }}
             onClick={() => void perform(() => toggleTagForTargets(tag.id), true, "tags")}>
-            <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{tagLabel}</span><span style={{ color: tag.color, flexShrink: 0, width: 14, textAlign: "center", overflow: "visible" }} aria-hidden="true">{mixed ? "−" : checked ? "✓" : "○"}</span>
+            <span className="pi-native-session-menu-tag-dot" style={{ background: tag.color }} aria-hidden="true" />
+            <span className="pi-native-session-menu-tag-name">{tagLabel}</span>
+            <span className="pi-native-session-menu-tag-check" style={checked || mixed ? { color: checked ? tag.color : "var(--text-muted)" } : undefined} aria-hidden="true">{mixed ? "−" : checked ? "✓" : ""}</span>
           </button>
-
+          {!batch.active && <button type="button" className="pi-native-session-menu-tag-edit" data-edit-tag="true" aria-label={`编辑标签 ${tag.name}`} title="编辑标签" disabled={busy || batch.busy}
+            onClick={event => { event.stopPropagation(); openTagEditor(tag, event.currentTarget); }}>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={PATHS.rename} /></svg>
+          </button>}
         </div>;
       })}
       {!tags.some(tag => (tags.length <= 12 || tag.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) && <p>没有匹配的标签</p>}
@@ -789,7 +892,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       })}
     </div>}
     {editingTag && view === "tags" && !batch.active && <div ref={editorPanelRef} className="pi-native-session-menu pi-native-session-submenu pi-native-session-editor" data-menu-panel="editor" style={panelPositions.editor} role="menu" aria-label={`编辑标签 ${editingTag.name}`}>
-      <button type="button" className="pi-menu-back" onClick={() => { setEditingTag(null); setRemoveTag(null); }}>‹ 返回标签</button>
+      <button type="button" className="pi-menu-back" onClick={() => closeTagEditor()}>‹ 返回标签</button>
       <div className="pi-native-session-menu-group-label">{`编辑标签 · ${editingTag.name}`}</div>
       <form className="pi-native-session-menu-tag-form" onSubmit={event => { event.preventDefault(); if (tagName.trim()) void perform(saveTag, true, "tags"); }}>
         <input aria-label="标签名称" placeholder={editingTag && !batch.active ? "编辑标签" : batch.active ? "新标签名称（添加到所选）" : "新标签名称"}
@@ -798,7 +901,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
         <button type="submit" disabled={busy || batch.busy || !tagName.trim() || (batch.active && !canUseBatchActions)}>{editingTag && !batch.active ? "保存" : batch.active ? "添加到所选" : "添加"}</button>
       </form>
       {editingTag && !batch.active && <>
-        {item("tag-edit-cancel", "取消编辑", "tags", () => { setEditingTag(null); setTagName(""); editTrigger.current?.focus({ preventScroll: true }); })}
+        {item("tag-edit-cancel", "取消编辑", "tags", () => closeTagEditor(true))}
         {item("tag-delete", deletingKind === "tag" ? "正在删除…" : removeTag === editingTag.id ? "确认删除标签（所有会话）" : "删除此标签（所有会话）", "delete", () => {
           if (removeTag !== editingTag.id) { setRemoveTag(editingTag.id); return; }
           setDeletingKind("tag");

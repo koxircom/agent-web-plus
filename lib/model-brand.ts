@@ -32,7 +32,8 @@ export type ModelBrand =
   | "antgroup"
   | "baseten"
   | "radius"
-  | "typesafe";
+  | "typesafe"
+  | "workbuddy";
 
 export interface ModelBrandInput {
   provider?: string | null;
@@ -104,6 +105,8 @@ const PROVIDER_BRAND_MAP: Record<string, ModelBrand> = {
   "opencode-go": "opencode",
   fireworks: "fireworks",
   together: "together",
+  workbuddy: "workbuddy",
+  workbuddy2api: "workbuddy",
   xiaomi: "xiaomimimo",
   xiaomimimo: "xiaomimimo",
   "xiaomi-token-plan-ams": "xiaomimimo",

@@ -575,8 +575,6 @@ export function findSessionMessageCountElement(row: any): any {
   const spans = row.querySelectorAll("span");
   for (const span of spans) {
     if (
-      span.classList?.contains("pi-enh-session-model-badge") ||
-      span.closest?.(".pi-enh-session-model-badge") ||
       span.classList?.contains("pi-enh-session-pin-badge")
     ) {
       continue;

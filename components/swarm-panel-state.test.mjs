@@ -901,3 +901,33 @@ test("swarm-panel-state preserves executionEngine and autoResume across draft, p
   assert.equal(board?.autoResumeCount, 2);
   assert.equal(board?.workers[0]?.executionEngine, "codex");
 });
+
+test("subscribeSwarmBoardChannel heals stuck connecting indicator when a live event arrives", async () => {
+  let capturedSubscriber = null;
+  const fakeMux = {
+    subscribe(_channel, subscriber) {
+      capturedSubscriber = subscriber;
+      return () => {};
+    },
+  };
+  const statuses = [];
+  const events = [];
+  const sub = state.subscribeSwarmBoardChannel({
+    swarmId: "sw-heal",
+    mux: fakeMux,
+    fetchImpl: async () => ({ ok: true, status: 200, async json() { return { swarm: { id: "sw-heal", status: "running", workers: [] } }; } }),
+    isVisible: () => true,
+    onEvent(evt) {
+      events.push(evt);
+    },
+    onTransportChange(mode, indicator) {
+      statuses.push({ mode, indicator });
+    },
+  });
+  assert.equal(statuses[statuses.length - 1].indicator, "connecting");
+  capturedSubscriber.onEvent({ seq: 1, channel: "swarm:sw-heal", data: { type: "heartbeat" }, timestamp: Date.now() });
+  assert.equal(events.length, 1);
+  assert.equal(statuses[statuses.length - 1].mode, "multiplex");
+  assert.equal(statuses[statuses.length - 1].indicator, "live");
+  sub.unsubscribe();
+});

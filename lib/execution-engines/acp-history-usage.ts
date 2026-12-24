@@ -314,6 +314,7 @@ export interface AcpHiddenStepError {
 export function readAcpConversationDbLastStepError(
   homeDir: string,
   rawSessionId: string,
+  afterStepIdx?: number,
 ): AcpHiddenStepError | null {
   const dbPath = resolveAcpConversationDbPath(homeDir, rawSessionId);
   if (!dbPath) return null;
@@ -328,10 +329,14 @@ export function readAcpConversationDbLastStepError(
       // Ignore pragma failures on strict read-only handles
     }
     const rows = db.prepare(
-      "SELECT step_type, substr(step_payload, 1, 8192) AS payload FROM steps ORDER BY idx DESC LIMIT 1",
+      "SELECT idx, step_type, substr(step_payload, 1, 8192) AS payload FROM steps ORDER BY idx DESC LIMIT 1",
     ).all();
     const row = rows[0];
-    if (!row || Number(row.step_type) !== 17) return null;
+    if (!row) return null;
+    if (typeof afterStepIdx === "number" && Number.isFinite(afterStepIdx) && Number(row.idx) <= afterStepIdx) {
+      return null;
+    }
+    if (Number(row.step_type) !== 17) return null;
     const raw = row.payload;
     const text = raw instanceof Uint8Array
       ? Buffer.from(raw).toString("utf8").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]+/g, " ").trim()

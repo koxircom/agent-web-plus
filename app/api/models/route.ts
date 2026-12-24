@@ -4,6 +4,7 @@ import { resolveExecutionEngine } from "@/lib/execution-engine-context";
 import { readExecutionEngineSettings } from "@/lib/execution-engine-settings";
 import { stat } from "fs/promises";
 import { resolve } from "path";
+import { isCwdCompatibleWithLocalServer } from "@/lib/cwd-os";
 import { createAgentSessionServices, getAgentDir, type SettingsManager } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import {
@@ -228,7 +229,8 @@ export async function GET(req: Request) {
         { status: error instanceof CodexBridgeError ? error.status : 503 });
     }
   }
-  const requestedCwd = new URL(req.url).searchParams.get("cwd") || process.cwd();
+  const rawRequestedCwd = new URL(req.url).searchParams.get("cwd");
+  const requestedCwd = rawRequestedCwd && isCwdCompatibleWithLocalServer(rawRequestedCwd) ? rawRequestedCwd : process.cwd();
   const cwd = resolve(requestedCwd);
 
   let cwdStat;

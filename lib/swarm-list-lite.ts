@@ -291,3 +291,22 @@ export function normalizeSwarmListResponse(raw: unknown): SwarmBoardSummary[] {
 
   return summaries.sort((a, b) => toEpochMs(b.updatedAt) - toEpochMs(a.updatedAt));
 }
+
+export function isSwarmBoardOwnedBySession(
+  board: Pick<SwarmBoardSummary, "parentSessionId"> | null | undefined,
+  scopeSessionId: string | null | undefined,
+): boolean {
+  const scope = typeof scopeSessionId === "string" ? scopeSessionId.trim() : "";
+  if (!scope || !board) return false;
+  const parent = typeof board.parentSessionId === "string" ? board.parentSessionId.trim() : "";
+  return Boolean(parent && parent === scope);
+}
+
+export function filterSwarmBoardsForSession(
+  boards: readonly SwarmBoardSummary[],
+  scopeSessionId: string | null | undefined,
+): SwarmBoardSummary[] {
+  const scope = typeof scopeSessionId === "string" ? scopeSessionId.trim() : "";
+  if (!scope) return [];
+  return boards.filter((board) => isSwarmBoardOwnedBySession(board, scope));
+}

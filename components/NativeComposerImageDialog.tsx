@@ -110,15 +110,23 @@ export function NativeComposerImageDialog({ items, initialIndex, onClose, trigge
         else if (event.key === "ArrowRight") { event.preventDefault(); request({ type: "navigate", index: index + 1 }); }
       }}>
       {items.length > 1 && <>
-        <div className={styles.counter} role="status">{index + 1} / {items.length}</div>
         <button type="button" className={`${styles.nav} ${styles.previous}`} aria-label="上一张截图" disabled={index === 0}
           onClick={() => request({ type: "navigate", index: index - 1 })}>‹</button>
         <button type="button" className={`${styles.nav} ${styles.next}`} aria-label="下一张截图" disabled={index === items.length - 1}
           onClick={() => request({ type: "navigate", index: index + 1 })}>›</button>
       </>}
-      <button ref={closeRef} type="button" className={styles.close} aria-label="关闭" onClick={() => request({ type: "close" })}>×</button>
-      <NativeImageAnnotationEditor key={`${index}:${current.src}`} src={current.src} onSave={handleSave} onCancel={handleCancel}
-        onDirtyChange={setDirty} onContinue={() => { pendingRef.current = null; }} exitRequest={exitRequest} />
+      <NativeImageAnnotationEditor
+        key={`${index}:${current.src}`}
+        src={current.src}
+        onSave={handleSave}
+        onCancel={handleCancel}
+        onDirtyChange={setDirty}
+        onContinue={() => { pendingRef.current = null; }}
+        exitRequest={exitRequest}
+        closeButtonRef={closeRef}
+        onRequestClose={() => request({ type: "close" })}
+        galleryLabel={items.length > 1 ? `${index + 1} / ${items.length}` : undefined}
+      />
     </dialog>
   );
 }

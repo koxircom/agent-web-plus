@@ -475,6 +475,63 @@ export async function recallSingleQueuedMessage(options: RecallQueuedMessageOpti
   };
 }
 
+export interface RecallPendingPromptResult {
+  version: 2;
+  recalled: boolean;
+  status: "recalled" | "not_found" | "already_loaded" | "running" | "uncertain";
+  requestId: string;
+  reason?: string;
+  token?: string;
+  kind?: "steering" | "followUp";
+  text?: string;
+  images?: Array<{ data: string; mimeType: string }>;
+  clientAttemptId?: string;
+}
+
+/**
+ * Undo one pending prompt by its exact request ID before it starts running.
+ * The server only recalls queued Sidecar/SDK items and refuses loaded turns.
+ */
+export async function recallPendingPrompt(params: {
+  sessionId: string;
+  requestId: string;
+  onRestoreRecall: (payload: RecalledPromptRestoration) => Promise<boolean>;
+}): Promise<RecallPendingPromptResult> {
+  const { sessionId, requestId, onRestoreRecall } = params;
+  if (!requestId || typeof onRestoreRecall !== "function") {
+    throw new Error("缺少撤销所需的请求标识或草稿恢复回调");
+  }
+  const raw = await sendAgentCommand<RecallPendingPromptResult>(sessionId, {
+    type: "recall_pending_prompt",
+    requestId,
+  });
+  if (!raw || raw.version !== 2 || raw.requestId !== requestId || typeof raw.recalled !== "boolean") {
+    throw new Error("撤销响应无效，原消息仍保留");
+  }
+  if (!raw.recalled) {
+    return raw;
+  }
+  if (typeof raw.text !== "string" || !Array.isArray(raw.images)) {
+    throw new Error("撤销响应缺少完整原文或附件，未恢复草稿");
+  }
+  const restored = await onRestoreRecall({
+    sessionId,
+    targetDraftKey: sessionId,
+    entries: [{
+      requestId,
+      ...(raw.clientAttemptId ? { clientAttemptId: raw.clientAttemptId } : {}),
+      text: raw.text,
+      images: raw.images.map((image, index) => ({
+        data: image.data,
+        mimeType: image.mimeType,
+        alt: `图片附件 ${index + 1}`,
+      })),
+    }],
+  });
+  if (!restored) throw new Error("撤销已确认，但草稿恢复尚未确认；原文仍保留，请稍后重试");
+  return raw;
+}
+
 export interface RecallAllQueuedMessagesOptions {
   sessionId: string;
   tokens: string[];

@@ -1,6 +1,6 @@
 import { useEffect, type RefObject } from "react";
 
-const HIDE_DELAY_MS = 500;
+const HIDE_DELAY_MS = 700;
 const MAX_ATTACH_FRAMES = 60;
 
 export function useScrollbarVisibility(ref: RefObject<HTMLElement | null>, enabled = true): void {
@@ -47,17 +47,13 @@ export function useScrollbarVisibility(ref: RefObject<HTMLElement | null>, enabl
         }
         return;
       }
-      element.addEventListener("pointerenter", show);
-      element.addEventListener("pointerleave", hideSoon);
-      element.addEventListener("scroll", onScroll);
+      element.addEventListener("scroll", onScroll, { passive: true });
     };
     attach();
 
     return () => {
       disposed = true;
       if (attachFrame !== null) cancelAnimationFrame(attachFrame);
-      element?.removeEventListener("pointerenter", show);
-      element?.removeEventListener("pointerleave", hideSoon);
       element?.removeEventListener("scroll", onScroll);
       clearHideTimer();
       element?.classList.remove("scrollbar-visible");

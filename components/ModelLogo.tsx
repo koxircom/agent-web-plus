@@ -12,6 +12,7 @@ export interface ModelLogoProps {
   className?: string;
   style?: CSSProperties;
   title?: string;
+  exhausted?: boolean;
 }
 
 const CLAUDE_RAYS: readonly [number, number][] = [
@@ -414,6 +415,7 @@ export function ModelLogo({
   className,
   style,
   title,
+  exhausted = false,
 }: ModelLogoProps) {
   const uid = useId().replace(/:/g, "");
   const resolved = brand !== undefined ? brand : resolveModelBrand({ provider, modelId, name });
@@ -426,8 +428,9 @@ export function ModelLogo({
       fill="none"
       aria-hidden="true"
       data-model-brand={resolved ?? "generic"}
+      data-model-logo-exhausted={exhausted ? "true" : undefined}
       className={className}
-      style={{ flexShrink: 0, display: "inline-block", verticalAlign: "middle", ...style }}
+      style={{ flexShrink: 0, display: "inline-block", verticalAlign: "middle", ...style, ...(exhausted ? { filter: "grayscale(1)", opacity: 0.48 } : {}) }}
     >
       {title ? <title>{title}</title> : null}
       <BrandMark brand={resolved} uid={uid} />

@@ -79,6 +79,7 @@ import {
   SUBAGENT_CONTROL_TOOL_NAMES,
 } from "../subagents";
 import { reconcileSubagentStatus } from "../subagent-session-snapshot";
+import { readSwarmWorkerMeta, swarmWorkerRelation } from "../swarm-worker-meta";
 import { createSubagentController } from "../subagent-runtime";
 import { isBuiltInSubagentsEnabled } from "../subagent-settings";
 import { resolveShellTools } from "../powershell-settings";
@@ -171,6 +172,11 @@ export function getRpcSessionInfos(options: { includeTransient?: boolean } = {})
     const sessionFile = manager.getSessionFile() ?? session.sessionFile;
     const persisted = Boolean(sessionFile && existsSync(sessionFile));
     const subagent = readSubagentRun(entries as unknown as SessionEntry[], header?.id ?? session.sessionId, sessionFile ?? "");
+    const firstUserMessageText = firstUserMessage ? runtimeMessageText(firstUserMessage) : "";
+    const swarmWorker = subagent ? null : readSwarmWorkerMeta(entries as unknown as SessionEntry[], {
+      firstUserMessage: firstUserMessageText,
+      hasParentSession: Boolean(header?.parentSession),
+    });
 
     // An ensure_session call creates an idle, empty runtime while the composer
     // loads commands. Do not leak it into history before a prompt is accepted.
@@ -195,7 +201,12 @@ export function getRpcSessionInfos(options: { includeTransient?: boolean } = {})
       modified: new Date(lastActivityMs).toISOString(),
       messageCount: messages.length,
       firstMessage: firstUserMessage ? runtimeMessageText(firstUserMessage) || "(no messages)" : "(no messages)",
-      ...(subagent ? {
+      ...(swarmWorker
+        ? {
+            ...(swarmWorker.parentSessionId ? { parentSessionId: swarmWorker.parentSessionId } : {}),
+            relation: swarmWorkerRelation(swarmWorker),
+          }
+        : subagent ? {
         parentSessionId: subagent.parentSessionId,
         relation: {
           kind: "subagent" as const,

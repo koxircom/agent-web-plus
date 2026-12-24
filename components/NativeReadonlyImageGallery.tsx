@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { NativeImageAnnotationEditor } from "./NativeImageAnnotationEditor";
 import styles from "./NativeReadonlyImageGallery.module.css";
 
 export type ReadonlyGalleryItem = { src: string; alt?: string };
@@ -70,6 +71,25 @@ function isAllowedDownloadUrl(src: string): boolean {
   }
 }
 
+async function imageBlobToPng(blob: Blob): Promise<Blob> {
+  if (blob.type === "image/png") return blob;
+  if (typeof createImageBitmap !== "function") throw new Error("当前浏览器无法转换图片格式");
+  const bitmap = await createImageBitmap(blob);
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext("2d");
+    if (!context) throw new Error("无法创建画布");
+    context.drawImage(bitmap, 0, 0);
+    const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    if (!png) throw new Error("图片转换失败");
+    return png;
+  } finally {
+    bitmap.close?.();
+  }
+}
+
 export function NativeReadonlyImageGallery({
   items,
   initialIndex,
@@ -94,7 +114,10 @@ export function NativeReadonlyImageGallery({
   const [isOpen, setIsOpen] = useState(true);
   const [isAdding, setIsAdding] = useState(false);
   const [message, setMessage] = useState("");
+  const [copying, setCopying] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [editorSrc, setEditorSrc] = useState<string | null>(null);
+  const [editLoading, setEditLoading] = useState(false);
 
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
@@ -291,6 +314,100 @@ export function NativeReadonlyImageGallery({
     }
   }, [currentItem]);
 
+  const copyCurrentItem = useCallback(async () => {
+    if (!currentItem || !isAllowedDownloadUrl(currentItem.src)) {
+      setMessage("无法复制此图片来源。");
+      return;
+    }
+    if (copying) return;
+    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    if (!clipboard?.write || typeof ClipboardItem === "undefined") {
+      setMessage("当前浏览器不支持复制图片，请使用下载。");
+      return;
+    }
+    setCopying(true);
+    try {
+      const response = await fetch(currentItem.src, { credentials: "same-origin" });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const sourceBlob = await response.blob();
+      if (!sourceBlob.type.startsWith("image/")) throw new Error("不是有效的图片");
+      const pngBlob = await imageBlobToPng(sourceBlob);
+      await clipboard.write([new ClipboardItem({ "image/png": pngBlob })]);
+      setMessage("已复制图片到剪贴板。");
+    } catch (error) {
+      const reason = error instanceof Error && error.message ? `（${error.message.slice(0, 80)}）` : "";
+      setMessage(`复制失败，请检查剪贴板权限或使用下载${reason}`);
+    } finally {
+      setCopying(false);
+    }
+  }, [copying, currentItem]);
+
+  const startEdit = useCallback(async () => {
+    const item = galleryItems[index];
+    if (!item || !addCallbackRef.current || editLoading || isAdding) return;
+    setMessage("");
+    if (/^data:image\//i.test(item.src)) {
+      setEditorSrc(item.src);
+      return;
+    }
+    setEditLoading(true);
+    try {
+      const response = await fetch(item.src, { credentials: "same-origin" });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const blob = await response.blob();
+      if (!blob.type.startsWith("image/")) throw new Error("不是有效的图片");
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+        reader.onerror = () => reject(new Error("读取图片失败"));
+        reader.readAsDataURL(blob);
+      });
+      if (!dataUrl) throw new Error("读取图片失败");
+      if (!activeRef.current) return;
+      setEditorSrc(dataUrl);
+    } catch (error) {
+      if (!activeRef.current) return;
+      const reason = error instanceof Error && error.message ? `（${error.message.slice(0, 60)}）` : "";
+      setMessage(`无法编辑此图片来源${reason}`);
+    } finally {
+      if (activeRef.current) setEditLoading(false);
+    }
+  }, [editLoading, galleryItems, index, isAdding]);
+
+  const handleEditorSave = useCallback(async (replacement: { data: string; mimeType: string; previewUrl?: string }) => {
+    const callback = addCallbackRef.current;
+    const item = galleryItems[index];
+    if (!callback || !item) return false;
+    const dataUrl = `data:${replacement.mimeType};base64,${replacement.data}`;
+    const controller = new AbortController();
+    const operation = ++addOperationRef.current;
+    addControllerRef.current = controller;
+    setIsAdding(true);
+    setMessage("");
+    try {
+      const added = await callback({ src: dataUrl, alt: `${item.alt || "图片"}（已编辑）` }, controller.signal);
+      if (!activeRef.current || controller.signal.aborted || operation !== addOperationRef.current) return false;
+      if (!added) {
+        setMessage("添加失败，请重试。");
+        return false;
+      }
+      setEditorSrc(null);
+      requestClose();
+      return true;
+    } catch (error) {
+      if (activeRef.current && operation === addOperationRef.current) {
+        const detail = error instanceof Error && error.message ? `：${error.message.slice(0, 80)}` : "";
+        setMessage(`添加失败${detail || "，请重试。"}`);
+      }
+      return false;
+    } finally {
+      if (activeRef.current && operation === addOperationRef.current) {
+        addControllerRef.current = null;
+        setIsAdding(false);
+      }
+    }
+  }, [galleryItems, index, requestClose]);
+
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
     lastPointerDownOnImageRef.current = target.tagName === "IMG";
@@ -425,12 +542,21 @@ export function NativeReadonlyImageGallery({
   return (
     <dialog
       ref={dialogRef}
-      className={styles.dialog}
+      className={`${styles.dialog}${editorSrc ? ` ${styles.dialogEditing}` : ""}`}
       aria-label="图片预览"
-      onCancel={event => { event.preventDefault(); requestClose(); }}
-      onKeyDown={onDialogKeyDown}
-      onClick={event => { if (event.target === event.currentTarget) requestClose(); }}
+      onCancel={event => { event.preventDefault(); if (editorSrc) setEditorSrc(null); else requestClose(); }}
+      onKeyDown={event => { if (!editorSrc) onDialogKeyDown(event); }}
+      onClick={event => { if (!editorSrc && event.target === event.currentTarget) requestClose(); }}
     >
+      {editorSrc ? (
+        <NativeImageAnnotationEditor
+          key={`${index}:${editorSrc.slice(0, 64)}`}
+          src={editorSrc}
+          onSave={handleEditorSave}
+          onCancel={() => setEditorSrc(null)}
+          galleryLabel={galleryItems.length > 1 ? `${index + 1} / ${galleryItems.length}` : undefined}
+        />
+      ) : (
       <div className={styles.shell}>
         <header className={styles.header}>
           <div className={styles.counter} role="status" aria-live="polite">
@@ -515,6 +641,16 @@ export function NativeReadonlyImageGallery({
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3" /></svg>
               <span>下载</span>
             </button>
+            <button type="button" className={`${styles.toolButton} ${styles.textButton}`} aria-label="复制图片" title="复制图片到剪贴板" onClick={() => void copyCurrentItem()} disabled={copying}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></svg>
+              <span>{copying ? "复制中…" : "复制"}</span>
+            </button>
+            {onAddToConversation && (
+              <button type="button" className={`${styles.toolButton} ${styles.textButton}`} aria-label="编辑图片" title="编辑图片（标注/裁剪后添加到对话）" onClick={() => void startEdit()} disabled={isAdding || editLoading || Boolean(editorSrc)}>
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 20h9" /><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" /></svg>
+                <span>{editLoading ? "载入中…" : "编辑"}</span>
+              </button>
+            )}
             {onAddToConversation && (
               <button type="button" className={`${styles.toolButton} ${styles.textButton}`} aria-label="添加到对话" title="添加到对话" onClick={() => void addCurrentItem()} disabled={isAdding}>
                 <span className={styles.addIcon} aria-hidden="true">+</span>
@@ -522,9 +658,10 @@ export function NativeReadonlyImageGallery({
               </button>
             )}
           </div>
-          <div data-testid="readonly-gallery-message" className={styles.message} role={message ? "alert" : "status"} aria-live="polite">{message}</div>
+          <div data-testid="readonly-gallery-message" className={styles.message} data-tone={message === "已复制图片到剪贴板。" ? "success" : undefined} role={message ? (message === "已复制图片到剪贴板。" ? "status" : "alert") : "status"} aria-live="polite">{message}</div>
         </footer>
       </div>
+      )}
     </dialog>
   );
 }

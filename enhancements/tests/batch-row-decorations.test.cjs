@@ -6,22 +6,13 @@ const path = require('node:path');
 
 const source = fs.readFileSync(process.env.BATCH_DECORATION_SOURCE || path.join(__dirname, '../../lib/sidebar-decorations-store.ts'), 'utf8');
 const native = fs.readFileSync(path.join(__dirname, '../../components/SessionSidebar.tsx'), 'utf8');
-const modelLabel = fs.readFileSync(path.join(__dirname, '../../components/SessionModelLabel.tsx'), 'utf8');
 const styles = fs.readFileSync(path.join(__dirname, '../../app/enhancements.css'), 'utf8');
 
-test('legacy DOM model-label renderer is retired and native SessionModelLabel owns model/thinking metadata', () => {
-  assert.equal(/function\s+(?:renderSessionModelLabel|syncSessionModelLabels|removeSessionModelLabels)\b/.test(source), false);
-  assert.match(source, /export function getSessionModelMetadata\(/);
-  assert.match(modelLabel, /data-pi-native-session-model="true"/);
-  assert.match(modelLabel, /\{metadata\.modelId\} · \{thinkingLevel\}/);
-});
-
-test('batch mode retains native model metadata while inline rename branch replaces row view cleanly', () => {
+test('batch mode keeps inline rename branch separate from the row view', () => {
   const normalViewStart = native.indexOf('/* ── Normal view ── */');
   assert.ok(normalViewStart >= 0, 'SessionSidebar normal view branch must exist');
   const normalView = native.slice(normalViewStart, normalViewStart + 9000);
   assert.match(normalView, /batch\.active && !session\.submissionPending && <input type="checkbox" className="pi-native-session-batch-checkbox"/);
-  assert.match(normalView, /<SessionModelLabel sessionId=\{session\.id\} \/>/);
 });
 
 test('React owns native tags and addons in batch mode; no legacy input-based node deletion survives', () => {

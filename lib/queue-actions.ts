@@ -488,8 +488,13 @@ export function getQueuedMessage(session: unknown, token: unknown): QueuedMessag
 
 /**
  * Synchronous atomic promotion of a queued follow-up message into the steering queue.
+ * `allowIdle` is for callers that will explicitly start an idle turn to drain the queue.
  */
-export function promote(session: unknown, token: unknown): PromoteQueuedMessageResult {
+export function promote(
+  session: unknown,
+  token: unknown,
+  options?: { allowIdle?: boolean },
+): PromoteQueuedMessageResult {
   if (!session) {
     throw new Error("Invalid session: session is required");
   }
@@ -499,7 +504,7 @@ export function promote(session: unknown, token: unknown): PromoteQueuedMessageR
 
   const candidate = session as Partial<InternalQueueSession>;
   const isStreaming = Boolean(candidate.isStreaming ?? candidate.agent?.state?.isStreaming);
-  if (!isStreaming) {
+  if (!isStreaming && !options?.allowIdle) {
     throw new Error("Cannot promote queued message: session is not streaming");
   }
 

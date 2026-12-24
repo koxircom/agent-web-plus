@@ -2,6 +2,7 @@
 
 import { useLayoutEffect, useState } from "react";
 import { useEnhancementPreference } from "@/hooks/useEnhancementPreference";
+import { StopwatchIcon } from "./StopwatchIcon";
 
 export interface LiveTaskTiming {
   taskId: string;
@@ -33,7 +34,7 @@ export function getLiveStopwatchText(
 ): string | null {
   if (!enabled || !timing || !timing.taskId || !Number.isFinite(timing.startedAt)) return null;
   const elapsed = formatLiveTaskElapsed(timing.startedAt, now);
-  return `⏱️ 运行中 ${timing.approximate ? "约" : ""}${elapsed}`;
+  return `运行中 ${timing.approximate ? "约" : ""}${elapsed}`;
 }
 
 export function startLiveStopwatchInterval(
@@ -75,15 +76,17 @@ export function NativeLiveStopwatch({
         color: "var(--accent, #38bdf8)",
         display: "inline-flex",
         alignItems: "center",
-        gap: 3,
+        gap: 5,
         whiteSpace: "nowrap",
         flexShrink: 0,
         fontWeight: 500,
         fontVariantNumeric: "tabular-nums",
+        lineHeight: 1.2,
         marginTop: compactProgress ? 4 : 0,
       }}
     >
-      {text}
+      <StopwatchIcon size={14} />
+      <span>{text}</span>
     </span>
   );
 }

@@ -3,7 +3,7 @@
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { NativeHistoryImageContext } from "./NativeHistoryImageContext";
 import { useProcessGroupCompact } from "./chat-window/ProcessDetailsGroup";
-import { ModelLogo } from "./ModelLogo";
+import { QuotaAwareModelLogo } from "./QuotaAwareModelLogo";
 import { useI18n } from "@/hooks/useI18n";
 import { useEnhancementPreference } from "@/hooks/useEnhancementPreference";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
@@ -505,7 +505,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
                 minWidth: 0,
               }}
             >
-              <ModelLogo provider={message.provider} modelId={message.model} name={modelDisplayName} size={12} />
+              <QuotaAwareModelLogo provider={message.provider} modelId={message.model} name={modelDisplayName} size={12} />
               <span
                 title={modelDisplayName}
                 style={{

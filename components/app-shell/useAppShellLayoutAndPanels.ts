@@ -12,7 +12,6 @@ import { hasNativeTextSelection, isTouchCapableFilePanelEnvironment, useFilePane
 import { readSessionFilePanelState, saveSessionFilePanelState } from "@/lib/file-panel-state";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
-import { copyText } from "@/lib/clipboard";
 import {
   getDefaultRightPanelWidth,
   getRightPanelMaxWidth,
@@ -29,11 +28,11 @@ import type { SessionStatsInfo } from "@/lib/pi-types";
 import {
   hasSessionBranches,
   resolveSettingsShortcutFocus,
-  type SessionCopyField,
   type AutoNameStatus,
   AGENT_PANEL_WIDTH,
 } from "./app-shell-helpers";
 import type { SettingsSection } from "@/lib/settings-navigation";
+import type { WorkPanelKind } from "@/lib/live-work-tabs";
 
 export function useAppShellLayoutAndPanels(params: {
   initialSidebarCollapsed: boolean;
@@ -44,6 +43,7 @@ export function useAppShellLayoutAndPanels(params: {
   hasSubagentSessions: boolean;
   setSettingsSection: React.Dispatch<React.SetStateAction<SettingsSection | null>>;
   translate: (key: string) => string;
+  openLiveWorkPanelRef?: React.MutableRefObject<((kind: WorkPanelKind, options?: { swarmId?: string | null; openCreate?: boolean; agentId?: string | null }) => void) | null>;
 }) {
   const {
     initialSidebarCollapsed,
@@ -54,6 +54,7 @@ export function useAppShellLayoutAndPanels(params: {
     hasSubagentSessions,
     setSettingsSection,
     translate,
+    openLiveWorkPanelRef,
   } = params;
 
   const filePanelActivation = useFilePanelActivation();
@@ -228,19 +229,8 @@ export function useAppShellLayoutAndPanels(params: {
   const handleSessionStatsChange = useCallback((stats: SessionStatsInfo | null) => {
     setSessionStats(stats);
   }, []);
-  const [copiedSessionField, setCopiedSessionField] = useState<SessionCopyField | null>(null);
-  const sessionCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const handleCopySessionField = useCallback((field: SessionCopyField, value: string) => {
-    void copyText(value).then(() => {
-      if (sessionCopyTimerRef.current) clearTimeout(sessionCopyTimerRef.current);
-      setCopiedSessionField(field);
-      sessionCopyTimerRef.current = setTimeout(() => setCopiedSessionField(null), 1400);
-    });
-  }, []);
-
   useEffect(() => {
     return () => {
-      if (sessionCopyTimerRef.current) clearTimeout(sessionCopyTimerRef.current);
       if (autoNameTimerRef.current) clearTimeout(autoNameTimerRef.current);
     };
   }, []);
@@ -287,17 +277,16 @@ export function useAppShellLayoutAndPanels(params: {
 
   const swarmPanelOpen = activeTopPanel === "swarm";
   const setSwarmPanelOpen = useCallback<React.Dispatch<React.SetStateAction<boolean>>>((nextOrUpdater) => {
-    setActiveTopPanel((cur) => {
-      const prevOpen = cur === "swarm";
-      const nextOpen = typeof nextOrUpdater === "function" ? nextOrUpdater(prevOpen) : nextOrUpdater;
-      if (nextOpen) {
-        if (isMobile) setSidebarOpen(false);
-        setMobileToolbarMoreOpen(false);
-        return "swarm";
-      }
-      return prevOpen ? null : cur;
-    });
-  }, [isMobile, setActiveTopPanel]);
+    const prevOpen = activeTopPanel === "swarm";
+    const nextOpen = typeof nextOrUpdater === "function" ? nextOrUpdater(prevOpen) : nextOrUpdater;
+    if (nextOpen) {
+      if (isMobile) setSidebarOpen(false);
+      setMobileToolbarMoreOpen(false);
+      openLiveWorkPanelRef?.current?.("swarm", {});
+    } else if (prevOpen) {
+      setActiveTopPanel(null);
+    }
+  }, [activeTopPanel, isMobile, openLiveWorkPanelRef, setActiveTopPanel, setMobileToolbarMoreOpen, setSidebarOpen]);
 
   const openSwarmPanel = useCallback((
     swarmId?: string | null,
@@ -311,8 +300,11 @@ export function useAppShellLayoutAndPanels(params: {
     setMobileToolbarMoreOpen(false);
     setSwarmInitialId(swarmId ?? null);
     setSwarmInitialCreate(Boolean(options?.openCreate));
-    setActiveTopPanel("swarm");
-  }, [isMobile, setActiveTopPanel]);
+    openLiveWorkPanelRef?.current?.("swarm", {
+      swarmId: swarmId ?? null,
+      openCreate: Boolean(options?.openCreate),
+    });
+  }, [isMobile, openLiveWorkPanelRef, setMobileToolbarMoreOpen, setSidebarOpen]);
 
   const openCodexSubagentsPanel = useCallback((
     agentId?: string | null,
@@ -324,8 +316,8 @@ export function useAppShellLayoutAndPanels(params: {
     if (isMobile) setSidebarOpen(false);
     setMobileToolbarMoreOpen(false);
     setCodexInitialAgentId(agentId ?? null);
-    setActiveTopPanel("codex-subagents");
-  }, [isMobile, setActiveTopPanel]);
+    openLiveWorkPanelRef?.current?.("subagents", { agentId: agentId ?? null });
+  }, [isMobile, openLiveWorkPanelRef, setMobileToolbarMoreOpen, setSidebarOpen]);
 
   useEffect(() => {
     if (activeTopPanel !== "swarm") setSwarmInitialCreate(false);
@@ -662,8 +654,6 @@ export function useAppShellLayoutAndPanels(params: {
     autoNameTimerRef,
     activeSessionIdRef,
     handleSessionStatsChange,
-    copiedSessionField,
-    handleCopySessionField,
     debugSnapshotReaderRef,
     handleDebugSnapshotReaderChange,
     contextUsage,

@@ -77,6 +77,7 @@ export const RPC_COMMAND_POLICIES: Readonly<Record<string, RpcCommandPolicy>> = 
   get_queued_message: {},
   promote_queued_message: {},
   recall_queued_message: {},
+  recall_pending_prompt: {},
   delete_queued_message: {},
   recall_all_queued_messages: {},
   reorder_queued_message: {},

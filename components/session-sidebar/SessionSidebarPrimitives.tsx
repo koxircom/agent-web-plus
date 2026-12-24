@@ -8,8 +8,8 @@ import { restoreNativeUnread, persistNativeUnread, recordNativeUnreadDelta } fro
 import { type EnhancementProjectActivity } from "@/lib/project-status-store";
 import { useI18n } from "@/hooks/useI18n";
 
-export const SESSION_LIST_ITEM_HEIGHT = 36;
-export const SESSION_TAG_ROW_EXTRA = 24;
+export const SESSION_LIST_ITEM_HEIGHT = 32;
+export const SESSION_TAG_ROW_EXTRA = 21;
 export const SESSION_SEARCH_PREFERENCES_EVENT = "pi:session-search-preferences-change";
 export const ENHANCEMENT_SETTINGS_STORAGE_KEY = "pi-enh-settings-v1";
 export const SESSION_SEARCH_SHORTCUT_STORAGE_KEY = "pi-enh-plugin-session-search-shortcut";
@@ -292,78 +292,113 @@ export function AnimatedDropdown({ open, children, style }: { open: boolean; chi
 }
 
 
-export function RunningSessionIndicator() {
+function formatIndicatorTooltip(label: string, relativeTime?: string) {
+  return relativeTime ? `${label} · ${relativeTime}` : label;
+}
+
+export function RunningSessionIndicator({ relativeTime }: { relativeTime?: string } = {}) {
   const { t } = useI18n();
+  const label = t("sidebar.agentRunning");
   return (
     <span
-      className="pi-running-session-indicator"
-      title={t("sidebar.agentRunning")}
-      aria-label={t("sidebar.agentRunning")}
+      className="pi-running-session-indicator pi-session-trailing-slot"
+      data-pi-session-status="running"
+      title={formatIndicatorTooltip(label, relativeTime)}
+      aria-label={label}
     >
       <svg
-        className="pi-running-session-spinner"
-        width="12"
-        height="12"
-        viewBox="0 0 24 24"
-        fill="none"
+        className="pi-running-session-dots"
+        width="14"
+        height="14"
+        viewBox="0 0 16 16"
+        fill="currentColor"
         aria-hidden="true"
       >
-        <path
-          d="M 14.33 20.69 A 9 9 0 0 1 5.11 17.79"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeOpacity="0.15"
-        />
-        <path
-          d="M 5.11 17.79 A 9 9 0 0 1 4.63 6.84"
-          stroke="currentColor"
-          strokeWidth="1.9"
-          strokeLinecap="round"
-          strokeOpacity="0.38"
-        />
-        <path
-          d="M 4.63 6.84 A 9 9 0 0 1 15.08 3.54"
-          stroke="currentColor"
-          strokeWidth="2.3"
-          strokeLinecap="round"
-          strokeOpacity="0.68"
-        />
-        <path
-          d="M 15.08 3.54 A 9 9 0 0 1 21 12"
-          stroke="currentColor"
-          strokeWidth="2.6"
-          strokeLinecap="round"
-          strokeOpacity="0.95"
-        />
-        <circle
-          cx="21"
-          cy="12"
-          r="2.2"
-          fill="currentColor"
-          className="pi-running-session-halo"
-        />
-        <circle
-          cx="21"
-          cy="12"
-          r="1.8"
-          fill="currentColor"
-          className="pi-running-session-head"
-        />
+        <circle cx="5" cy="5" r="1.85" className="pi-running-dot pi-running-dot-1" />
+        <circle cx="11" cy="5" r="1.85" className="pi-running-dot pi-running-dot-2" />
+        <circle cx="11" cy="11" r="1.85" className="pi-running-dot pi-running-dot-3" />
+        <circle cx="5" cy="11" r="1.85" className="pi-running-dot pi-running-dot-4" />
       </svg>
     </span>
   );
 }
 
-export function UnreadSessionIndicator() {
+export function UnreadSessionIndicator({ relativeTime }: { relativeTime?: string } = {}) {
   const { t } = useI18n();
   return (
     <span
-      className="pi-unread-session-indicator"
-      title={t("sidebar.newActivity")}
+      className="pi-unread-session-indicator pi-session-trailing-slot"
+      data-pi-session-status="unread"
+      title={formatIndicatorTooltip(t("sidebar.newActivity"), relativeTime)}
       aria-label={t("sidebar.newSessionActivity")}
     >
       <span className="pi-unread-session-dot" aria-hidden="true" />
+    </span>
+  );
+}
+
+export function AttentionSessionIndicator({ relativeTime }: { relativeTime?: string } = {}) {
+  return (
+    <span
+      className="pi-native-session-status pi-attention-session-indicator pi-session-trailing-slot"
+      data-pi-session-status="attention"
+      title={formatIndicatorTooltip("等待你的回复", relativeTime)}
+      aria-label="待回复"
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.4" />
+        <path
+          d="M6.25 6.35a1.85 1.85 0 0 1 3.55.72c0 1.25-1.8 1.48-1.8 2.68"
+          stroke="currentColor"
+          strokeWidth="1.45"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <circle cx="8" cy="11.65" r="0.85" fill="currentColor" />
+      </svg>
+    </span>
+  );
+}
+
+export function InterruptedSessionIndicator({ relativeTime }: { relativeTime?: string } = {}) {
+  return (
+    <span
+      className="pi-native-session-status pi-interrupted-session-indicator pi-session-trailing-slot"
+      data-pi-session-status="interrupted"
+      title={formatIndicatorTooltip("本轮任务异常停止，点击会话查看具体错误", relativeTime)}
+      aria-label="异常停止"
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.25" stroke="currentColor" strokeWidth="1.4" />
+        <path
+          d="M8 4.7v4.15"
+          stroke="currentColor"
+          strokeWidth="1.55"
+          strokeLinecap="round"
+        />
+        <circle cx="8" cy="11.35" r="0.85" fill="currentColor" />
+      </svg>
+    </span>
+  );
+}
+
+export function UnknownSessionIndicator({ relativeTime }: { relativeTime?: string } = {}) {
+  return (
+    <span
+      className="pi-native-session-status pi-unknown-session-indicator pi-session-trailing-slot"
+      data-pi-session-status="unknown"
+      title={formatIndicatorTooltip("服务端任务状态暂不可确认", relativeTime)}
+      aria-label="状态待确认"
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+        <circle cx="8" cy="8" r="6.1" stroke="currentColor" strokeWidth="1.35" strokeDasharray="2.4 2.1" />
+        <path
+          d="M5.75 8h4.5"
+          stroke="currentColor"
+          strokeWidth="1.45"
+          strokeLinecap="round"
+        />
+      </svg>
     </span>
   );
 }
@@ -440,6 +475,8 @@ export interface SessionSidebarProps {
   bootstrap?: SidebarBootstrap;
   executionEngine?: "pi" | "codex" | "acp";
   connectionId?: string | null;
+  /** Local server OS platform (process.platform), used to guard cross-OS cwd values. */
+  serverPlatform?: string | null;
   codexProjects?: readonly CodexProject[];
   codexProjectCatalogGeneration?: number | null;
   codexProjectCatalogStatus?: "idle" | "loading" | "ready" | "failed";

@@ -44,11 +44,6 @@ import {
   unmarkSessionAsRecentlyRestored,
 } from "./sidebar/session-metadata";
 import {
-  createModelMetadataController,
-  isDraftSessionModelId,
-  readPersistedSessionModelEntry,
-} from "./sidebar/session-model-cache";
-import {
   persistReadWatermarksToServer,
   PINNED_SESSION_STORAGE_KEY,
   recordSessionManualUnread,
@@ -156,12 +151,6 @@ export interface SessionRowState {
   color: string;
 }
 
-export interface SessionModelMetadata {
-  provider: string;
-  modelId: string;
-  thinkingLevel: string;
-}
-
 const listeners = new Set<() => void>();
 const sidebarHandles = new Set<SidebarBridgeHandle>();
 let decorationsRevision = 0;
@@ -185,7 +174,6 @@ const activeSingleSessionDeletes = new Set<string>();
 const activeCleanups: Array<() => void> = [];
 const managedTimeouts = new Set<ReturnType<typeof setTimeout>>();
 
-let modelMetadataCtrl: ReturnType<typeof createModelMetadataController> | null = null;
 let regHelpersCtrl: ReturnType<typeof createRegistryHelpersController> | null = null;
 let hydratedInitialDurableState: unknown = null;
 let notifCtrl: ReturnType<typeof createNotificationRuntimeController> | null = null;
@@ -299,20 +287,6 @@ function writeUnreadSessionIds(ids: Set<string>): void {
   }
 }
 
-export function getModelMetadataController() {
-  if (typeof window === "undefined") return null;
-  if (modelMetadataCtrl) return modelMetadataCtrl;
-  modelMetadataCtrl = createModelMetadataController({
-    window,
-    localStorage: getBrowserStorage(),
-    isDisposed: () => false,
-    isPluginEnabled: isEnhancementPluginEnabled,
-    isSessionDeleted,
-    addManagedTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
-  });
-  return modelMetadataCtrl;
-}
-
 function ensureHelpersController() {
   if (typeof window === "undefined") return null;
   if (regHelpersCtrl) return regHelpersCtrl;
@@ -353,9 +327,6 @@ function ensureHelpersController() {
     getPendingPersistDecorationsResolvers: () => pendingPersistDecorationsResolvers,
     getPendingDeletedSessionIds: () => pendingDeletedSessionIds,
     getConfirmedDeletedSessionIds: () => confirmedDeletedSessionIds,
-    getPendingModelMetadataQueue: () => getModelMetadataController()?.getPendingQueue?.() ?? [],
-    getSessionModelControllers: () => getModelMetadataController()?.getControllers?.() ?? new Map(),
-    publishSessionModelMetadata: (sid: string) => getModelMetadataController()?.publishSessionModelMetadata?.(sid),
     sessionColorIds: new Set(["blue", "green", "yellow", "orange", "red", "purple"]),
     enhancementSettingsStorageKey: ENHANCEMENT_SETTINGS_STORAGE_KEY,
     hasStoredEnhancementConfigInitially: () => hasStoredConfigInitially,
@@ -461,7 +432,6 @@ export function initSidebarDecorations(options?: {
 
   const win = window as Window & Record<string, any>;
   const helpers = ensureHelpersController();
-  getModelMetadataController();
 
   if (!initialized) {
     initialized = true;
@@ -498,7 +468,6 @@ export function initSidebarDecorations(options?: {
 
     if (!detachHostListeners) {
       const onStorage = (event: StorageEvent) => {
-        getModelMetadataController()?.handleStorageEvent?.(event);
         if (
           event.key === null ||
           event.key === SESSION_TAGS_STORAGE_KEY ||
@@ -646,36 +615,6 @@ export function getSessionGroups(): unknown[] {
   return [];
 }
 
-// ── Session Model Metadata ──────────────────────────────────────────────────
-
-export function getSessionModelMetadata(sessionId: string): SessionModelMetadata | null {
-  if (!sessionId || isDraftSessionModelId(sessionId)) return null;
-  const ctrl = getModelMetadataController();
-  if (ctrl) return ctrl.getStore().get(sessionId);
-  return readPersistedSessionModelEntry(getBrowserStorage(), sessionId);
-}
-
-export function requestSessionModelMetadata(sessionId: string): void {
-  if (
-    !sessionId ||
-    isDraftSessionModelId(sessionId) ||
-    isSessionDeleted(sessionId) ||
-    !isEnhancementPluginEnabled("session-model-label") ||
-    sessionId.startsWith("codex:")
-  ) {
-    return;
-  }
-  getModelMetadataController()?.getStore().request(sessionId);
-}
-
-export function recordSessionModelMetadataFromPayload(sessionId: string, payload: unknown): void {
-  getModelMetadataController()?.recordSessionModelMetadataFromPayload?.(sessionId, payload);
-}
-
-export function stopSessionModelRequests(): void {
-  getModelMetadataController()?.stopSessionModelRequests?.();
-}
-
 // ── Deletion Tombstones & Cleanup ───────────────────────────────────────────
 
 export function isSessionDeleted(sessionId: string): boolean {
@@ -688,7 +627,6 @@ export function markSessionAsDeleted(sessionId: string, retentionMs = 60000): vo
     retentionMs,
     pendingDeletedSessionIds,
     confirmedDeletedSessionIds,
-    (id: string) => getModelMetadataController()?.cancelDeletedSession?.(id),
   );
   rerenderSessions();
 }
@@ -704,7 +642,6 @@ export function restoreSessionDeleteState(sessionId: string): void {
     sessionId,
     pendingDeletedSessionIds,
     confirmedDeletedSessionIds,
-    (id: string) => getModelMetadataController()?.publishSessionModelMetadata?.(id),
   );
   rerenderSessions();
 }

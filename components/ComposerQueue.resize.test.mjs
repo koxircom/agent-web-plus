@@ -44,3 +44,24 @@ test("queue css supports custom css variable max-height and resizer handle line 
   assert.match(css, /cursor:\s*ns-resize/);
   assert.match(css, /touch-action:\s*none/);
 });
+
+test("queue resizer handle line stays hidden on hover and only shows while resizing", () => {
+  const css = readFileSync(new URL("./ComposerQueue.css", import.meta.url), "utf8");
+
+  assert.match(css, /\.pi-enh-queue-resizer-line\s*\{[^}]*opacity:\s*0;/);
+  assert.doesNotMatch(
+    css,
+    /\.pi-enh-queue-resizer:hover[^{]*\.pi-enh-queue-resizer-line/,
+    "hovering the queue resizer must not reveal the handle line",
+  );
+  assert.doesNotMatch(
+    css,
+    /\.pi-enh-queue-resizer-line[^{]*:hover/,
+    "hovering the handle line must not reveal it",
+  );
+  assert.match(
+    css,
+    /\.pi-enh-queue-resizer\.pi-enh-queue-resizing\s+\.pi-enh-queue-resizer-line\s*\{[^}]*opacity:\s*0\.95;/,
+    "active drag must still reveal the handle line",
+  );
+});

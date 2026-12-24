@@ -1,6 +1,11 @@
 import { existsSync } from "node:fs";
 import { allowFileRoot } from "../allowed-roots";
-import { getSwarmHttpErrorInfo, type SwarmBoardStore } from "../swarm-board-store.ts";
+import {
+  getSwarmHttpErrorInfo,
+  getSwarmProcessInstanceId,
+  isSwarmBoardOwnerAlive,
+  type SwarmBoardStore,
+} from "../swarm-board-store.ts";
 import { planSwarmDag, type PlannerLlmFn } from "../swarm-planner.ts";
 import {
   SWARM_DEFAULT_MAX_AUTO_RESUMES,
@@ -18,20 +23,37 @@ import {
 export interface SwarmRecoveryDeps {
   store: SwarmBoardStore;
   activeRuns: Map<string, ActiveSwarmExecution>;
+  nowFn?: () => number;
+  instanceId?: string;
   defaultPlannerLlm?: PlannerLlmFn;
   defaultPlannerTimeoutMs?: number;
   startSwarmRun: (swarmId: string, options?: StartSwarmRunOptions) => Promise<SwarmBoard>;
 }
 
 export function createSwarmRecoveryOps(deps: SwarmRecoveryDeps) {
-  const { store, activeRuns, defaultPlannerLlm, defaultPlannerTimeoutMs, startSwarmRun } = deps;
+  const {
+    store,
+    activeRuns,
+    nowFn = () => Date.now(),
+    instanceId = getSwarmProcessInstanceId(),
+    defaultPlannerLlm,
+    defaultPlannerTimeoutMs,
+    startSwarmRun,
+  } = deps;
 
   async function recoverInterruptedBoards(reason = "服务重启导致执行中断"): Promise<SwarmBoard[]> {
     const recovered: SwarmBoard[] = [];
     const summaries = store.listBoards();
+    const nowMs = nowFn();
     for (const summary of summaries) {
       if (summary.status !== "running" && summary.status !== "planning") continue;
       if (activeRuns.has(summary.id)) continue;
+      const stored = store.getStoredRecord(summary.id);
+      const owner = stored?.runtime?.owner;
+      if (owner && owner.instanceId !== instanceId && isSwarmBoardOwnerAlive(owner, nowMs)) {
+        // Do not hijack or interrupt a board actively owned by another live process (e.g. PID 1 vs staging server).
+        continue;
+      }
       try {
         const updated = store.markBoardInterrupted(summary.id, reason);
         recovered.push(updated);
@@ -53,6 +75,17 @@ export function createSwarmRecoveryOps(deps: SwarmRecoveryDeps) {
     const stored = store.getStoredRecord(swarmId);
     if (!stored) {
       throw new SwarmOrchestratorError("not-found", 404, `未找到 Swarm 看板：${swarmId}`);
+    }
+    if (
+      stored.runtime.owner
+      && stored.runtime.owner.instanceId !== instanceId
+      && isSwarmBoardOwnerAlive(stored.runtime.owner, nowFn())
+    ) {
+      throw new SwarmOrchestratorError(
+        "conflict",
+        409,
+        `Swarm 正在由其他活跃进程执行中（PID ${stored.runtime.owner.pid}），无法抢占恢复`,
+      );
     }
 
     const status = stored.board.status;

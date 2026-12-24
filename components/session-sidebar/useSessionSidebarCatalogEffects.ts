@@ -1,5 +1,5 @@
 import { useEffect, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
-import { hasViewedPiTerminalEntry, recordUnreadCompletions } from "@/lib/session-read-actions";
+import { clearOptimisticRead, hasViewedPiTerminalEntry, recordUnreadCompletions, type OptimisticReadGuardMap } from "@/lib/session-read-actions";
 import { saveUnreadSessionIds } from "./SessionSidebarPrimitives";
 import { registerSessionPreloadBridge, updateSessionPreloadCatalog } from "@/lib/session-preload";
 import type { SessionInfo } from "@/lib/types";
@@ -22,6 +22,7 @@ export function useSessionSidebarCatalogEffects(options: {
   completedReceiptIdsRef: MutableRefObject<Map<string, string | undefined>>;
   sessionListLoadingRef: MutableRefObject<boolean>;
   sidebarBridgeStateRef: MutableRefObject<SidebarBridgeMutableState>;
+  optimisticReadGuardRef?: MutableRefObject<OptimisticReadGuardMap>;
   setUnreadSessionIds: Dispatch<SetStateAction<Set<string>>>;
   setExplorerKey: Dispatch<SetStateAction<number>>;
   initialHomeDir?: string;
@@ -48,6 +49,7 @@ export function useSessionSidebarCatalogEffects(options: {
     completedReceiptIdsRef,
     sessionListLoadingRef,
     sidebarBridgeStateRef,
+    optimisticReadGuardRef,
     setUnreadSessionIds,
     setExplorerKey,
     initialHomeDir,
@@ -84,24 +86,33 @@ export function useSessionSidebarCatalogEffects(options: {
     const completedInBackground = [...previous].filter((id) => !runningSessionIds.has(id));
     const knownSubagentIds = new Set(
       allSessions
-        .filter((session) => session.relation?.kind === "subagent")
+        .filter((session) => session.relation?.kind === "subagent" || session.relation?.kind === "swarm_worker")
         .map((session) => session.id),
     );
     const completedWithNotifications = completedInBackground.filter(
       (id) => completedReceiptIdsRef.current.has(id) && !previousSuppressedCompletionSessionIdsRef.current.has(id) && !knownSubagentIds.has(id),
     );
     const newlyRunning = [...runningSessionIds].filter((id) => !previous.has(id));
+    if (runningSessionIds.size > 0 && optimisticReadGuardRef?.current) {
+      clearOptimisticRead(optimisticReadGuardRef.current, [...runningSessionIds]);
+    }
 
     if (completedWithNotifications.length > 0) {
       const unreadCompletions = executionEngine !== "codex" ? completedWithNotifications.filter((id) =>
         !hasViewedPiTerminalEntry(id, completedReceiptIdsRef.current.get(id))) : completedWithNotifications;
       recordUnreadCompletions(unreadCompletions);
-      if (unreadCompletions.length > 0) setUnreadSessionIds((prev) => {
-        const next = new Set(prev);
-        unreadCompletions.forEach((id) => next.add(id));
-        saveUnreadSessionIds(next, executionEngine, { ids: unreadCompletions, unread: true });
-        return next;
-      });
+      if (unreadCompletions.length > 0) {
+        if (optimisticReadGuardRef?.current) {
+          clearOptimisticRead(optimisticReadGuardRef.current, unreadCompletions);
+        }
+        setUnreadSessionIds((prev) => {
+          const next = new Set(prev);
+          unreadCompletions.forEach((id) => next.add(id));
+          sidebarBridgeStateRef.current.unreadSessionIds = next;
+          saveUnreadSessionIds(next, executionEngine, { ids: unreadCompletions, unread: true });
+          return next;
+        });
+      }
     }
     const hasUnlistedRunningSession = newlyRunning.some(
       (id) => !sidebarBridgeStateRef.current.allSessions.some((session) => session.id === id),
@@ -134,6 +145,7 @@ export function useSessionSidebarCatalogEffects(options: {
     sessionListLoadingRef,
     setUnreadSessionIds,
     sidebarBridgeStateRef,
+    optimisticReadGuardRef,
   ]);
 
   useEffect(() => {

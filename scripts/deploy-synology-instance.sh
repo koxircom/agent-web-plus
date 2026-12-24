@@ -16,6 +16,8 @@ RECREATE_WEB=0
 ALLOW_SAME_VERSION=0
 SKIP_WRITE_CHECK=0
 FORCE_RESTART=0
+EXPECTED_BUILD_ID=""
+NOTICE_SECONDS=0
 
 usage() {
   cat <<'EOF'
@@ -32,6 +34,8 @@ Usage: deploy-synology-instance.sh [options]
   --backup-dir <dir>              Optional directory for pre-deploy .tar.gz backup (verified with gzip -t)
   --recreate-web                  Recreate web container via docker compose up -d --no-deps <service>
   --allow-same-version            Allow deploying same SemVer (still blocks downgrades)
+  --expected-build-id <id>        Require source .next/BUILD_ID to match this exact ID
+  --notice-seconds <sec>          Write deploy-pending.json and wait <sec> before restarting
   --skip-write-check              Skip 5s live /proc/<pid>/io & state dir churn verification
   --force-restart                 Skip the active-session guard and restart immediately
 
@@ -57,6 +61,8 @@ while [ "$#" -gt 0 ]; do
     --backup-dir) BACKUP_DIR="$2"; shift 2 ;;
     --recreate-web) RECREATE_WEB=1; shift ;;
     --allow-same-version) ALLOW_SAME_VERSION=1; shift ;;
+    --expected-build-id) EXPECTED_BUILD_ID="$2"; shift 2 ;;
+    --notice-seconds) NOTICE_SECONDS="$2"; shift 2 ;;
     --skip-write-check) SKIP_WRITE_CHECK=1; shift ;;
     --force-restart) FORCE_RESTART=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -175,6 +181,33 @@ guard_active_sessions() {
   esac
 }
 
+# Acquire single-instance deploy lock per port so parallel watchers/deploys never race.
+DEPLOY_LOCK="/tmp/awp-deploy-${PORT}.lock"
+if command -v flock >/dev/null 2>&1; then
+  exec 8>"$DEPLOY_LOCK"
+  if ! flock -n 8; then
+    echo "ERROR: Another deploy is already running for port ${PORT} ($DEPLOY_LOCK)" >&2
+    exit 75
+  fi
+fi
+
+# Never sync a half-written .next directory while a build holds $SRC/.awp-build.lock.
+if [ -f "$SRC/.awp-build.lock" ] && command -v flock >/dev/null 2>&1; then
+  if ! flock -s -n "$SRC/.awp-build.lock" true; then
+    holder="$(cat "$SRC/.awp-build.lock" 2>/dev/null || echo 'unknown')"
+    echo "ERROR: Source directory is currently building ($SRC/.awp-build.lock): $holder" >&2
+    exit 75
+  fi
+fi
+
+DEPLOY_PENDING_FILE=""
+cleanup_deploy_pending() {
+  if [ -n "$DEPLOY_PENDING_FILE" ] && [ -f "$DEPLOY_PENDING_FILE" ]; then
+    rm -f "$DEPLOY_PENDING_FILE" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup_deploy_pending EXIT INT TERM
+
 guard_active_sessions
 
 echo "=== 1. SEMVER ANTI-DOWNGRADE GUARD ==="
@@ -200,17 +233,37 @@ ps = parse_ver(src_ver)
 pt = parse_ver(tgt_ver)
 if ps < pt:
     raise SystemExit(f"REFUSING DOWNGRADE: deployed={tgt_ver} > source={src_ver}")
-if ps == pt and not allow_same:
-    raise SystemExit(f"REFUSING SAME-VERSION OVERWRITE: deployed={tgt_ver} == source={src_ver} (pass --allow-same-version to override)")
-print(f"{src_ver}|{tgt_ver}")
+print(f"{src_ver}|{tgt_ver}|{1 if ps == pt else 0}")
 PY
 )"
-SRC_VER="${DEPLOY_META_VERS%|*}"
-PREV_VER="${DEPLOY_META_VERS#*|}"
+SRC_VER="$(printf '%s' "$DEPLOY_META_VERS" | cut -d'|' -f1)"
+PREV_VER="$(printf '%s' "$DEPLOY_META_VERS" | cut -d'|' -f2)"
+IS_SAME_VER="$(printf '%s' "$DEPLOY_META_VERS" | cut -d'|' -f3)"
 echo "instance=${INSTANCE:-custom} container=$CONTAINER prev=$PREV_VER -> next=$SRC_VER"
 
 if [ ! -f "$SRC/.next/BUILD_ID" ]; then
-  echo "ERROR: Missing $SRC/.next/BUILD_ID — run npm run build first" >&2
+  echo "ERROR: Missing $SRC/.next/BUILD_ID — run scripts/awp-checked-build.sh --build first" >&2
+  exit 1
+fi
+SRC_BUILD_ID="$(tr -d '\r\n' < "$SRC/.next/BUILD_ID")"
+if [ -n "$EXPECTED_BUILD_ID" ] && [ "$SRC_BUILD_ID" != "$EXPECTED_BUILD_ID" ]; then
+  echo "ERROR: Source BUILD_ID mismatch: expected=$EXPECTED_BUILD_ID actual=$SRC_BUILD_ID" >&2
+  exit 1
+fi
+if [ "$IS_SAME_VER" = "1" ] && [ "$ALLOW_SAME_VERSION" -ne 1 ]; then
+  TGT_BUILD_ID="$(tr -d '\r\n' < "$TARGET/.next/BUILD_ID" 2>/dev/null || echo '')"
+  HEALTH_OK_SAME=0
+  if [ -n "$TGT_BUILD_ID" ] && [ "$TGT_BUILD_ID" = "$SRC_BUILD_ID" ]; then
+    hbody="$(curl -sS -m 5 "http://127.0.0.1:${PORT}/api/health" 2>/dev/null || true)"
+    if printf '%s' "$hbody" | grep -q "\"version\":\"${SRC_VER}\""; then
+      HEALTH_OK_SAME=1
+    fi
+  fi
+  if [ "$HEALTH_OK_SAME" -eq 1 ]; then
+    echo "DEPLOY_ALREADY_UP_TO_DATE ($CONTAINER v$SRC_VER build=$SRC_BUILD_ID)"
+    exit 0
+  fi
+  echo "REFUSING SAME-VERSION OVERWRITE: deployed=$PREV_VER ($TGT_BUILD_ID) == source=$SRC_VER ($SRC_BUILD_ID) (pass --allow-same-version to override)" >&2
   exit 1
 fi
 
@@ -245,6 +298,8 @@ elif command -v rsync >/dev/null 2>&1; then
   if [ -d "$TARGET/.next/cache" ]; then
     rm -rf "$TARGET/.next/cache"
   fi
+  # Keep rsync --delete clean on disk; previous static chunk generations are retained
+  # client-side by public/sw.js (RETAINED_PREVIOUS_STATIC_CACHES=2) to avoid unbounded chunk buildup.
   echo "SYNC_MODE: rsync -a --delete --checksum --human-readable --stats"
   RSYNC_OUT="$(rsync -a --delete --checksum --human-readable --stats \
     --exclude='/.git' \
@@ -257,6 +312,8 @@ elif command -v rsync >/dev/null 2>&1; then
     --exclude='/tsconfig.tsbuildinfo' \
     --exclude='/output' \
     --exclude='/.awp-deploy-meta.json' \
+    --exclude='/.awp-build.lock' \
+    --exclude='/.awp-locks' \
     "$SRC/" "$TARGET/")"
   printf '%s\n' "$RSYNC_OUT" | grep -E '^(Number of files|Number of created files|Number of deleted files|Number of regular files transferred|Total file size|Total transferred file size|Literal data|Matched data):' || printf '%s\n' "$RSYNC_OUT"
 else
@@ -273,6 +330,8 @@ else
     --exclude='tsconfig.tsbuildinfo' \
     --exclude='output' \
     --exclude='.awp-deploy-meta.json' \
+    --exclude='.awp-build.lock' \
+    --exclude='.awp-locks' \
     .
   rm -rf "$TARGET/.next" "$TARGET/public/pi-web-assets"
   tar -xf "$TAR_PATH" -C "$TARGET"
@@ -350,6 +409,27 @@ docker exec "$CONTAINER" sh -c "
 
 echo "=== 5. RESTART / RECREATE TARGET SERVICES ==="
 guard_active_sessions
+if [ -n "$STATE_DIR" ] && [ -d "$STATE_DIR" ]; then
+  DEPLOY_PENDING_FILE="$STATE_DIR/deploy-pending.json"
+  "$PY_BIN" - "$DEPLOY_PENDING_FILE" "$SRC_VER" "$SRC_BUILD_ID" "$NOTICE_SECONDS" <<'PY'
+import datetime, json, sys
+out, ver, bid, nsec = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4] or "0")
+now = datetime.datetime.now(datetime.timezone.utc)
+payload = {
+    "targetVersion": ver,
+    "sourceBuildId": bid,
+    "noticeAt": now.isoformat(),
+    "restartAt": (now + datetime.timedelta(seconds=max(0, nsec))).isoformat(),
+}
+with open(out, "w", encoding="utf-8") as f:
+    json.dump(payload, f, ensure_ascii=False)
+PY
+  chmod 0644 "$DEPLOY_PENDING_FILE" >/dev/null 2>&1 || true
+  if [ "$NOTICE_SECONDS" -gt 0 ]; then
+    echo "NOTICE_WAIT: broadcasting deploy-pending.json for ${NOTICE_SECONDS}s before restart"
+    sleep "$NOTICE_SECONDS"
+  fi
+fi
 if [ "$RECREATE_WEB" -eq 1 ]; then
   if [ -z "$COMPOSE_DIR" ] || [ -z "$WEB_SERVICE" ]; then
     echo "ERROR: --recreate-web requires --compose-dir and --web-service" >&2
@@ -461,4 +541,5 @@ assert len(changed) == 0, f"Unexpected state dir churn during idle read polling:
 PY
 fi
 
-echo "DEPLOY_SYNOLOGY_INSTANCE_OK ($CONTAINER v$SRC_VER)"
+cleanup_deploy_pending
+echo "DEPLOY_SYNOLOGY_INSTANCE_OK ($CONTAINER v$SRC_VER build=$SRC_BUILD_ID)"

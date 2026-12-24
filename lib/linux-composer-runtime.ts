@@ -8,8 +8,15 @@ export const AWP_LINUX_COMPOSER_PATH = "<inline:awp-managed-composer-modes>";
 
 // Fingerprint of the existing AWP-managed extension migrated from the 30140
 // agent directory. Any changed or user-owned extension keeps precedence.
-const MANAGED_LEGACY_DIGESTS: ReadonlySet<string> = new Set([
+export const MANAGED_LEGACY_DIGESTS: ReadonlySet<string> = new Set([
   "f84649a86f27ed4ac1af30e236cec3e998d37b97914bb507dd2e6702fcd72cf1",
+  // 30141 (pi-agent) and 30142 (pi-agent-colleague) still carried earlier
+  // managed copies of the same extension; they lacked pendingMode cleanup and
+  // the goal delete command, but had the legacy immediate-abort pause. Treat
+  // them as managed so the bundled owner (deferred pause + resume recovery)
+  // takes precedence instead of being shadowed by stale copies.
+  "67132c8cb16231237edeb276f25b7c2abe2a0a9d9d4f9ebb4e13f10de47a9bcd",
+  "15201d65b2f13538eb739948da5a3fab6fdd68822d289dbb980abb1acc35c628",
 ]);
 
 export function linuxComposerFactory(platform = process.platform): InlineExtension[] {

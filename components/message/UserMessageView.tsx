@@ -31,6 +31,45 @@ import { InlineQuoteChip } from "../InlineQuoteChip";
 const USER_MESSAGE_COLLAPSED_HEIGHT = 128;
 const USER_MESSAGE_COLLAPSE_THRESHOLD = 148;
 
+function measureCollapsedLineHeight(el: HTMLElement, maxPx: number): number | null {
+  const containerRect = el.getBoundingClientRect();
+  if (containerRect.height <= 0) return null;
+  const blocks = Array.from(el.querySelectorAll<HTMLElement>("p, li, blockquote, pre, h1, h2, h3, h4, h5, h6, tr"));
+  if (blocks.length === 0 || typeof el.ownerDocument?.createRange !== "function") return null;
+  let bestBottom = 0;
+  for (const block of blocks) {
+    if (block.tagName === "PRE") {
+      const br = block.getBoundingClientRect();
+      const bottom = br.bottom - containerRect.top;
+      if (bottom <= maxPx + 2 && bottom > bestBottom) bestBottom = bottom;
+      continue;
+    }
+    const range = el.ownerDocument.createRange();
+    range.selectNodeContents(block);
+    const rects = Array.from(range.getClientRects());
+    const lines: Array<{ top: number; bottom: number }> = [];
+    for (const r of rects) {
+      if (r.width <= 0 || r.height <= 0) continue;
+      const top = r.top - containerRect.top;
+      const bottom = r.bottom - containerRect.top;
+      const mid = (top + bottom) / 2;
+      const existing = lines.find((line) => Math.abs((line.top + line.bottom) / 2 - mid) < 8);
+      if (existing) {
+        existing.top = Math.min(existing.top, top);
+        existing.bottom = Math.max(existing.bottom, bottom);
+      } else {
+        lines.push({ top, bottom });
+      }
+    }
+    for (const line of lines) {
+      if (line.bottom <= maxPx + 2 && line.bottom > bestBottom) {
+        bestBottom = line.bottom;
+      }
+    }
+  }
+  return bestBottom >= 44 ? Math.ceil(bestBottom) : null;
+}
+
 export const UserMessageView = memo(function UserMessageView({ message, cwd, sessionId, executionEngine, connectionId, composerFilePasteEnabled, onOpenFile, entryId, onFork, forking, onNavigate, onEditContent, turnNumber }: {
   message: UserMessage;
   liveTaskTiming?: LiveTaskTiming | null;
@@ -53,6 +92,7 @@ export const UserMessageView = memo(function UserMessageView({ message, cwd, ses
   const [copied, copyMessageText] = useMessageCopy();
   const [isExpanded, setIsExpanded] = useState(false);
   const [isCollapsible, setIsCollapsible] = useState(false);
+  const [collapsedMaxHeight, setCollapsedMaxHeight] = useState<number>(USER_MESSAGE_COLLAPSED_HEIGHT);
   const textContentRef = useRef<HTMLDivElement | null>(null);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
   const [animateSendEnter, setAnimateSendEnter] = useState(() => {
@@ -101,6 +141,11 @@ export const UserMessageView = memo(function UserMessageView({ message, cwd, ses
     const measure = () => {
       const next = el.scrollHeight > USER_MESSAGE_COLLAPSE_THRESHOLD;
       setIsCollapsible((prev) => (prev === next ? prev : next));
+      if (next) {
+        const snapped = measureCollapsedLineHeight(el, USER_MESSAGE_COLLAPSED_HEIGHT);
+        const height = snapped ?? USER_MESSAGE_COLLAPSED_HEIGHT;
+        setCollapsedMaxHeight((prev) => (prev === height ? prev : height));
+      }
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
@@ -376,12 +421,14 @@ export const UserMessageView = memo(function UserMessageView({ message, cwd, ses
             setIsExpanded(true);
           }}
           style={{
+            position: "relative",
+            overflow: isCollapsed ? "hidden" : undefined,
             flex: 1,
             minWidth: 0,
             background: "var(--user-bg)",
             border: "1px solid var(--user-border, var(--ow-border, var(--border)))",
             borderRadius: 24,
-            padding: "10px 18px",
+            padding: "12px 18px",
             fontSize: "calc(14px + var(--chat-font-size-offset, 0px))",
             lineHeight: 1.6,
             color: "var(--user-fg, var(--text))",
@@ -404,7 +451,7 @@ export const UserMessageView = memo(function UserMessageView({ message, cwd, ses
                 ref={textContentRef}
                 data-user-message-text-wrap="true"
                 className={`awp-user-bubble-collapsible${isCollapsed ? " is-collapsed" : ""}`}
-                style={isCollapsed ? { maxHeight: USER_MESSAGE_COLLAPSED_HEIGHT } : undefined}
+                style={isCollapsed ? { maxHeight: collapsedMaxHeight } : undefined}
               >
                 {parsedQuotes.quotes.length > 0 ? (
                   <div className="awp-user-bubble-inline-quote-flow">
@@ -437,7 +484,47 @@ export const UserMessageView = memo(function UserMessageView({ message, cwd, ses
                 )}
               </div>
             )}
+            {isCollapsible && isExpanded && (
+              <div className="awp-user-bubble-toggle-row">
+                <button
+                  type="button"
+                  className="awp-user-bubble-toggle"
+                  data-user-message-toggle="true"
+                  aria-expanded="true"
+                  aria-label="收起消息"
+                  title="收起消息"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    setIsExpanded(false);
+                  }}
+                >
+                  <svg className="awp-user-bubble-toggle-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="m6 9 6 6 6-6" />
+                  </svg>
+                </button>
+              </div>
+            )}
           </div>
+          {isCollapsed && (
+            <div className="awp-user-bubble-collapse-fade">
+              <button
+                type="button"
+                className="awp-user-bubble-toggle"
+                data-user-message-toggle="true"
+                aria-expanded="false"
+                aria-label="展开消息"
+                title="展开消息"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  setIsExpanded(true);
+                }}
+              >
+                <svg className="awp-user-bubble-toggle-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </button>
+            </div>
+          )}
         </div>
 
       </div>

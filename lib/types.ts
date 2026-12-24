@@ -441,6 +441,15 @@ export interface SessionInfo {
         profile: string;
         description: string;
         status: SubagentSessionStatus;
+      }
+    | {
+        /** Background Swarm worker session: hidden from the sidebar list and
+         *  reachable through the Swarm collaboration board. */
+        kind: "swarm_worker";
+        parentSessionId?: string;
+        swarmId?: string;
+        workerName?: string;
+        description?: string;
       };
   /** Main repo root shared by all worktrees of this cwd (cwd itself for non-git dirs).
    *  Always set by the server; optional because the client builds transient

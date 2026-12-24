@@ -13,7 +13,7 @@ import { getSessionFamily } from "@/lib/session-family";
 import { classifySessionEngine } from "@/lib/execution-engine-capabilities";
 import type { BlockingExtensionUiRequest, SessionInfo } from "@/lib/types";
 import type { SessionStatsInfo } from "@/lib/pi-types";
-import { mergeCatalogRow } from "../session-catalog-helpers";
+import { isUsableSessionPreview, mergeCatalogRow } from "../session-catalog-helpers";
 import { codexProjectCatalogMatchesConnection, type CodexProject } from "@/lib/project-groups";
 import { codexSessionConnectionId, type AutoNameStatus, type CodexProjectCatalogState } from "./app-shell-helpers";
 
@@ -78,7 +78,7 @@ export function useAppShellSessionLists(params: {
     setSessionCatalog(sessions);
     sessionCatalogRef.current = sessions;
     for (const session of sessions) {
-      if (!session.transient && (session.messageCount > 0 || Boolean(session.firstMessage?.trim()))) {
+      if (!session.transient && (session.messageCount > 0 || isUsableSessionPreview(session.firstMessage))) {
         deletedSessionIdsRef.current.delete(session.id);
       }
     }
@@ -86,7 +86,7 @@ export function useAppShellSessionLists(params: {
       const remaining = Object.entries(current).filter(([key, local]) => {
         const serverMatch = sessions.find((session) => session.id === local.id && !session.transient);
         if (!serverMatch) return true;
-        const hasServerHistory = serverMatch.messageCount > 0 || Boolean(serverMatch.firstMessage?.trim());
+        const hasServerHistory = serverMatch.messageCount > 0 || isUsableSessionPreview(serverMatch.firstMessage);
         if (key.startsWith("retained:") && hasServerHistory) return false;
         return Boolean(local.submissionPending) && !hasServerHistory;
       });
@@ -137,11 +137,26 @@ export function useAppShellSessionLists(params: {
         if (row.terminalObserved === true || (row.status as string) === "committed") return false;
         if (deletedSessionIdsRef.current.has(row.sessionId)) return false;
         const serverMatch = catalog.find((session) => session.id === row.sessionId && !session.transient);
-        if (serverMatch && (serverMatch.messageCount > 0 || Boolean(serverMatch.firstMessage?.trim()))) return false;
+        if (serverMatch && (serverMatch.messageCount > 0 || isUsableSessionPreview(serverMatch.firstMessage))) return false;
         return true;
       });
       const local:Record<string,SessionInfo>={};
-      for(const row of rows){const meta=row.sessionRecovery!;local["retained:"+row.sessionId]={id:row.sessionId,path:"",cwd:meta.cwd,name:"待核实的提交",created:new Date(row.createdAt).toISOString(),modified:new Date(row.createdAt).toISOString(),messageCount:0,firstMessage:row.message.slice(0,160),transient:true,submissionPending:true};}
+      for (const row of rows) {
+        const meta = row.sessionRecovery!;
+        const previewTitle = row.message.replace(/\s+/g, " ").trim().slice(0, 160);
+        local["retained:" + row.sessionId] = {
+          id: row.sessionId,
+          path: "",
+          cwd: meta.cwd,
+          name: previewTitle ? undefined : "新会话",
+          created: new Date(row.createdAt).toISOString(),
+          modified: new Date(row.createdAt).toISOString(),
+          messageCount: 0,
+          firstMessage: previewTitle,
+          transient: true,
+          submissionPending: true,
+        };
+      }
       setLocalSessionSubmissions(current=>({...Object.fromEntries(Object.entries(current).filter(([key])=>!key.startsWith("retained:"))),...local}));
       const requested=new URLSearchParams(window.location.search).get("session");
       const recovered=requested?local["retained:"+requested]:null;

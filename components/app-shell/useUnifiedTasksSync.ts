@@ -3,7 +3,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getSharedClientEventMux } from "@/lib/client-event-mux";
 import type { CodexSubagentItem } from "@/lib/execution-engines/codex-subagents";
-import { SWARM_API_BASE, normalizeSwarmBoardSummary, normalizeSwarmListResponse, type SwarmBoardSummary } from "@/lib/swarm-list-lite";
+import {
+  SWARM_API_BASE,
+  filterSwarmBoardsForSession,
+  isSwarmBoardOwnedBySession,
+  normalizeSwarmBoardSummary,
+  normalizeSwarmListResponse,
+  type SwarmBoardSummary,
+} from "@/lib/swarm-list-lite";
 import type { SessionFamily } from "@/lib/session-family";
 import type { SessionInfo } from "@/lib/types";
 import { buildUnifiedTasksSnapshot, type UnifiedTasksSnapshot } from "@/lib/unified-tasks";
@@ -50,6 +57,9 @@ export function useUnifiedTasksSync(params: {
 
   const swarmAbortRef = useRef<AbortController | null>(null);
   const codexAbortRef = useRef<AbortController | null>(null);
+  const scopeSessionId = activeSessionFamily?.root.id ?? selectedSession?.id ?? null;
+  const scopeSessionIdRef = useRef<string | null>(scopeSessionId);
+  scopeSessionIdRef.current = scopeSessionId;
   const codexSessionId =
     selectedSession
     && hasEngineCapability(activeExecutionEngine, "supportsNativeSubagents")
@@ -60,24 +70,30 @@ export function useUnifiedTasksSync(params: {
   const parentCodexRunning = Boolean(codexSessionId && runningSessionIds.has(codexSessionId));
   const prevParentCodexRunningRef = useRef(parentCodexRunning);
 
-  const loadSwarmBoards = useCallback(async (showSpinner = false) => {
+  const loadSwarmBoards = useCallback(async (showSpinner = false, targetScopeId: string | null = scopeSessionIdRef.current) => {
     swarmAbortRef.current?.abort();
+    const normalizedScope = typeof targetScopeId === "string" && targetScopeId.trim() ? targetScopeId.trim() : null;
+    if (!normalizedScope) {
+      setSwarmBoards([]);
+      if (showSpinner) setLoading(false);
+      return;
+    }
     const controller = new AbortController();
     swarmAbortRef.current = controller;
     if (showSpinner) setLoading(true);
     try {
-      const res = await fetch(SWARM_API_BASE, {
+      const res = await fetch(`${SWARM_API_BASE}?sessionId=${encodeURIComponent(normalizedScope)}`, {
         method: "GET",
         cache: "no-store",
         headers: { Accept: "application/json" },
         signal: controller.signal,
       });
-      if (!res.ok || controller.signal.aborted) return;
+      if (!res.ok || controller.signal.aborted || scopeSessionIdRef.current !== normalizedScope) return;
       const json = await res.json();
-      if (controller.signal.aborted) return;
-      setSwarmBoards(normalizeSwarmListResponse(json));
+      if (controller.signal.aborted || scopeSessionIdRef.current !== normalizedScope) return;
+      setSwarmBoards(filterSwarmBoardsForSession(normalizeSwarmListResponse(json), normalizedScope));
     } catch {
-      // Keep previous boards silently on abort or transient network error.
+      // Keep previous scoped boards silently on abort or transient network error.
     } finally {
       if (!controller.signal.aborted && showSpinner) setLoading(false);
     }
@@ -113,13 +129,14 @@ export function useUnifiedTasksSync(params: {
     ]);
   }, [codexSessionId, loadCodexSubagents, loadSwarmBoards]);
 
-  // Initial read-only hydration (zero session-switch refetch churn or idle timers)
+  // Re-scope Swarm boards whenever active session family root changes; clear previous scope immediately.
   useEffect(() => {
-    void loadSwarmBoards(false);
+    setSwarmBoards((prev) => filterSwarmBoardsForSession(prev, scopeSessionId));
+    void loadSwarmBoards(false, scopeSessionId);
     return () => {
       swarmAbortRef.current?.abort();
     };
-  }, [loadSwarmBoards]);
+  }, [loadSwarmBoards, scopeSessionId]);
 
   useEffect(() => {
     void loadCodexSubagents(codexSessionId);
@@ -147,24 +164,25 @@ export function useUnifiedTasksSync(params: {
   // Refresh on demand when unified popover opens
   useEffect(() => {
     if (activeTopPanel !== "tasks") return;
-    void loadSwarmBoards(false);
+    void loadSwarmBoards(false, scopeSessionId);
     if (codexSessionId) {
       void loadCodexSubagents(codexSessionId);
     }
-  }, [activeTopPanel, codexSessionId, loadCodexSubagents, loadSwarmBoards]);
+  }, [activeTopPanel, codexSessionId, loadCodexSubagents, loadSwarmBoards, scopeSessionId]);
 
-  // Sync instantly when SwarmPanel mutates boards or slash /swarm opens
+  // Sync instantly when SwarmPanel mutates boards or slash /swarm opens (never leak global boards into session scope).
   useEffect(() => {
     const onBoardsChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ boards?: SwarmBoardSummary[] }>).detail;
+      const currentScope = scopeSessionIdRef.current;
       if (Array.isArray(detail?.boards)) {
-        setSwarmBoards(detail.boards);
+        setSwarmBoards(filterSwarmBoardsForSession(detail.boards, currentScope));
         return;
       }
-      void loadSwarmBoards(false);
+      void loadSwarmBoards(false, currentScope);
     };
     const onSwarmOpen = () => {
-      void loadSwarmBoards(false);
+      void loadSwarmBoards(false, scopeSessionIdRef.current);
     };
     window.addEventListener(SWARM_BOARDS_CHANGED_EVENT, onBoardsChanged);
     window.addEventListener("pi-web:swarm-panel-open", onSwarmOpen);
@@ -200,6 +218,8 @@ export function useUnifiedTasksSync(params: {
             if (rec.board || rec.swarm) {
               const nextSummary = normalizeSwarmBoardSummary(rec.board ?? rec.swarm);
               if (nextSummary) {
+                const currentScope = scopeSessionIdRef.current;
+                if (!isSwarmBoardOwnedBySession(nextSummary, currentScope)) return;
                 setSwarmBoards((prev) => {
                   const idx = prev.findIndex((item) => item.id === nextSummary.id);
                   if (idx === -1) return [nextSummary, ...prev];
@@ -230,6 +250,7 @@ export function useUnifiedTasksSync(params: {
                   if (!json) return;
                   const nextSummary = normalizeSwarmBoardSummary(json);
                   if (!nextSummary) return;
+                  if (!isSwarmBoardOwnedBySession(nextSummary, scopeSessionIdRef.current)) return;
                   setSwarmBoards((prev) => {
                     const idx = prev.findIndex((item) => item.id === nextSummary.id);
                     if (idx === -1) return [nextSummary, ...prev];
@@ -281,7 +302,7 @@ export function useUnifiedTasksSync(params: {
   );
 
   const setSwarmBoardsFromPanel = useCallback((boards: SwarmBoardSummary[]) => {
-    setSwarmBoards(boards);
+    setSwarmBoards(filterSwarmBoardsForSession(boards, scopeSessionIdRef.current));
   }, []);
 
   return {

@@ -98,6 +98,22 @@ test('the native welcome version subtree rejects old enhancement ownership', () 
   assert.doesNotMatch(source, /syncStandaloneVersionDom|syncPiAgentUpdateBadge/);
 });
 
+test('hero bottom bar aligns with composer top straight edge and yields to keyboard', () => {
+  const desktopHtml = render({ isMobile: false, columnEndInset: 0 });
+  assert.match(desktopHtml, /data-pi-element="hero-bottom-bar"[^>]*max-width:calc\(var\(--chat-content-max-width, 820px\) \+ 32px\)/);
+  assert.match(desktopHtml, /data-pi-element="hero-bottom-bar"[^>]*padding:10px 34px 8px 34px/);
+  assert.match(desktopHtml, /data-pi-element="new-session-brand-header"[^>]*flex:1 1 auto;min-height:0/);
+  const mobileHtml = render({ isMobile: true });
+  assert.match(mobileHtml, /data-pi-element="hero-bottom-bar"[^>]*max-width:calc\(var\(--chat-content-max-width, 820px\) \+ 16px\)/);
+  assert.match(mobileHtml, /data-pi-element="hero-bottom-bar"[^>]*padding:8px 26px/);
+  assert.match(desktopHtml, /data-pi-element="version-info-col"[^>]*margin-left:auto/);
+  assert.match(mobileHtml, /data-pi-element="version-info-col"[^>]*margin-left:auto/);
+  const composerCss = fs.readFileSync(new URL('../app/composer.css', import.meta.url), 'utf8');
+  assert.match(composerCss, /html\[data-keyboard-open\] \[data-pi-new-session-hero="true"\]\s*\{\s*justify-content:\s*flex-end;\s*padding-top:\s*0;/);
+  assert.match(composerCss, /\.pi-new-session-watermark\s*\{\s*display:\s*flex;/);
+  assert.match(composerCss, /html\[data-keyboard-open\] \.pi-new-session-watermark\s*\{\s*display:\s*none;/);
+});
+
 test('both engines share the unified ambient watermark hero header bottom-aligned with versions', () => {
   for (const executionEngine of ['pi', 'codex', 'acp']) {
     const html = render({ executionEngine });
@@ -308,4 +324,142 @@ test('missing Codex or agy CLI surfaces one-click install button cleanly', () =>
   assert.match(acpMissingHtml, /agy .*未安装/);
   assert.match(acpMissingHtml, /data-pi-element="agy-cli-install-button"/);
   assert.match(acpMissingHtml, /一键安装/);
+});
+
+test('version info column marks only the pending version row as a multi-line bordered pill and restores plain rows after upgrade', () => {
+  const pending = render({
+    durableVersion: '1.7.0',
+    durableReleaseStatus: {
+      installedVersion: '1.7.0',
+      latestVersion: '1.8.0',
+      updateAvailable: true,
+      releaseUrl: 'https://www.npmjs.com/package/@earendil-works/pi-durable/v/1.8.0',
+    },
+  });
+  // 只有有更新的 durable 行带胶囊边框，整个版本列不再整体包边框
+  assert.doesNotMatch(pending, /data-pi-element="version-info-col"[^>]*data-pi-version-pill/);
+  assert.match(pending, /data-pi-element="durable-version-row"[^>]*data-pi-version-pill="true"/);
+  assert.match(pending, /data-pi-element="durable-version-row"[^>]*border-radius:14px/);
+  assert.match(pending, /data-pi-element="durable-version-row"[^>]*padding:6px 10px/);
+  assert.match(pending, /data-pi-element="durable-version-row"[^>]*flex-direction:column/);
+  assert.match(pending, /data-pi-version-updates="true"[^>]*flex-direction:row/);
+  // 无更新的 web / pi 行保持普通横排文本行
+  assert.match(pending, /data-pi-element="web-version-row"[^>]*flex-direction:row/);
+  assert.match(pending, /data-pi-element="pi-version-row"[^>]*flex-direction:row/);
+  assert.doesNotMatch(pending, /data-pi-element="web-version-row"[^>]*data-pi-version-pill/);
+  assert.doesNotMatch(pending, /data-pi-element="pi-version-row"[^>]*data-pi-version-pill/);
+
+  const upgraded = render({
+    durableVersion: '1.8.0',
+    durableReleaseStatus: {
+      installedVersion: '1.8.0',
+      latestVersion: '1.8.0',
+      updateAvailable: false,
+      releaseUrl: 'https://www.npmjs.com/package/@earendil-works/pi-durable/v/1.8.0',
+    },
+  });
+  assert.doesNotMatch(upgraded, /data-pi-version-pill/);
+  assert.match(upgraded, /data-pi-element="version-info-col"[^>]*gap:3px/);
+  assert.match(upgraded, /data-pi-element="durable-version-row"[^>]*flex-direction:row/);
+  assert.doesNotMatch(upgraded, /data-pi-element="durable-latest-release"/);
+
+  const running = render({
+    durableVersion: '1.7.0',
+    durableReleaseStatus: {
+      installedVersion: '1.7.0',
+      latestVersion: '1.8.0',
+      updateAvailable: true,
+      releaseUrl: 'https://www.npmjs.com/package/@earendil-works/pi-durable/v/1.8.0',
+      upgradeProgress: {
+        target: 'durable',
+        state: 'downloading',
+        message: '正在下载依赖',
+        targetVersion: '1.8.0',
+        startedAt: 1000,
+        updatedAt: 2000,
+        percent: 40,
+        completedUnits: 12,
+        totalUnits: 30,
+        speed: '3.2 包/秒',
+        detail: '@earendil-works/pi-durable',
+        logs: [],
+        error: null,
+        result: null,
+      },
+    },
+  });
+  assert.match(running, /data-pi-element="durable-version-row"[^>]*data-pi-version-pill="true"/);
+  assert.match(running, /下载中 40% · 3\.2 包\/秒/);
+
+  const completed = render({
+    durableVersion: '1.8.0',
+    durableReleaseStatus: {
+      installedVersion: '1.8.0',
+      latestVersion: '1.8.0',
+      updateAvailable: false,
+      upgradeProgress: {
+        target: 'durable',
+        state: 'completed',
+        message: '已升级至 v1.8.0',
+        targetVersion: '1.8.0',
+        startedAt: 1000,
+        updatedAt: 2000,
+        percent: 100,
+        completedUnits: 30,
+        totalUnits: 30,
+        speed: null,
+        detail: null,
+        logs: [],
+        error: null,
+        result: null,
+      },
+    },
+  });
+  assert.doesNotMatch(completed, /data-pi-version-pill/);
+});
+
+test('web version becomes a one-click upgrade trigger when GitHub has a newer installable release', () => {
+  const updatable = render({
+    appVersion: '1.53.23',
+    updateData: {
+      currentVersion: '1.53.23',
+      latestVersion: '1.53.24',
+      updateAvailable: true,
+      releaseUrl: 'https://github.com/koxircom/agent-web-plus/releases/tag/v1.53.24',
+      canUpgrade: true,
+      canManage: true,
+    },
+  });
+  assert.match(updatable, /<button[^>]*data-pi-element="web-version"[^>]*data-pi-upgrade-trigger="true"/);
+  assert.match(updatable, /data-pi-element="web-upgrade-button"/);
+  assert.match(updatable, /升级到 v1\.53\.24/);
+  assert.doesNotMatch(updatable, /<a[^>]*data-pi-element="web-version"/);
+
+  const blocked = render({
+    appVersion: '1.53.23',
+    updateData: {
+      currentVersion: '1.53.23',
+      latestVersion: '1.53.24',
+      updateAvailable: true,
+      releaseUrl: 'https://github.com/koxircom/agent-web-plus/releases/tag/v1.53.24',
+      canUpgrade: false,
+      canManage: true,
+      upgradeBlockedReason: '应用安装目录无写入权限，无法自动更新',
+    },
+  });
+  assert.match(blocked, /<a[^>]*data-pi-element="web-version"/);
+  assert.doesNotMatch(blocked, /data-pi-upgrade-trigger/);
+
+  const noUpdate = render({
+    appVersion: '1.53.23',
+    updateData: {
+      currentVersion: '1.53.23',
+      latestVersion: '1.53.23',
+      updateAvailable: false,
+      releaseUrl: '',
+      canUpgrade: true,
+      canManage: true,
+    },
+  });
+  assert.match(noUpdate, /<a[^>]*data-pi-element="web-version"/);
 });

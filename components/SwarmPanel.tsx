@@ -96,6 +96,8 @@ export interface SwarmPanelProps {
   initialSwarmId?: string | null;
   /** Optional flag to open the new-swarm form directly when opening the panel. */
   initialCreate?: boolean;
+  /** Monotonic request counter so repeated "new swarm" clicks reopen the form. */
+  initialCreateSeq?: number;
   /** Default execution engine seeded into newly opened drafts. */
   defaultExecutionEngine?: SwarmWorkerExecutionEngine;
   /** Presentation mode: adaptive drawer overlay (default) or inline split pane. */
@@ -229,6 +231,7 @@ export function SwarmPanel({
   cwd = null,
   initialSwarmId = null,
   initialCreate = false,
+  initialCreateSeq = 0,
   defaultExecutionEngine = "pi",
   mode = "drawer",
   onBackToTasks,
@@ -355,8 +358,12 @@ export function SwarmPanel({
     }
   }, [open, initialSwarmId]);
 
+  const lastCreateSeqRef = useRef(initialCreateSeq);
   useEffect(() => {
-    if (open && initialCreate) {
+    if (!open) return;
+    const seqChanged = initialCreateSeq !== lastCreateSeqRef.current;
+    lastCreateSeqRef.current = initialCreateSeq;
+    if (initialCreate || seqChanged) {
       setCreateError(null);
       setPlanFeedback(null);
       setAutoPlanPopulated(false);
@@ -364,7 +371,7 @@ export function SwarmPanel({
       setCreateDraft(createDefaultSwarmDraft(t, { executionEngine: defaultExecutionEngine }));
       setCreateOpen(true);
     }
-  }, [open, initialCreate, defaultExecutionEngine, t]);
+  }, [open, initialCreate, initialCreateSeq, defaultExecutionEngine, t]);
 
   const loadBoardDetail = useCallback(async (swarmId: string, silent = false) => {
     if (!swarmId) return;

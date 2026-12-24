@@ -1,5 +1,6 @@
 import { stat } from "fs/promises";
 import { resolve } from "path";
+import { isCwdCompatibleWithLocalServer } from "@/lib/cwd-os";
 import { getAgentDir, SettingsManager, type ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
@@ -73,7 +74,7 @@ async function buildView(context: RequestContext): Promise<EnabledModelsView> {
  * file, so it goes through the same allow-list as `/api/files`.
  */
 async function resolveCwd(raw: string | null): Promise<{ cwd: string } | { error: Response }> {
-  if (!raw) return { cwd: process.cwd() };
+  if (!raw || !isCwdCompatibleWithLocalServer(raw)) return { cwd: process.cwd() };
   const cwd = resolve(raw);
   let cwdStat;
   try {

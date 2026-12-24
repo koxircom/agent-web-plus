@@ -23,7 +23,6 @@ const SOURCE_FILES = Object.freeze({
   composerCss: "app/composer.css",
   fileViewer: "components/FileViewer.tsx",
   excelPreview: "components/ExcelSheetPreview.tsx",
-  sessionModelLabel: "components/SessionModelLabel.tsx",
   chatWindow: "components/ChatWindow.tsx",
   messageView: "components/MessageView.tsx",
   userMessageView: "components/message/UserMessageView.tsx",
@@ -135,7 +134,6 @@ function checkReleaseOwnership(sources) {
   const composerCss = sources.composerCss;
   const fileViewer = sources.fileViewer;
   const excelPreview = sources.excelPreview;
-  const sessionModelLabel = sources.sessionModelLabel;
   const chatWindow = sources.chatWindow;
   const messageView = [sources.messageView, sources.userMessageView, sources.messageDiffRenderers, sources.messageToolBlocks, sources.messageHelpers].join("\n");
   const turnNumber = sources.turnNumber;
@@ -295,13 +293,6 @@ function checkReleaseOwnership(sources) {
 
   const safePromptBackupOwner = !/releaseRetainedPromptBackup|handleQueueBackupDelegation|indexedDB\.open\(["']pi-web-prompt-submissions-v1["']/.test(rtAll + module05);
 
-  const nativeSessionModelOk =
-    sidebar.includes("<SessionModelLabel sessionId={session.id}") &&
-    sessionModelLabel.includes('data-pi-native-session-model="true"') &&
-    sessionModelLabel.includes("__PI_ENH_SESSION_MODEL_STORE__") &&
-    (rtRegistry.includes("export function createSessionModelStore(") && rtRegistry.includes("const sessionModelStore = createSessionModelStore(")) && rtRegistry.includes("recordSessionModelMetadataFromPayload") &&
-    !/syncSessionModelLabels|renderSessionModelLabel|removeSessionModelLabels|querySelector\(["']\.pi-enh-session-model-badge["']\)\?\.remove/.test(rtAll + module02 + module04 + module06 + module07);
-
   const nativeMarkdownViewerOk =
     fileViewer.includes("displayModes.map(") && fileViewer.includes("updateDisplayMode(") &&
     !fileViewer.includes("copyMarkdownSource") && !fileViewer.includes('title="复制源码全文"') &&
@@ -393,14 +384,6 @@ function checkReleaseOwnership(sources) {
       "原生消息计算历史轮号并响应偏好变更，旧轮号 DOM 插删和重扫退出。",
       "禁止恢复轮号 DOM 补插、删除或绕过历史顺序判断。",
       [SOURCE_FILES.chatWindow, SOURCE_FILES.messageView, SOURCE_FILES.turnNumber, SOURCE_FILES.module02, SOURCE_FILES.module06],
-    ),
-    createCheck(
-      "native-session-model-owner",
-      "会话模型标签由原生会话行渲染",
-      nativeSessionModelOk,
-      "React 行负责标签节点；元数据仍由单一增强缓存及队列提供，旧 DOM 增删和专用重扫退出。",
-      "禁止重新向 React 行插入或删除模型标签，必须保留元数据缓存服务。",
-      [SOURCE_FILES.sidebar, SOURCE_FILES.sessionModelLabel, SOURCE_FILES.module02, SOURCE_FILES.module04, SOURCE_FILES.module06, SOURCE_FILES.module07],
     ),
     createCheck(
       "native-markdown-viewer-owner",

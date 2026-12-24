@@ -19,9 +19,10 @@ test("v1.30.18 defines unified .ag-topbar-popover surface and removes diagonal l
 });
 
 test("v1.30.18 coordinates all topbar popovers exclusively via single portal shell and activeTopPanel", async () => {
-  const [layoutSrc, topBarSrc, modalsSrc, toolbarSrc] = await Promise.all([
+  const [layoutSrc, topBarSrc, appShellSrc, modalsSrc, toolbarSrc] = await Promise.all([
     readFile(path.join(root, "components/app-shell/useAppShellLayoutAndPanels.ts"), "utf8"),
     readFile(path.join(root, "components/app-shell/AppShellTopBar.tsx"), "utf8"),
+    readFile(path.join(root, "components/AppShell.tsx"), "utf8"),
     readFile(path.join(root, "components/app-shell/AppShellModals.tsx"), "utf8"),
     readFile(path.join(root, "components/app-shell/AppShellToolbar.tsx"), "utf8"),
   ]);
@@ -31,7 +32,7 @@ test("v1.30.18 coordinates all topbar popovers exclusively via single portal she
   assert.match(layoutSrc, /data-topbar-panel-trigger/);
   assert.match(topBarSrc, /data-ag-topbar-popover="true"/);
   assert.match(topBarSrc, /createPortal\(unifiedPopover, document\.body\)/);
-  assert.match(topBarSrc, /<SwarmPanel[\s\S]*?mode="topbar"/);
+  assert.match(appShellSrc, /<SwarmPanel[\s\S]*?mode="inline"/);
   assert.match(topBarSrc, /<CheckpointRollbackModal[\s\S]*?presentation="topbar"/);
   assert.doesNotMatch(modalsSrc, /<SwarmPanel/);
   assert.doesNotMatch(modalsSrc, /<CheckpointRollbackModal/);

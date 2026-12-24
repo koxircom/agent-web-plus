@@ -2,6 +2,15 @@ import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import type { SessionInfo } from "./types";
+import {
+  getSessionSearchIndexStore,
+  isSameSessionSearchIndexFileStat,
+  shouldUseSessionSearchIndex,
+  type SessionSearchIndexFileStat,
+  type SessionSearchIndexMessage,
+  type SessionSearchIndexStore,
+} from "./session-search-index.ts";
+import { startSessionSearchIndexWarmup } from "./session-search-index-warmup.ts";
 
 export interface SessionSearchLimits {
   maxFiles: number;
@@ -20,6 +29,11 @@ const DEFAULT_SEARCH_LIMITS: SessionSearchLimits = {
 };
 
 const SEARCH_CONCURRENCY = 4;
+// Indexed searches operate on compact extracted text (a few MiB) rather than
+// per-query JSONL streaming, so the default source-byte read caps can be raised
+// enough to cover the full session corpus (still finite for future growth).
+const INDEX_DEFAULT_MAX_FILE_BYTES = 256 * 1024 * 1024;
+const INDEX_DEFAULT_MAX_TOTAL_BYTES = 4 * 1024 * 1024 * 1024;
 
 /** Total estimated in-memory LRU cache budget (64 MiB, zero disk writes). */
 export const SESSION_SEARCH_CACHE_MAX_BYTES = 64 * 1024 * 1024;
@@ -746,6 +760,311 @@ async function scanSessionFileMatches(options: {
   };
 }
 
+function matchIndexedMessageEntry(
+  message: SessionSearchIndexMessage,
+  matcher: RegExp,
+): CachedMatchPayload | null {
+  const match = matcher.exec(message.text);
+  if (!match) return null;
+  const start = match.index;
+  const end = start + match[0].length;
+  let blockOffset = 0;
+  let matchedBlock: { blockIndex: number } | undefined;
+  for (const block of message.blocks) {
+    const blockEnd = blockOffset + block.length;
+    blockOffset = blockEnd + 1;
+    if (start <= blockEnd) {
+      matchedBlock = block;
+      break;
+    }
+  }
+  return {
+    ...(message.entryId ? { entryId: message.entryId } : {}),
+    blockIndex: matchedBlock ? matchedBlock.blockIndex : (message.blocks[0]?.blockIndex ?? 0),
+    before:
+      (start > 80 ? "..." : "") +
+      message.text.slice(Math.max(0, start - 80), start).replace(/\s+/g, " ").trimStart(),
+    match: match[0].replace(/\s+/g, " "),
+    after:
+      message.text.slice(end, end + 80).replace(/\s+/g, " ").trimEnd() +
+      (end + 80 < message.text.length ? "..." : ""),
+  };
+}
+
+async function searchIndexedSessionContents(
+  candidates: readonly SessionInfo[],
+  needle: string,
+  requestSignal: AbortSignal | undefined,
+  limitOverrides: Partial<SessionSearchLimits>,
+  store: SessionSearchIndexStore,
+): Promise<SessionSearchResponse | null> {
+  const { maxFiles, maxResults, maxFileBytes, maxTotalBytes, timeBudgetMs } = {
+    ...DEFAULT_SEARCH_LIMITS,
+    maxFileBytes: INDEX_DEFAULT_MAX_FILE_BYTES,
+    maxTotalBytes: INDEX_DEFAULT_MAX_TOTAL_BYTES,
+    ...limitOverrides,
+  };
+  const response: SessionSearchResponse = { results: [], truncated: false };
+  const matcher = new RegExp(escapeRegExpLiteral(needle), "i");
+  const useRawFilter = canUseRawSubstringPreFilter(needle);
+  const deadline = Date.now() + timeBudgetMs;
+  const timeout = AbortSignal.timeout(timeBudgetMs);
+  const signal = requestSignal ? AbortSignal.any([requestSignal, timeout]) : timeout;
+  const candidateLimit = Math.min(candidates.length, maxFiles);
+  const resultList: SessionSearchResult[] = [];
+  const incompleteReasons = new Set<SessionSearchIncompleteReason>();
+  const requestMessageCache = new Map<string, {
+    size: number;
+    mtimeMs: number;
+    ctimeMs: number;
+    ino?: number;
+    dev?: number;
+    messages: SessionSearchIndexMessage[];
+  }>();
+  let nextIndex = 0;
+  let totalBytesRead = 0;
+  let scannedSessions = 0;
+  let foundCount = 0;
+  let fileByteLimitHits = 0;
+  let totalByteLimitHits = 0;
+  let readErrors = 0;
+  let stopDispatch = false;
+  let abortedWhileIndexing: "time_limit" | "search_interrupted" | null = null;
+
+  while (!stopDispatch) {
+    const index = nextIndex;
+    if (index >= candidateLimit) {
+      if (candidates.length > maxFiles) incompleteReasons.add("file_count_limit");
+      break;
+    }
+    if (foundCount >= maxResults) {
+      incompleteReasons.add("result_count_limit");
+      break;
+    }
+    if (signal.aborted) {
+      incompleteReasons.add(requestSignal?.aborted ? "search_interrupted" : "time_limit");
+      break;
+    }
+    if (Date.now() >= deadline) {
+      incompleteReasons.add("time_limit");
+      break;
+    }
+    const remainingBudget = maxTotalBytes - totalBytesRead;
+    if (remainingBudget <= 0) {
+      incompleteReasons.add("total_bytes_limit");
+      break;
+    }
+    nextIndex = index + 1;
+    const session = candidates[index];
+
+    let fileStat: SessionSearchIndexFileStat;
+    try {
+      const s = await stat(session.path);
+      fileStat = {
+        size: s.size,
+        mtimeMs: s.mtimeMs,
+        ctimeMs: s.ctimeMs,
+        ino: s.ino,
+        dev: s.dev,
+      };
+    } catch {
+      scannedSessions += 1;
+      readErrors += 1;
+      incompleteReasons.add("read_error");
+      continue;
+    }
+    const fileStatSize = fileStat.size;
+    const fileStatMtimeMs = fileStat.mtimeMs;
+
+    if (signal.aborted) {
+      incompleteReasons.add(requestSignal?.aborted ? "search_interrupted" : "time_limit");
+      break;
+    }
+    if (foundCount >= maxResults) {
+      incompleteReasons.add("result_count_limit");
+      break;
+    }
+    const remainingAfterStat = maxTotalBytes - totalBytesRead;
+    if (remainingAfterStat <= 0) {
+      incompleteReasons.add("total_bytes_limit");
+      break;
+    }
+    if (Date.now() >= deadline) {
+      incompleteReasons.add("time_limit");
+      break;
+    }
+
+    scannedSessions += 1;
+    const maxBytesToRead = Math.min(maxFileBytes, remainingAfterStat);
+    const fileByteLimitApplies = maxFileBytes <= remainingAfterStat;
+    const allowance = Math.min(maxBytesToRead, fileStatSize);
+
+    let messages: SessionSearchIndexMessage[] = [];
+    let fallbackToStreaming = false;
+    const cached = requestMessageCache.get(session.path);
+    if (
+      cached
+      && cached.size === fileStatSize
+      && cached.mtimeMs === fileStatMtimeMs
+      && cached.ctimeMs === fileStat.ctimeMs
+      && (cached.ino ?? 0) === (fileStat.ino ?? 0)
+      && (cached.dev ?? 0) === (fileStat.dev ?? 0)
+    ) {
+      lastMetrics.cacheHits += 1;
+      messages = cached.messages;
+    } else {
+      const existing = store.getFileStat(session.path);
+      if (existing && isSameSessionSearchIndexFileStat(existing, fileStat)) {
+        if (existing.oversized) {
+          fallbackToStreaming = true;
+        } else {
+          lastMetrics.cacheHits += 1;
+          messages = store.loadMessages(session.path);
+        }
+      } else {
+        lastMetrics.cacheMisses += 1;
+        const indexed = await store.indexFile(session.path, fileStat, { deadline, signal, requestSignal });
+        lastMetrics.jsonParseCalls += indexed.jsonParseCalls;
+        lastMetrics.preFilterSkips += indexed.preFilterSkips;
+        lastMetrics.rawNeedleSkips += indexed.rawNeedleSkips;
+        if (indexed.abortedReason) {
+          abortedWhileIndexing = indexed.abortedReason;
+          incompleteReasons.add(indexed.abortedReason);
+          stopDispatch = true;
+          break;
+        }
+        if (indexed.readError) {
+          readErrors += 1;
+          incompleteReasons.add("read_error");
+          continue;
+        }
+        if (indexed.fallbackToStreaming) {
+          fallbackToStreaming = true;
+        } else {
+          messages = indexed.messages ?? [];
+        }
+      }
+      if (!fallbackToStreaming) {
+        requestMessageCache.set(session.path, {
+          size: fileStatSize,
+          mtimeMs: fileStatMtimeMs,
+          ctimeMs: fileStat.ctimeMs,
+          ino: fileStat.ino,
+          dev: fileStat.dev,
+          messages,
+        });
+      }
+    }
+
+    if (fallbackToStreaming) {
+      // Oversized (>32 MiB) JSONL lines are not silently dropped: delegate this
+      // file to the legacy streaming scanner within the same request budget.
+      const scan = await scanSessionFileMatches({
+        session,
+        needle,
+        matcher,
+        useRawFilter,
+        maxBytesToRead,
+        maxResults,
+        currentResultCount: () => foundCount,
+        fileByteLimitApplies,
+        deadline,
+        requestSignal,
+        signal,
+        stopOnFirstMatch: true,
+        fileStatSize,
+        fileStatMtimeMs,
+        cacheFullText: false,
+      });
+      totalBytesRead += scan.bytesRead;
+      if (scan.fileByteLimitHit) fileByteLimitHits += 1;
+      if (scan.totalByteLimitHit) totalByteLimitHits += 1;
+      if (scan.readError) readErrors += 1;
+      for (const reason of scan.reasons) incompleteReasons.add(reason);
+      if (scan.matches.length > 0) {
+        resultList.push(scan.matches[0]);
+        foundCount += 1;
+      }
+      if (scan.abortedOrTimedOut) {
+        abortedWhileIndexing = requestSignal?.aborted ? "search_interrupted" : "time_limit";
+        stopDispatch = true;
+        break;
+      }
+      if (totalBytesRead >= maxTotalBytes && index < candidates.length - 1) {
+        incompleteReasons.add("total_bytes_limit");
+      }
+      continue;
+    }
+
+    let found = false;
+    let payload: CachedMatchPayload | null = null;
+    let matchedMessage: SessionSearchIndexMessage | null = null;
+    let timedOutInFile = false;
+    for (const message of messages) {
+      if (signal.aborted || Date.now() >= deadline) {
+        incompleteReasons.add(requestSignal?.aborted ? "search_interrupted" : "time_limit");
+        timedOutInFile = true;
+        stopDispatch = true;
+        break;
+      }
+      if (message.byteEnd > allowance) break;
+      const candidate = matchIndexedMessageEntry(message, matcher);
+      if (candidate) {
+        payload = candidate;
+        matchedMessage = message;
+        found = true;
+        break;
+      }
+    }
+    if (timedOutInFile) break;
+
+    if (found && payload && matchedMessage) {
+      const bytesRead = Math.min(matchedMessage.byteEnd, allowance);
+      totalBytesRead += bytesRead;
+      resultList.push({ session, ...payload });
+      foundCount += 1;
+    } else {
+      totalBytesRead += allowance;
+      if (allowance >= maxBytesToRead && fileStatSize > allowance) {
+        if (fileByteLimitApplies) {
+          fileByteLimitHits += 1;
+          incompleteReasons.add("file_bytes_limit");
+        } else {
+          totalByteLimitHits += 1;
+          incompleteReasons.add("total_bytes_limit");
+        }
+      }
+    }
+    if (totalBytesRead >= maxTotalBytes && index < candidates.length - 1) {
+      incompleteReasons.add("total_bytes_limit");
+    }
+  }
+
+  if (abortedWhileIndexing) {
+    stopDispatch = true;
+  }
+  void stopDispatch;
+
+  if (incompleteReasons.size > 0) {
+    response.results = resultList;
+    response.truncated = true;
+    response.coverage = {
+      candidateSessions: candidates.length,
+      scannedSessions,
+      bytesRead: totalBytesRead,
+      resultCount: resultList.length,
+      fileByteLimitHits,
+      totalByteLimitHits,
+      readErrors,
+      reasons: [...incompleteReasons],
+      limits: { maxFiles, maxResults, maxFileBytes, maxTotalBytes, timeBudgetMs },
+    };
+  } else {
+    response.results = resultList;
+  }
+  return response;
+}
+
 /** Scan every matching user/assistant entry inside a single session file (for in-session Ctrl+F). */
 export async function searchSingleSessionContents(
   session: SessionInfo,
@@ -811,23 +1130,53 @@ export async function searchSessionContents(
   requestSignal?: AbortSignal,
   limitOverrides: Partial<SessionSearchLimits> = {},
 ): Promise<SessionSearchResponse> {
-  const { maxFiles, maxResults, maxFileBytes, maxTotalBytes, timeBudgetMs } = {
-    ...DEFAULT_SEARCH_LIMITS,
-    ...limitOverrides,
-  };
   const response: SessionSearchResponse = { results: [], truncated: false };
   const needle = query.trim();
   if (!needle) return response;
   if (needle.length > 200) throw new RangeError("Search query exceeds 200 characters");
+  const candidates = sessions
+    .filter((session) => !session.transient && session.path)
+    .sort((a, b) => b.modified.localeCompare(a.modified));
+
+  let streamingFallbackUsesIndexBudgets = false;
+  if (candidates.length > 0 && shouldUseSessionSearchIndex(candidates)) {
+    const store = getSessionSearchIndexStore();
+    if (store && store.hasAnyFiles()) {
+      try {
+        const indexed = await searchIndexedSessionContents(candidates, needle, requestSignal, limitOverrides, store);
+        if (indexed) return indexed;
+      } catch (error) {
+        if (process.env.PI_WEB_SESSION_SEARCH_INDEX_DEBUG === "1") {
+          console.error("[session-search] persistent index unavailable, falling back to streaming scan:", error);
+        }
+      }
+    } else {
+      // Empty or unrecovered index: start background warmup (never awaited) and
+      // answer with streaming semantics and explicit coverage reasons.
+      startSessionSearchIndexWarmup({ sessions: candidates, source: "search", reconcile: false });
+    }
+    // Only index-eligible paths (managed session store or explicit index path)
+    // use the indexed byte budgets; ad-hoc fixture/legacy scans keep DEFAULT_SEARCH_LIMITS.
+    streamingFallbackUsesIndexBudgets = true;
+  }
+
+  const streamingDefaults = streamingFallbackUsesIndexBudgets
+    ? {
+        ...DEFAULT_SEARCH_LIMITS,
+        maxFileBytes: INDEX_DEFAULT_MAX_FILE_BYTES,
+        maxTotalBytes: INDEX_DEFAULT_MAX_TOTAL_BYTES,
+      }
+    : DEFAULT_SEARCH_LIMITS;
+  const { maxFiles, maxResults, maxFileBytes, maxTotalBytes, timeBudgetMs } = {
+    ...streamingDefaults,
+    ...limitOverrides,
+  };
   // Escape every operator: this is literal search, with offsets in the original text.
   const matcher = new RegExp(escapeRegExpLiteral(needle), "i");
   const useRawFilter = canUseRawSubstringPreFilter(needle);
   const deadline = Date.now() + timeBudgetMs;
   const timeout = AbortSignal.timeout(timeBudgetMs);
   const signal = requestSignal ? AbortSignal.any([requestSignal, timeout]) : timeout;
-  const candidates = sessions
-    .filter((session) => !session.transient && session.path)
-    .sort((a, b) => b.modified.localeCompare(a.modified));
 
   const candidateLimit = Math.min(candidates.length, maxFiles);
   const orderedResults: Array<SessionSearchResult | null> = new Array(candidateLimit).fill(null);

@@ -52,9 +52,6 @@ export function createRegistryHelpersController(deps: {
   getPendingPersistDecorationsResolvers: () => Array<(v: boolean) => void>;
   getPendingDeletedSessionIds: () => Set<string>;
   getConfirmedDeletedSessionIds: () => Map<string, number>;
-  getPendingModelMetadataQueue: () => string[];
-  getSessionModelControllers: () => Map<string, AbortController>;
-  publishSessionModelMetadata: (sid: string) => void;
   sessionColorIds: Set<string>;
   enhancementSettingsStorageKey: string;
   hasStoredEnhancementConfigInitially: () => boolean;
@@ -780,11 +777,6 @@ export function createRegistryHelpersController(deps: {
     if (!sessionId) return;
     deps.getPendingDeletedSessionIds().add(sessionId);
     deps.getConfirmedDeletedSessionIds().set(sessionId, Date.now() + retentionMs);
-    const queue = deps.getPendingModelMetadataQueue();
-    for (let i = queue.length - 1; i >= 0; i--) {
-      if (queue[i] === sessionId) queue.splice(i, 1);
-    }
-    deps.getSessionModelControllers().get(sessionId)?.abort();
     try { win?.__PI_ENH_RERENDER_SESSIONS__?.(); } catch {}
   }
   function markSessionDeleteConfirmed(sessionId: string, retentionMs = 60000): void {
@@ -796,7 +788,6 @@ export function createRegistryHelpersController(deps: {
     if (!sessionId) return;
     deps.getPendingDeletedSessionIds().delete(sessionId);
     deps.getConfirmedDeletedSessionIds().delete(sessionId);
-    deps.publishSessionModelMetadata(sessionId);
     try { win?.__PI_ENH_RERENDER_SESSIONS__?.(); } catch {}
   }
 
@@ -1322,19 +1313,17 @@ export function isSessionDeletedImpl(sessionId: string, pending: Set<string>, co
   return false;
 }
 
-export function markSessionAsDeletedImpl(sessionId: string, retentionMs: number, pending: Set<string>, confirmed: Map<string, number>, cancelModel: (id: string) => void, win?: any): void {
+export function markSessionAsDeletedImpl(sessionId: string, retentionMs: number, pending: Set<string>, confirmed: Map<string, number>, win?: any): void {
   if (!sessionId) return;
   pending.add(sessionId);
   confirmed.set(sessionId, Date.now() + retentionMs);
-  cancelModel(sessionId);
   try { win?.__PI_ENH_RERENDER_SESSIONS__?.(); } catch {}
 }
 
-export function restoreSessionDeleteStateImpl(sessionId: string, pending: Set<string>, confirmed: Map<string, number>, publishModel: (id: string) => void, win?: any): void {
+export function restoreSessionDeleteStateImpl(sessionId: string, pending: Set<string>, confirmed: Map<string, number>, win?: any): void {
   if (!sessionId) return;
   pending.delete(sessionId);
   confirmed.delete(sessionId);
-  publishModel(sessionId);
   try { win?.__PI_ENH_RERENDER_SESSIONS__?.(); } catch {}
 }
 

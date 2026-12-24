@@ -14,7 +14,6 @@ import type { ArtifactCanvasPayload } from "@/lib/artifact-preview";
 import type { ProjectTrustStatus } from "@/lib/api-types";
 import type { ProjectTrustFailure } from "../ProjectTrustDialog";
 import { GitMultiDiffModal } from "../GitMultiDiffModal";
-import { isPortalArtifactCanvas, PortalCanvasDrawer } from "../PortalPreviewBar";
 import {
   AccountPermissionsModal,
   ArtifactCanvasDrawer,
@@ -162,21 +161,13 @@ export function AppShellModals({ ctx }: { ctx: AppShellModalsContext }) {
       />
     )}
     {artifactCanvas && (
-      isPortalArtifactCanvas(artifactCanvas) ? (
-        <PortalCanvasDrawer
-          url={artifactCanvas.code}
-          title={artifactCanvas.title || "Live Portal 预览"}
-          onClose={() => setArtifactCanvas(null)}
-        />
-      ) : (
-        <ArtifactCanvasDrawer
-          artifact={artifactCanvas}
-          activeCwd={activeCwd ?? undefined}
-          sessionId={selectedSession?.id ?? null}
-          onClose={() => setArtifactCanvas(null)}
-          onSavedToWorkspace={handleExplorerRefresh}
-        />
-      )
+      <ArtifactCanvasDrawer
+        artifact={artifactCanvas}
+        activeCwd={activeCwd ?? undefined}
+        sessionId={selectedSession?.id ?? null}
+        onClose={() => setArtifactCanvas(null)}
+        onSavedToWorkspace={handleExplorerRefresh}
+      />
     )}
     <AccountPermissionsModalHost activeCwd={activeCwd ?? null} />
     {gitDiffModalOpen && activeCwd && (

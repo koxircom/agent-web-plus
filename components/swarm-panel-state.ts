@@ -2247,6 +2247,9 @@ export function subscribeSwarmBoardChannel(
           mode = "multiplex";
           muxStatus = "connected";
           emitTransport();
+        } else if (muxStatus !== "connected" && muxStatus !== "follower") {
+          muxStatus = "connected";
+          emitTransport();
         }
         options.onEvent(event.data);
       },

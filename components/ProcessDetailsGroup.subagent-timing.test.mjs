@@ -117,8 +117,13 @@ test("ProcessDurationBadge in ChatWindow.tsx displays estimated prefix and expla
   );
   assert.match(
     source,
+    /<StopwatchIcon[^>]*\/>\s*<span>≈\{text\}<\/span>/,
+    "ProcessDurationBadge must render monochrome SVG StopwatchIcon before ≈ prefix",
+  );
+  assert.doesNotMatch(
+    source,
     /⏱️\s*≈\{text\}/,
-    "ProcessDurationBadge must render stopwatch emoji before ≈ prefix",
+    "ProcessDurationBadge must not use color stopwatch emoji",
   );
   assert.match(
     source,

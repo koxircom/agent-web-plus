@@ -16,6 +16,7 @@ import { retainExtensionUiRequests, removeExtensionUiRequest } from "@/lib/exten
 import { isStreamingPromptDispatchingForSession } from "@/lib/agent-client";
 import { requestProjectStatusRefresh, resolveAskUserToolResult } from "@/lib/project-status-store";
 import { wakeArchivedSessionOnPrompt } from "@/lib/sidebar-decorations-store";
+import { emitPhoneToolActive, extractPhoneTouchHint, isPhoneToolName } from "@/lib/phone-screen-events";
 import type { NativeTaskClock } from "@/lib/native-task-clock";
 import type { SessionUsageSnapshot } from "@/lib/session-usage";
 import type { ClientAssistantMessageEvent, streamReducer } from "@/lib/streaming-message";
@@ -123,6 +124,30 @@ const streamingFirstTokenByMessagesRef = new WeakMap<object, number>();
 
 export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandlerContext): void {
     if (!event || typeof (event as { type?: unknown }).type !== "string") return;
+    if (typeof window !== "undefined") {
+        const errorCandidates: unknown[] = [];
+        if (event.errorMessage !== undefined) errorCandidates.push(event.errorMessage);
+        if (event.error !== undefined) errorCandidates.push(event.error);
+        const eventMessage = event.message as { errorMessage?: unknown } | undefined;
+        if (eventMessage && typeof eventMessage === "object" && eventMessage.errorMessage !== undefined) {
+            errorCandidates.push(eventMessage.errorMessage);
+        }
+        if (errorCandidates.length > 0) {
+            const errorText = errorCandidates.map((value) => {
+                if (typeof value === "string") return value;
+                try { return JSON.stringify(value ?? ""); } catch { return String(value ?? ""); }
+            }).join(" ");
+            if (/\b429\b|rate[_\s-]?limit|upstream rate limit exceeded|too many requests/i.test(errorText)) {
+                const currentModel = ctx.displayModelSnapshotRef?.current?.model;
+                const currentOverride = ctx.currentModelOverrideRef?.current;
+                const provider = currentModel?.provider ?? currentOverride?.provider ?? null;
+                const modelId = currentModel?.modelId ?? currentOverride?.modelId ?? null;
+                try {
+                    window.dispatchEvent(new CustomEvent("awp:model-quota-429", { detail: { provider, modelId } }));
+                } catch {}
+            }
+        }
+    }
     const eventSessionId = ctx.sessionIdRef.current;
     const beforeClock = ctx.nativeTaskClockRef.current;
     const isCodexEvent = Boolean(eventSessionId?.startsWith("codex:"));
@@ -579,6 +604,15 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
         if (isNestedToolExecutionEvent(event)) break;
         const id = event.toolCallId as string;
         const name = event.toolName as string;
+        if (isPhoneToolName(name)) {
+          const rawArgs = (event as { args?: Record<string, unknown> }).args;
+          emitPhoneToolActive({
+            sessionId: ctx.sessionIdRef.current ?? null,
+            toolName: name,
+            touchHint: extractPhoneTouchHint(name, rawArgs),
+            timestamp: Date.now(),
+          });
+        }
         ctx.setAgentPhase((prev) => {
           const tools = prev?.kind === "running_tools" ? [...prev.tools] : [];
           if (!tools.some((t) => t.id === id)) tools.push({ id, name });

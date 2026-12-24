@@ -31,8 +31,6 @@ function fixture() {
     rtCore: `const viewerFileContentCache = new Map();`,
     rtRegistry: `
       win.__PI_ENH_GET_SESSION_TAGS__ = getSessionTags;
-      export function createSessionModelStore() {} const sessionModelStore = createSessionModelStore();
-      function recordSessionModelMetadataFromPayload() {}
       window.dispatchEvent(new Event("pi-native-composer-preferences-change"));
       window.dispatchEvent(new Event("pi:excel-sheet-preview-preferences-change"));
       function projectStatusNativeListener() {}
@@ -64,7 +62,6 @@ function fixture() {
     composerCss: `.extension-status-shelf.has-collapsed-title { min-height: 40px; }`,
     fileViewer: `displayModes.map(mode => updateDisplayMode(mode)); <ExcelSheetPreview downloadUrl={getFileApiUrl(filePath, "download", sourceSessionId, undefined, executionEngine, connectionId)} />;`,
     excelPreview: `new AbortController(); const requestGenerationRef = {};`,
-    sessionModelLabel: `<span data-pi-native-session-model="true" />; window.__PI_ENH_SESSION_MODEL_STORE__;`,
     chatWindow: `computeUserTurnNumbers(input); <MessageView turnNumber={showTurnNumber ? num : undefined} />;`,
     messageView: `<span className="pi-enh-turn-number-badge" />;`,
     userMessageView: "",
@@ -72,7 +69,7 @@ function fixture() {
     messageToolBlocks: "",
     messageHelpers: "",
     turnNumber: `function computeUserTurnNumbers({hasEarlierMessages}) {}`,
-    sidebar: `<div data-pi-native-project-status="true" data-pi-native-session-odoo-addons="true"><div className="pi-enh-session-tags-row" /><SessionModelLabel sessionId={session.id} /></div>`,
+    sidebar: `<div data-pi-native-project-status="true" data-pi-native-session-odoo-addons="true"><div className="pi-enh-session-tags-row" /></div>`,
     chatInput: `
       window.__PI_ENH_PREPARE_COMPOSER_SUBMISSION__;
       window.addEventListener("pi-enh-composer-submission-state-change", refresh);
@@ -170,19 +167,6 @@ test("轮号只由原生消息持有，旧 DOM 重扫和清理不得重入", () 
   for (const field of ["chatWindow", "messageView", "turnNumber"]) {
     const sources = fixture(); sources[field] = "";
     failingCheck(checkReleaseOwnership(sources), "native-turn-number-owner");
-  }
-});
-
-test("侧栏模型节点仅由原生会话行渲染，旧 DOM 增删与扫描不得重入", () => {
-  for (const field of ["module02", "module04", "module06", "module07"]) {
-    for (const token of ["syncSessionModelLabels", "renderSessionModelLabel", "removeSessionModelLabels", 'querySelector(".pi-enh-session-model-badge")?.remove']) {
-      const sources = fixture(); sources[field] += `\n${token}`;
-      failingCheck(checkReleaseOwnership(sources), "native-session-model-owner");
-    }
-  }
-  for (const field of ["sidebar", "sessionModelLabel"]) {
-    const sources = fixture(); sources[field] = "";
-    failingCheck(checkReleaseOwnership(sources), "native-session-model-owner");
   }
 });
 

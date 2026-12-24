@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type Dispatch, type MutableRefObject, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
-import { selectWhenSessionViewReady, prefetchSessionView, prefetchSessionViewOnHover } from "@/lib/session-view-prefetch";
+import { SELECT_WAIT_MS, selectWhenSessionViewReady, prefetchSessionView, prefetchSessionViewOnHover } from "@/lib/session-view-prefetch";
 import { SESSION_ROW_RENAME_EVENT } from "@/lib/session-row-context-menu";
 import { useI18n } from "@/hooks/useI18n";
 import { saveListMode, type SidebarListMode } from "@/lib/session-recent-sort";
@@ -722,6 +722,7 @@ export function useSessionSidebarNavigation(options: {
   setAllSessions: Dispatch<SetStateAction<SessionInfo[]>>;
   setSelectedCwd: Dispatch<SetStateAction<string | null>>;
   loadSessions: (showLoading?: boolean, force?: boolean, summary?: boolean) => Promise<void>;
+  onImmediateMarkRead?: (session: SessionInfo) => void;
   onSelectSession: (session: SessionInfo, isRestore?: boolean, entryId?: string, blockIndex?: number) => void;
   onNewSession?: (sessionId: string, cwd: string, engine: "pi" | "codex" | "acp") => void;
 }) {
@@ -740,12 +741,15 @@ export function useSessionSidebarNavigation(options: {
     setAllSessions,
     setSelectedCwd,
     loadSessions,
+    onImmediateMarkRead,
     onSelectSession,
     onNewSession,
   } = options;
 
   const handleSelectSessionFromList = useCallback((s: SessionInfo, entryId?: string, blockIndex?: number) => {
     if (s.submissionPending && s.id.startsWith("new:")) return;
+    // Optimistically clear unread dot on click before prefetch/view sync completes.
+    onImmediateMarkRead?.(s);
     const select = () => {
       restoredRef.current = true;
       selectedGenerationRef.current += 1;
@@ -756,8 +760,8 @@ export function useSessionSidebarNavigation(options: {
       onSelectSession(s, false, entryId, blockIndex);
     };
     if (isCodexEngine || s.submissionPending || s.id === selectedSessionIdRef.current) select();
-    else selectWhenSessionViewReady(s.id, select);
-  }, [isCodexEngine, onSelectSession, restoredRef, selectedCatalogCandidateRef, selectedGenerationRef, selectedSessionIdRef, setAllSessions, setInitialRestoreError, setSelectedCwd]);
+    else selectWhenSessionViewReady(s.id, select, SELECT_WAIT_MS, Date.parse(s.modified));
+  }, [isCodexEngine, onImmediateMarkRead, onSelectSession, restoredRef, selectedCatalogCandidateRef, selectedGenerationRef, selectedSessionIdRef, setAllSessions, setInitialRestoreError, setSelectedCwd]);
 
   const handlePrefetchSession = useCallback((session: SessionInfo, immediate: boolean) => {
     if (isCodexEngine || session.submissionPending || session.id === selectedSessionIdRef.current) return;

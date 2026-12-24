@@ -9,6 +9,7 @@ import { getFileApiUrl } from "@/lib/file-paths";
 import { parseFenceBlock, splitMarkdownBlocks } from "@/lib/markdown-blocks";
 import { isMarkdownMathCode, markdownUrlTransform, normalizeDisplayMath } from "@/lib/markdown-math";
 import { isExternalHttpHref, sanitizeMarkdownHref, sanitizeMarkdownImageSrc } from "@/lib/markdown-link-safety";
+import { preloadFileViewer } from "@/lib/file-viewer-preload";
 import { ImagePreview } from "./ImagePreview";
 import { useMarkdownMathPlugins } from "./useMarkdownMathPlugins";
 import { NativeCodeScanGuardContext, useNativeCodeScanGuard } from "@/hooks/useNativeCodeScanGuard";
@@ -175,6 +176,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
       const fileLink = onOpenFile ? resolveLocalFileLink(href, cwd) : null;
       const openFile = onOpenFile;
       const inApp = Boolean(fileLink && openFile);
+      const warmFileViewer = () => { void preloadFileViewer().catch(() => {}); };
       const safeHref = sanitizeMarkdownHref(href, { allowFileScheme: inApp });
       const isExternal = !inApp && isExternalHttpHref(safeHref);
       const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
@@ -191,7 +193,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
             href={safeHref}
             {...props}
             {...(inApp
-              ? { onClick: handleClick }
+              ? { onClick: handleClick, onPointerEnter: warmFileViewer, onFocus: warmFileViewer }
               : isExternal
                 ? { target: "_blank", rel: "noopener noreferrer" }
                 : safeHref

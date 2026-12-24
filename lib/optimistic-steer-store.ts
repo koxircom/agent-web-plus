@@ -23,6 +23,7 @@ const EMPTY_ENTRIES: OptimisticSteerEntry[] = [];
 
 const entriesBySession = new Map<string, OptimisticSteerEntry[]>();
 const consumedMessageKeysBySession = new Map<string, Set<string>>();
+const reconciledRequestIdsBySession = new Map<string, Set<string>>();
 const listeners = new Set<Listener>();
 let snapshotVersion = 0;
 
@@ -51,6 +52,40 @@ function recordConsumedMessageKey(sessionId: string, key: string): void {
     if (oldest === undefined) break;
     keys.delete(oldest);
   }
+}
+
+function recordReconciledRequestId(sessionId: string, requestId: string | null | undefined): void {
+  const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+  const reqId = typeof requestId === "string" ? requestId.trim() : "";
+  if (!sid || !reqId) return;
+  let ids = reconciledRequestIdsBySession.get(sid);
+  if (ids) {
+    reconciledRequestIdsBySession.delete(sid);
+    reconciledRequestIdsBySession.set(sid, ids);
+  } else {
+    if (reconciledRequestIdsBySession.size >= MAX_SESSIONS) {
+      const oldestSession = reconciledRequestIdsBySession.keys().next().value;
+      if (oldestSession !== undefined) reconciledRequestIdsBySession.delete(oldestSession);
+    }
+    ids = new Set<string>();
+    reconciledRequestIdsBySession.set(sid, ids);
+  }
+  ids.add(reqId);
+  while (ids.size > MAX_CONSUMED_KEYS_PER_SESSION) {
+    const oldest = ids.values().next().value;
+    if (oldest === undefined) break;
+    ids.delete(oldest);
+  }
+}
+
+export function isOptimisticSteerReconciled(
+  sessionId: string | null | undefined,
+  requestId: string | null | undefined,
+): boolean {
+  const sid = typeof sessionId === "string" ? sessionId.trim() : "";
+  const reqId = typeof requestId === "string" ? requestId.trim() : "";
+  if (!sid || !reqId) return false;
+  return reconciledRequestIdsBySession.get(sid)?.has(reqId) ?? false;
 }
 
 function notify(): void {
@@ -210,6 +245,16 @@ export function reconcileOptimisticSteers(
     clientRequestId?: string;
     requestId?: string;
   }>,
+  options?: {
+    getMessageRequestId?: (message: {
+      id?: string;
+      role?: string;
+      content?: unknown;
+      timestamp?: number;
+      clientRequestId?: string;
+      requestId?: string;
+    }) => string | undefined | null;
+  },
 ): boolean {
   const sid = typeof sessionId === "string" ? sessionId.trim() : "";
   if (!sid) return false;
@@ -232,7 +277,8 @@ export function reconcileOptimisticSteers(
   for (let i = 0; i < messages.length; i += 1) {
     const msg = messages[i];
     if (msg.role !== "user") continue;
-    const reqId = (msg.requestId ?? msg.clientRequestId ?? "").trim() || null;
+    const resolvedReqId = options?.getMessageRequestId?.(msg)?.trim();
+    const reqId = resolvedReqId || (msg.requestId ?? msg.clientRequestId ?? "").trim() || null;
     const msgId = typeof msg.id === "string" && msg.id.trim() ? msg.id.trim() : null;
     const timestamp = typeof msg.timestamp === "number" ? msg.timestamp : 0;
     const text = normalizeText(extractUserMessageText(msg));
@@ -293,6 +339,11 @@ export function reconcileOptimisticSteers(
   }
 
   if (matchedTokens.size === 0) return false;
+  for (const entry of bucket) {
+    if (matchedTokens.has(entry.token) && entry.requestId) {
+      recordReconciledRequestId(sid, entry.requestId);
+    }
+  }
   const remaining = bucket.filter((entry) => !matchedTokens.has(entry.token));
   if (remaining.length === 0) {
     entriesBySession.delete(sid);

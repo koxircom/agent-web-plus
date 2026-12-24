@@ -30,17 +30,18 @@ export function SessionUsageSummary({usage,contextUsageUnavailableReason,cost=0,
   ...(clampedPercent!=null?[`上下文比例：${clampedPercent.toFixed(1)}%${isEstimatedPostCompaction?'（估算）':''}`]:[]),
   tokens?`累计 Token：${formatUsageTokens(tokens.total)}；非缓存输入：${formatUsageTokens(tokens.input)}；输出：${formatUsageTokens(tokens.output)}；缓存读取：${formatUsageTokens(tokens.cacheRead)}；缓存写入：${formatUsageTokens(tokens.cacheWrite)}`:'累计 Token：待同步',
   ...(cost>0?[`费用：$${cost.toFixed(4)}`]:[])].join('\n');
+ const summaryClassName=`session-usage-summary${mobile?' mobile-session-stats':' ow-topbar-btn'}${active?' is-active':''}`;
  return <button type="button" aria-label={ariaLabel} aria-pressed={active} aria-hidden={covered||undefined} disabled={disabled||covered} tabIndex={covered?-1:undefined} onClick={onClick} title={tooltip}
- className={`session-usage-summary${mobile?' mobile-session-stats':` ow-topbar-btn${active?' is-active':''}`}`} data-session-usage-summary="true" data-topbar-panel-trigger="session" data-mobile-toolbar-stats={mobile?'true':undefined}
- style={{marginLeft:mobile||!pushRight?0:'auto',flex:mobile?1:'0 1 auto',maxWidth:'100%',minWidth:0,display:'flex',alignItems:'center',justifyContent:mobile?'flex-end':'flex-start',gap:mobile?7:8,padding:mobile?'0 8px':'0 8px',height:mobile?'100%':28,borderRadius:mobile?0:8,overflow:'hidden',visibility:covered?'hidden':'visible',pointerEvents:covered?'none':undefined,background:active?'var(--ow-selected, var(--bg-selected))':'none',border:0,fontSize:11,color:active?'var(--text)':'var(--text-muted)',whiteSpace:'nowrap',cursor:disabled?'default':'pointer',fontVariantNumeric:'tabular-nums'}}>
+ className={summaryClassName} data-session-usage-summary="true" data-topbar-panel-trigger="session" data-mobile-toolbar-stats={mobile?'true':undefined}
+ style={{marginLeft:mobile||!pushRight?0:'auto',visibility:covered?'hidden':'visible',pointerEvents:covered?'none':undefined}}>
   <span data-context-usage="true" data-context-ring="true" data-context-percent={clampedPercent!=null?clampedPercent.toFixed(1):undefined} className="session-usage-ring" style={{color:ringColor}}>
    <svg className="session-usage-ring-svg" width="17" height="17" viewBox="0 0 20 20" aria-hidden="true">
-    <circle className="session-usage-ring-track" cx="10" cy="10" r={RING_RADIUS} fill="none" stroke="var(--text-muted, currentColor)" strokeWidth="2.2" strokeOpacity={clampedPercent==null?0.35:0.24} strokeDasharray={clampedPercent==null&&(ctx?.postCompaction||contextUsageUnavailableReason)?'2.5 2.5':undefined} />
+    <circle className="session-usage-ring-track" cx="10" cy="10" r={RING_RADIUS} fill="none" stroke="var(--text-muted, currentColor)" strokeWidth="2.2" strokeOpacity={clampedPercent==null?0.35:0.24} strokeDasharray={clampedPercent==null&&ctx?.postCompaction?'2.5 2.5':undefined} />
     {clampedPercent!=null&&<circle className="session-usage-ring-arc" cx="10" cy="10" r={RING_RADIUS} fill="none" stroke={ringColor} strokeWidth="2.2" strokeLinecap="round" strokeDasharray={RING_CIRCUMFERENCE.toFixed(2)} strokeDashoffset={dashOffset.toFixed(2)} transform="rotate(-90 10 10)" />}
    </svg>
    <span className="session-usage-sr-only">上下文 {contextLabel}</span>
   </span>
-  <span data-token-usage="true" className="session-usage-token" style={{flexShrink:0}}>Token {tokenLabel}</span>
-  {cost>0&&<span data-cost-usage="true" className="session-usage-cost" style={{flexShrink:0}}>{costLabel}</span>}
+  <span data-token-usage="true" className="session-usage-token">Token {tokenLabel}</span>
+  {cost>0&&<span data-cost-usage="true" className="session-usage-cost">{costLabel}</span>}
  </button>;
 }

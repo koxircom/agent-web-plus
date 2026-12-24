@@ -4,6 +4,7 @@ import React, { memo, useCallback } from "react";
 import { SessionSidebar } from "../SessionSidebar";
 import { WebUserFooterBadge } from "../WebUserFooterBadge";
 import { SettingsShortcuts } from "./AppShellDynamicPanels";
+import { PHONE_SCREEN_WORK_TAB_ID } from "@/lib/live-work-tabs";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const AppShellSidebar = memo(function AppShellSidebar({ ctx }: { ctx: any }) {
@@ -59,7 +60,15 @@ export const AppShellSidebar = memo(function AppShellSidebar({ ctx }: { ctx: any
     sidebarOpen,
     sidebarResizer,
     switchExecutionEngine,
-    translate
+    translate,
+    phoneBridgeAvailable,
+    phoneWorkTabOpen,
+    activeFileTabId,
+    rightPanelOpen,
+    sidebarPhoneShortcutEnabled,
+    openPhoneWorkTab,
+    closeWorkTab,
+    locale,
   } = ctx;
   const activeCwd = ctx.activeCwd;
   const handleOpenUsers = useCallback(() => {
@@ -81,6 +90,7 @@ export const AppShellSidebar = memo(function AppShellSidebar({ ctx }: { ctx: any
         explorerVisible={explorerVisible}
         executionEngine={catalogEngine}
         connectionId={catalogConnectionId}
+        serverPlatform={bootstrap?.shellBoot?.openInExplorer?.platform ?? null}
         codexProjects={sidebarCodexProjects}
         codexProjectCatalogGeneration={scopedCodexProjectCatalog?.generation ?? null}
         codexProjectCatalogStatus={scopedCodexProjectCatalog?.status && scopedCodexProjectCatalog.status !== "idle"
@@ -119,6 +129,32 @@ export const AppShellSidebar = memo(function AppShellSidebar({ ctx }: { ctx: any
       />}
       <div ref={shortcutsHostRef} data-pi-enh-shortcuts-host="true" className="sidebar-footer-bar">
         <WebUserFooterBadge onOpenUsers={handleOpenUsers} />
+        {phoneBridgeAvailable && sidebarPhoneShortcutEnabled && (() => {
+          const phoneCurrent = Boolean(phoneWorkTabOpen && rightPanelOpen && activeFileTabId === PHONE_SCREEN_WORK_TAB_ID);
+          const phoneLabel = locale?.toLowerCase().startsWith("en") ? "Phone live screen" : "手机实时画面";
+          return (
+            <button
+              type="button"
+              className={`sidebar-footer-phone-btn${phoneCurrent ? " is-active" : ""}`}
+              data-sidebar-phone-screen="true"
+              aria-pressed={phoneCurrent}
+              aria-label={phoneLabel}
+              title={phoneLabel}
+              onClick={() => {
+                if (phoneCurrent) {
+                  closeWorkTab?.("phone");
+                } else {
+                  openPhoneWorkTab?.();
+                }
+              }}
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="6" y="2" width="12" height="20" rx="2.5" />
+                <line x1="12" y1="18" x2="12.01" y2="18" />
+              </svg>
+            </button>
+          );
+        })()}
         <SettingsShortcuts cwd={piExecutionReady ? projectTrustCwd : null} onOpen={setSettingsSection} gearOnly />
       </div>
     </>

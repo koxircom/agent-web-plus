@@ -42,7 +42,6 @@ export interface CachedFetchDeps {
   isSnapshotComplete?: (data: any) => boolean;
   commitSessionDetailSnapshot?: (id: string, entry: any, urlStr: string, data: any, ts: number) => void;
   enforceSessionCacheLRU?: () => void;
-  recordSessionModelMetadataFromPayload?: (id: string, data: any) => void;
   isWarmSessionSnapshotUrl?: (urlStr: string) => boolean;
   getActiveSessionId?: () => string | null;
   getCurrentSessionId?: () => string | null;
@@ -373,7 +372,6 @@ export async function cachedSessionFetch(input: any, init: any, deps: CachedFetc
       deps.commitSessionDetailSnapshot?.(sessionId, entry, urlStr, candidate.data, candidate.timestamp || 0);
       deps.enforceSessionCacheLRU?.();
     }
-    if (candidate.data) deps.recordSessionModelMetadataFromPayload?.(sessionId, candidate.data);
 
     if (!isHistoricalPage && deps.isWarmSessionSnapshotUrl?.(urlStr)) {
       const nowForReval = Date.now();
@@ -474,7 +472,6 @@ export async function cachedSessionFetch(input: any, init: any, deps: CachedFetc
                 if (!capturedEntry.hasPendingAgentEnd) capturedEntry.needsFreshSync = false;
                 const stampedFresh = deps.withSessionCacheTimestamp ? deps.withSessionCacheTimestamp(freshData, now) : freshData;
                 deps.commitSessionDetailSnapshot?.(sessionId, capturedEntry, urlStr, stampedFresh, now);
-                deps.recordSessionModelMetadataFromPayload?.(sessionId, stampedFresh);
                 capturedEntry.lastAccessed = now;
                 void deps.persistSessionDetail?.(sessionId, urlStr, stampedFresh);
                 const currentActiveSid = deps.getActiveSessionId?.() || deps.getCurrentSessionId?.();
@@ -548,7 +545,6 @@ export async function cachedSessionFetch(input: any, init: any, deps: CachedFetc
             if (!entry.hasPendingAgentEnd) entry.needsFreshSync = false;
             deps.commitSessionDetailSnapshot?.(sessionId, entry, urlStr, stampedJson, now);
             entry._lastRevalidatedAt = now;
-            deps.recordSessionModelMetadataFromPayload?.(sessionId, stampedJson);
             entry.lastAccessed = now;
             deps.enforceSessionCacheLRU?.();
             void deps.persistSessionDetail?.(sessionId, urlStr, stampedJson);

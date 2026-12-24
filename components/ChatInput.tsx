@@ -25,7 +25,11 @@ import { isEnhancementPluginFastActive } from "@/lib/enhancement-settings.genera
 import { requestSwitchComposerMode } from "@/lib/native-composer-mode-store";
 import { getActiveQuickReplySnapshot, getNativeComposerSubmissionState, parseNativeQuickReply, validNativeQuickReply, type NativeQuickReply } from "@/lib/native-quick-reply";
 import { getNativeAnnotationCount, prepareNativeAnnotationSubmission } from "@/lib/native-quote-annotations-store";
+import { hasInlineQuoteTokens, parseInlineQuoteSegments } from "@/lib/inline-quote-token";
 import { applyQueueEditReinsert } from "@/lib/composer-queue-client";
+import { isDeliveredTextReconciled, selectVisibleRetainedSubmissions } from "@/lib/composer-queue-identity";
+import { isOptimisticSteerReconciled } from "@/lib/optimistic-steer-store";
+import type { ComposerQueueImageAttachment } from "./ComposerQueue";
 import { ComposerUndoStack, isMobileEnvironment } from "@/lib/native-composer-enhancements";
 import { useIsMobile, focusEditable } from "@/hooks/useIsMobile";
 import { useI18n } from "@/hooks/useI18n";
@@ -114,11 +118,11 @@ export {
 };
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
-  onSend, onAbort, onSteer, onFollowUp, isStreaming, isStopping = false, awaitingContinuation = false, executionEngine = "pi", connectionId, model, isAutoModelSelection, modelNames, modelList, modelError, modelsLoading, onModelChange, modelSwitching,
+  onSend, onAbort, onSteer, onFollowUp, isStreaming, isToolBusy = false, isStopping = false, awaitingContinuation = false, executionEngine = "pi", connectionId, model, isAutoModelSelection, modelNames, modelList, modelError, modelsLoading, onModelChange, modelSwitching,
   durableModeEnabled = false, onDurableModeChange, durableSessionId = null, isCompacting = false, compactError, compactResult, inlineSuggestion, hasConversation = false, isLoading = false,
   thinkingDefaultEngine, thinkingLevel, isAutoThinkingSelection = false, onThinkingLevelChange, onThinkingLevelSelect, availableThinkingLevels, thinkingLevelMap,
   engineModeId, availableEngineModes, onEngineModeChange, serviceTier = "default", onServiceTierChange,
-  retryInfo, queuedMessages, queueSyncStatus = "ready", inputHistory = [], retainedSubmissions = [], recoverableSubmissions = [], currentPromptSessionId, quickReplyEntryId, onConfirmSavedPrompt, onDiscardSavedPrompt, deliveredRequestIds = [], onRecallQueue, onRestoreRecall, onQueuePreviewChange,
+  retryInfo, queuedMessages, queueSyncStatus = "ready", inputHistory = [], retainedSubmissions = [], recoverableSubmissions = [], currentPromptSessionId, quickReplyEntryId, onConfirmSavedPrompt, onDiscardSavedPrompt, deliveredRequestIds = [], deliveredUserMessages, onSendNow, onRecallQueue, onRestoreRecall, onQueuePreviewChange,
   slashCommands, slashCommandsLoading, onLoadSlashCommands, onGetArgumentCompletions,
   onBuiltinCommand,
  onAudioUnlock,
@@ -170,6 +174,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const [isFileDragActive, setIsFileDragActive] = useState(false);
   const [videoPreviewFile, setVideoPreviewFile] = useState<ChatDraftFile | null>(null);
   const trimmedValue = value.trimStart();
+  const hasInlineQuoteMirror = hasInlineQuoteTokens(value);
   const bashMode = isPiEngine && attachedImages.length === 0 && attachedReferences.length === 0 && trimmedValue.startsWith("!");
   const bashExcluded = bashMode && trimmedValue.startsWith("!!");
   const extensionUiOpen = Boolean(extensionPanel);
@@ -180,7 +185,79 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   useEffect(() => { setCompactErrorDismissed(false); }, [compactError]);
   const [builtinCommandPending, setBuiltinCommandPending] = useState(false);
   const builtinCommandPendingRef = useRef(false);
+  const nativeQueueRequestIds = useMemo(
+    () => [
+      ...(queuedMessages?.steering ?? []).map((_, i) => queuedMessages?.requestIds?.steering?.[i] ?? null),
+      ...(queuedMessages?.followUp ?? []).map((_, i) => queuedMessages?.requestIds?.followUp?.[i] ?? null),
+    ],
+    [queuedMessages?.steering, queuedMessages?.followUp, queuedMessages?.requestIds],
+  );
+  const hasVisibleRetainedSubmissions = useMemo(
+    () => selectVisibleRetainedSubmissions({
+      sessionId: draftKey ?? "",
+      retainedSubmissions,
+      nativeRequestIds: nativeQueueRequestIds,
+      deliveredRequestIds,
+      deliveredUserMessages,
+      optimistic: [],
+      isRecalled: (token, requestId) => isQueueIdentityRecalled(draftKey ?? "", token, requestId),
+      isReconciled: (requestId) =>
+        isOptimisticSteerReconciled(draftKey ?? "", requestId) ||
+        isDeliveredTextReconciled(draftKey ?? "", requestId),
+    }).length > 0,
+    [draftKey, retainedSubmissions, nativeQueueRequestIds, deliveredRequestIds, deliveredUserMessages],
+  );
+  const queueSendNowInFlightRef = useRef(false);
+  const handleQueueSendNow = useCallback(async (text: string, images?: ComposerQueueImageAttachment[]) => {
+    if (queueSendNowInFlightRef.current) return;
+    queueSendNowInFlightRef.current = true;
+    try {
+      if (onSendNow) {
+        await onSendNow(text, images);
+        return;
+      }
+      const attached: AttachedImage[] | undefined = images && images.length > 0
+        ? images.map((img) => ({
+            data: img.data,
+            mimeType: img.mimeType,
+            previewUrl: img.previewUrl || `data:${img.mimeType};base64,${img.data}`,
+          }))
+        : undefined;
+      if (!text.trim() && (!attached || attached.length === 0)) return;
+      await Promise.resolve(onSend(text, attached));
+    } finally {
+      queueSendNowInFlightRef.current = false;
+    }
+  }, [onSend, onSendNow]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const quoteMirrorRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!hasInlineQuoteMirror) return;
+    const ta = textareaRef.current;
+    const mirror = quoteMirrorRef.current;
+    if (!ta || !mirror) return;
+    const syncMirror = () => {
+      try {
+        const cs = window.getComputedStyle(ta);
+        const props = [
+          "font-family", "font-size", "font-weight", "font-style", "letter-spacing",
+          "line-height", "padding-top", "padding-right", "padding-bottom", "padding-left",
+          "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
+          "text-transform", "text-indent", "white-space", "word-break", "overflow-wrap", "tab-size",
+        ];
+        for (const prop of props) mirror.style.setProperty(prop, cs.getPropertyValue(prop));
+        mirror.scrollTop = ta.scrollTop;
+      } catch { /* ignore */ }
+    };
+    syncMirror();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncMirror) : null;
+    ro?.observe(ta);
+    window.addEventListener("resize", syncMirror);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", syncMirror);
+    };
+  }, [value, hasInlineQuoteMirror, compact, isCodexEngine]);
   const imageFileInputRef = useRef<HTMLInputElement>(null);
   const documentFileInputRef = useRef<HTMLInputElement>(null);
   const documentPickerGenerationRef = useRef(0);
@@ -188,6 +265,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const documentPickerAccept = useMemo(() => getDocumentPickerAccept(), []);
   const isComposingRef = useRef(false);
   const lastCompositionEndAtRef = useRef(0);
+  // Track whether the physical Enter key that ended IME composition has been
+  // released. A fresh deliberate Enter inside the grace window must send;
+  // only the composition-confirming keystroke itself stays swallowed.
+  const compositionEnterReleasedRef = useRef(true);
+  // True only while the Enter keydown currently held down was intercepted as
+  // an IME confirmation; compositionend for space/click commits must not mark
+  // the next deliberate Enter as still confirming.
+  const compositionConfirmKeyActiveRef = useRef(false);
   const undoStackRef = useRef<ComposerUndoStack | null>(null);
   if (!undoStackRef.current) {
     undoStackRef.current = new ComposerUndoStack(value);
@@ -974,7 +1059,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       const mobileEnterNewline = mobileEnterEnabled
         && (typeof isMobileEnvironment === "function" ? isMobileEnvironment() : isMobile);
       const sendShortcut = e.key === "Enter" && !e.shiftKey && (!mobileEnterNewline || e.ctrlKey || e.metaKey);
-      const recentlyComposed = Date.now() - lastCompositionEndAtRef.current < COMPOSITION_END_ENTER_GRACE_MS;
+      const withinCompositionGrace =
+        Date.now() - lastCompositionEndAtRef.current < COMPOSITION_END_ENTER_GRACE_MS;
+      const compositionEnterReleased =
+        typeof compositionEnterReleasedRef !== "undefined" && compositionEnterReleasedRef?.current === true;
+      const recentlyComposed = withinCompositionGrace && !compositionEnterReleased;
       const isComposing =
         isComposingRef.current ||
         nativeEvent.isComposing ||
@@ -993,7 +1082,13 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       }
 
       if (sendShortcut && (isComposing || recentlyComposed)) {
-        if (recentlyComposed) e.preventDefault();
+        // While the IME is composing, Enter only confirms/commits the candidate.
+        // Prevent the textarea's default newline so confirming a candidate never
+        // leaves a stray line break in the draft; the IME still receives the key.
+        if (isComposing && typeof compositionConfirmKeyActiveRef !== "undefined") {
+          compositionConfirmKeyActiveRef.current = true;
+        }
+        e.preventDefault();
         return;
       }
 
@@ -1215,7 +1310,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       }
 
       if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
-        && !isComposing && !recentlyComposed && acceptInlineSuggestion()) {
+        && !isComposing && !withinCompositionGrace && acceptInlineSuggestion()) {
         e.preventDefault();
         return;
       }
@@ -1405,11 +1500,26 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       {((queuedMessages?.steering ?? []).some((_, i) => !isQueueIdentityRecalled(draftKey ?? "", queuedMessages?.queueTokens?.steering?.[i], queuedMessages?.requestIds?.steering?.[i])) ||
         (queuedMessages?.followUp ?? []).some((_, i) => !isQueueIdentityRecalled(draftKey ?? "", queuedMessages?.queueTokens?.followUp?.[i], queuedMessages?.requestIds?.followUp?.[i])) ||
         (queuedPreviewVisible && queuedSubmissionPreview !== null) ||
-        retainedSubmissions.some(
-          (row) => row.sessionId === (draftKey ?? "") && Boolean(row.streamingBehavior) && row.status !== "recalled" && row.status !== "staged" && !isQueueIdentityRecalled(draftKey ?? "", null, row.requestId),
-        ) ||
+        hasVisibleRetainedSubmissions ||
         (isCodexActive && modesEnabled && goalVisible)) && (
-        <LazyComposerQueue sessionId={draftKey ?? ""} executionEngine={executionEngine ?? "pi"} queuedMessages={queuedMessages} syncStatus={queueSyncStatus} onRecallQueue={onRecallQueue} onRestoreRecall={onRestoreRecall} pending={queuedPreviewVisible ? queuedSubmissionPreview : null} retainedSubmissions={retainedSubmissions} deliveredRequestIds={deliveredRequestIds} goalVisible={isCodexActive && modesEnabled && goalVisible} onGoalHostChange={setGoalHost} />
+        <LazyComposerQueue
+          sessionId={draftKey ?? ""}
+          executionEngine={executionEngine ?? "pi"}
+          queuedMessages={queuedMessages}
+          syncStatus={queueSyncStatus}
+          isStreaming={isStreaming}
+          isToolBusy={isToolBusy}
+          onRecallQueue={onRecallQueue}
+          onRestoreRecall={onRestoreRecall}
+          onStop={onAbort}
+          onSendNow={handleQueueSendNow}
+          pending={queuedPreviewVisible ? queuedSubmissionPreview : null}
+          retainedSubmissions={retainedSubmissions}
+          deliveredRequestIds={deliveredRequestIds}
+          deliveredUserMessages={deliveredUserMessages}
+          goalVisible={isCodexActive && modesEnabled && goalVisible}
+          onGoalHostChange={setGoalHost}
+        />
       )}
       <WorkgroupHandoffReviews sessionId={currentPromptSessionId} isStreaming={isStreaming} queueCount={queuedCount} />
       {extensionPanel}
@@ -1464,9 +1574,31 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           {!compact && (
             <div data-pi-native-annotation-host="true" className="chat-composer-annotation-host" />
           )}
+          <div
+            className="chat-input-editor-field"
+            data-inline-quotes={hasInlineQuoteMirror ? "true" : undefined}
+            data-composing={suggestionComposing ? "true" : undefined}
+            style={{
+              position: "relative",
+              display: "flex",
+              alignItems: "center",
+              flex: compact ? "none" : 1,
+              minWidth: 0,
+              width: compact ? "100%" : undefined,
+            }}
+          >
+            {hasInlineQuoteMirror && (
+              <div ref={quoteMirrorRef} className="chat-input-quote-mirror" aria-hidden="true">
+                {parseInlineQuoteSegments(value).map((segment, index) => (
+                  segment.kind === "quote"
+                    ? <span key={index} className="awp-inline-quote-mirror-token">{`❝ ${segment.preview ?? ""}`}</span>
+                    : <React.Fragment key={index}>{segment.text}</React.Fragment>
+                ))}
+              </div>
+            )}
           <textarea
             ref={textareaRef}
-            className="chat-input-textarea"
+            className={hasInlineQuoteMirror ? "chat-input-textarea chat-input-textarea--mirrored" : "chat-input-textarea"}
             data-pi-inline-suggestion={visibleSuggestion ? suggestionKey : undefined}
             aria-description={visibleSuggestion ? "建议内容，按 Tab 或在手机上双击采纳；采纳后不会自动发送" : undefined}
             onTouchStart={startSuggestionTouch}
@@ -1506,6 +1638,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             }}
             onCompositionEnd={(e) => {
               isComposingRef.current = false;
+              compositionEnterReleasedRef.current = !compositionConfirmKeyActiveRef.current;
               argumentCompletionSuppressedRef.current = null;
               setSuggestionComposing(false);
               lastCompositionEndAtRef.current = Date.now();
@@ -1515,7 +1648,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               updateAtQuery(el.value, el.selectionStart, el.selectionEnd);
               updateHashQuery(el.value, el.selectionStart);
             }}
+            onKeyUp={() => {
+              // Any key release closes the IME keystroke; a keydown after it is a
+              // fresh press and must be allowed to send even inside the grace window.
+              compositionConfirmKeyActiveRef.current = false;
+              compositionEnterReleasedRef.current = true;
+            }}
             onInput={handleInput}
+            onScroll={(e) => { if (quoteMirrorRef.current) quoteMirrorRef.current.scrollTop = e.currentTarget.scrollTop; }}
             onPaste={handlePaste}
             placeholder={visibleSuggestion?.text ?? (
               isStreaming && (onSteer || onFollowUp)
@@ -1536,7 +1676,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               border: "none",
               outline: "none",
               resize: "none",
-              color: "var(--text)",
+              color: hasInlineQuoteMirror ? "transparent" : "var(--text)",
+              caretColor: "var(--text)",
+              position: "relative",
+              zIndex: 1,
               fontSize: "var(--chat-content-font-size, 14px)",
               lineHeight: 1.6,
               fontFamily: "inherit",
@@ -1545,6 +1688,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               overflow: "auto",
             }}
           />
+
+          </div>
 
           {isStreaming ? (
             <ChatInputSteerFollowUpButtons

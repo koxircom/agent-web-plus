@@ -32,6 +32,7 @@ export function computeSessionStats(params: {
   const contextUsageUnavailableReason = contextUsageUnavailable?.sessionId === sessionId
     && contextUsageUnavailable.engine === executionEngine
     ? contextUsageUnavailable.reason : undefined;
+  const effectiveContextUsage = contextUsage ?? data?.usage?.contextUsage ?? null;
   const fileStats = data?.stats;
   const stats = mergeSessionStats(fileStats, data?.context.messages ?? [], messages, { resolveRate });
   const dataUsageTokens = data?.usage?.tokens && data.usage.tokens.total > 0 ? data.usage.tokens : null;
@@ -54,13 +55,13 @@ export function computeSessionStats(params: {
         }
     : {};
   const resolveContextUnavailableReason = (hasLoadedTokens: boolean): string | undefined => {
-    if (contextUsage?.tokens != null) {
-      if (contextUsage.postCompaction && contextUsage.isEstimate) {
-        return formatPostCompactionEstimateNote(contextUsage.compactedFromTokens);
+    if (effectiveContextUsage?.tokens != null) {
+      if (effectiveContextUsage.postCompaction && effectiveContextUsage.isEstimate) {
+        return formatPostCompactionEstimateNote(effectiveContextUsage.compactedFromTokens);
       }
       return undefined;
     }
-    if (contextUsage?.postCompaction) return formatPostCompactionContextReason(contextUsage.compactedFromTokens);
+    if (effectiveContextUsage?.postCompaction) return formatPostCompactionContextReason(effectiveContextUsage.compactedFromTokens);
     if (contextUsageUnavailableReason) return contextUsageUnavailableReason;
     if (!hasLoadedTokens || executionEngine === "codex") return undefined;
     return executionEngine === "acp"
@@ -83,10 +84,10 @@ export function computeSessionStats(params: {
       ...sessionStatsOverride,
       ...overrideUsageStats,
       ...(sessionStatsOverride.cost <= 0 && stats.cost > 0 ? { cost: stats.cost } : {}),
-      contextUsage: contextUsage ?? undefined,
+      contextUsage: effectiveContextUsage ?? undefined,
       contextUsageUnavailableReason: resolveContextUnavailableReason(overrideHasTokens),
       totalActiveMs: data?.totalActiveMs,
-      ...(contextUsage ? { contextUsage } : {}),
+      ...(effectiveContextUsage ? { contextUsage: effectiveContextUsage } : {}),
     };
   }
   if (stats.tokens.total === 0 && messages.length === 0 && !fileStats && !data?.usage) return null;
@@ -99,7 +100,7 @@ export function computeSessionStats(params: {
     ...usageStats,
     totalActiveMs: data?.totalActiveMs,
     contextUsageUnavailableReason: resolveContextUnavailableReason(hasLoadedTokens),
-    ...(contextUsage ? { contextUsage } : {}),
+    ...(effectiveContextUsage ? { contextUsage: effectiveContextUsage } : {}),
   } satisfies SessionStatsInfo;
 }
 

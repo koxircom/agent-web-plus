@@ -10,6 +10,7 @@ import { projectIdentityKey } from "./project-identity";
 import { sessionPathKey } from "./session-path";
 import { resolveProject, type ProjectInfo } from "./worktree";
 import { readSubagentRun, SUBAGENT_META_TYPE } from "./subagents";
+import { isSwarmWorkerTaskPrompt, swarmWorkerRelation } from "./swarm-worker-meta";
 import {
   getScannedSessionFingerprint,
   listSessionsIncremental,
@@ -239,6 +240,8 @@ function mapScannedSession(
   cacheSessionPath(scanned.id, scanned.path);
   const { originSessionId, subagent } = resolveScannedSessionRelation(scanned, pathToId);
   const detailsPending = scanned.detailsPending === true;
+  const swarmWorker = scanned.swarmWorker
+    ?? (scanned.parentSessionPath && isSwarmWorkerTaskPrompt(scanned.firstMessage) ? {} : null);
   return {
     path: scanned.path,
     id: scanned.id,
@@ -253,11 +256,13 @@ function mapScannedSession(
       ? ""
       : scanned.firstMessage || (scanned.messageCount ? "" : "(no messages)"),
     parentSessionId: originSessionId,
-    ...(subagent
-      ? { relation: { kind: "subagent" as const, parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: subagent.status } }
-      : scanned.parentSessionPath
-        ? { relation: { kind: "fork" as const, ...(originSessionId ? { originSessionId } : {}) } }
-        : {}),
+    ...(swarmWorker
+      ? { relation: swarmWorkerRelation({ version: 1, swarmId: swarmWorker.swarmId ?? "", workerId: swarmWorker.workerId ?? "", workerName: swarmWorker.workerName, description: swarmWorker.description }, originSessionId) }
+      : subagent
+        ? { relation: { kind: "subagent" as const, parentSessionId: subagent.parentSessionId, profile: subagent.profile, description: subagent.description, status: subagent.status } }
+        : scanned.parentSessionPath
+          ? { relation: { kind: "fork" as const, ...(originSessionId ? { originSessionId } : {}) } }
+          : {}),
     transient: false,
     ...(detailsPending ? { detailsPending: true } : {}),
   };

@@ -1,4 +1,10 @@
-import { getSwarmBoardStore, normalizeWorkerSlug } from "./swarm-board-store.ts";
+import {
+  SWARM_OWNER_HEARTBEAT_INTERVAL_MS,
+  createSwarmBoardOwnerLease,
+  getSwarmBoardStore,
+  getSwarmProcessInstanceId,
+  normalizeWorkerSlug,
+} from "./swarm-board-store.ts";
 import { planSwarmDag } from "./swarm-planner.ts";
 import { notifySwarmEvent } from "./feishu-webhook-notifier.ts";
 import { buildChainWorkersForGoal } from "./swarm-presets.ts";
@@ -124,12 +130,47 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
 
     validateSwarmDag(stored.board.workers);
 
+    const ownerLease = createSwarmBoardOwnerLease(nowFn());
+    const claim = store.claimBoardOwner(swarmId, ownerLease);
+    if (!claim.claimed) {
+      throw new SwarmOrchestratorError(
+        "conflict",
+        409,
+        `Swarm 正在由其他活跃进程执行中（PID ${claim.existingOwner?.pid ?? "unknown"}），已阻止重复启动`,
+      );
+    }
+
+    const ownerHeartbeat = setInterval(() => {
+      try {
+        store.touchBoardOwner(swarmId, ownerLease.instanceId);
+      } catch {
+        // Best-effort heartbeat; pipeline completion clears owner cleanly.
+      }
+    }, SWARM_OWNER_HEARTBEAT_INTERVAL_MS);
+    ownerHeartbeat.unref?.();
+
+    const releaseOwner = () => {
+      clearInterval(ownerHeartbeat);
+      try {
+        store.clearBoardOwner(swarmId, ownerLease.instanceId);
+      } catch {
+        // Ignore cleanup failures if board was deleted.
+      }
+    };
+
     const executor = runOptions.executor ?? defaultExecutor;
-    const gitInfo = await inspectGitWorkspace(stored.runtime.cwd);
-    const initialBoard = store.updateBoardStatus(swarmId, "running", {
-      isGitRepo: gitInfo.isGitRepo,
-      baseBranch: gitInfo.baseBranch,
-    });
+    let gitInfo: Awaited<ReturnType<typeof inspectGitWorkspace>>;
+    let initialBoard: SwarmBoard;
+    try {
+      gitInfo = await inspectGitWorkspace(stored.runtime.cwd);
+      initialBoard = store.updateBoardStatus(swarmId, "running", {
+        isGitRepo: gitInfo.isGitRepo,
+        baseBranch: gitInfo.baseBranch,
+      });
+    } catch (err) {
+      releaseOwner();
+      throw err;
+    }
 
     const abortController = new AbortController();
     let wakeResolve: (() => void) | null = null;
@@ -248,6 +289,7 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
         }
       } finally {
         activeRuns.delete(swarmId);
+        releaseOwner();
       }
 
       const finalSnapshot = store.getBoard(swarmId);
@@ -305,6 +347,8 @@ export function createSwarmOrchestrator(options: SwarmOrchestratorOptions = {}):
   const recoveryOps = createSwarmRecoveryOps({
     store,
     activeRuns,
+    nowFn,
+    instanceId: getSwarmProcessInstanceId(),
     defaultPlannerLlm: options.plannerLlm,
     defaultPlannerTimeoutMs: options.plannerTimeoutMs,
     startSwarmRun,
