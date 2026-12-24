@@ -39,6 +39,7 @@ export const AppShellChatWindowArea = memo(function AppShellChatWindowArea({ ctx
     handleSessionSubmissionChange,
     handleDiscardPendingSession,
     handleDiscardSavedPrompt,
+    handlePendingSessionRejected,
     initialCwdError,
     initialCwdStatus,
     initialModelNames,
@@ -112,6 +113,7 @@ export const AppShellChatWindowArea = memo(function AppShellChatWindowArea({ ctx
               onSessionCreated={handleSessionCreated}
               onSessionSubmissionChange={handleSessionSubmissionChange}
               onDiscardPendingSession={handleDiscardPendingSession}
+              onPendingSessionRejected={handlePendingSessionRejected}
               onDiscardSavedPrompt={handleDiscardSavedPrompt}
               onSessionForked={handleSessionForked}
               modelsRefreshKey={modelsRefreshKey}

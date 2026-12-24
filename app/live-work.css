@@ -1,81 +1,224 @@
-/* Topbar activity icons for live Swarm + Subagent work (shared working style). */
+/* Topbar activity pills for live Swarm + Subagent work.
+ * Icon/text stay calm neutral gray-white; status is conveyed by outer border, subtle tint, and status dots.
+ */
 .ag-live-work-btn {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: none;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(59, 130, 246, 0.42);
+  background: rgba(59, 130, 246, 0.09);
+  color: rgba(30, 34, 45, 0.74);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background-color 0.14s, color 0.14s;
+  transition: background-color 0.14s, border-color 0.14s, color 0.14s;
+}
+
+.ag-live-work-btn.is-running {
+  border-color: rgba(59, 130, 246, 0.45);
+  background: rgba(59, 130, 246, 0.09);
+}
+
+.ag-live-work-btn.is-paused {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.09);
+}
+
+.ag-live-work-btn.is-failed {
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.09);
+}
+
+.ag-live-work-btn.is-completed {
+  border-color: rgba(34, 197, 94, 0.42);
+  background: rgba(34, 197, 94, 0.09);
+}
+
+/* History noise-reduction neutral pill when all subagents are completed with zero errors/interruptions. */
+.ag-live-work-btn.is-neutral {
+  border-color: color-mix(in srgb, var(--border, rgba(148, 163, 184, 0.38)) 85%, transparent);
+  background: color-mix(in srgb, var(--text, #111827) 4%, transparent);
+  color: var(--text-muted, rgba(30, 34, 45, 0.65));
+}
+
+[data-theme="dark"] .ag-live-work-btn,
+[data-theme="black"] .ag-live-work-btn,
+[data-theme="pine"] .ag-live-work-btn {
+  color: rgba(226, 229, 236, 0.78);
+}
+
+[data-theme="dark"] .ag-live-work-btn.is-neutral,
+[data-theme="black"] .ag-live-work-btn.is-neutral,
+[data-theme="pine"] .ag-live-work-btn.is-neutral {
+  border-color: rgba(148, 163, 184, 0.24);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(203, 213, 225, 0.72);
 }
 
 .ag-live-work-btn:hover,
 .ag-live-work-btn:focus-visible {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
+  color: rgba(17, 20, 28, 0.92);
+}
+
+.ag-live-work-btn.is-neutral:hover,
+.ag-live-work-btn.is-neutral:focus-visible {
+  border-color: color-mix(in srgb, var(--border, rgba(148, 163, 184, 0.52)) 100%, transparent);
+  background: color-mix(in srgb, var(--text, #111827) 8%, transparent);
+}
+
+[data-theme="dark"] .ag-live-work-btn:hover,
+[data-theme="dark"] .ag-live-work-btn:focus-visible,
+[data-theme="black"] .ag-live-work-btn:hover,
+[data-theme="black"] .ag-live-work-btn:focus-visible,
+[data-theme="pine"] .ag-live-work-btn:hover,
+[data-theme="pine"] .ag-live-work-btn:focus-visible {
+  color: rgba(240, 242, 247, 0.92);
+}
+
+[data-theme="dark"] .ag-live-work-btn.is-neutral:hover,
+[data-theme="dark"] .ag-live-work-btn.is-neutral:focus-visible,
+[data-theme="black"] .ag-live-work-btn.is-neutral:hover,
+[data-theme="black"] .ag-live-work-btn.is-neutral:focus-visible,
+[data-theme="pine"] .ag-live-work-btn.is-neutral:hover,
+[data-theme="pine"] .ag-live-work-btn.is-neutral:focus-visible {
+  border-color: rgba(148, 163, 184, 0.4);
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .ag-live-work-btn.is-current {
-  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  box-shadow: 0 0 0 1px rgba(148, 163, 184, 0.35) inset;
 }
 
-.ag-live-work-btn.is-mobile {
-  width: 36px;
-  height: 100%;
-  border-radius: 0;
-  border-right: 1px solid var(--ow-border, var(--border));
+.ag-live-work-btn.is-running.is-current {
+  border-color: rgba(59, 130, 246, 0.7);
+  background: rgba(59, 130, 246, 0.14);
 }
 
-.ag-live-work-ring {
-  position: absolute;
-  inset: 2px;
-  border-radius: 50%;
-  border: 1.5px solid transparent;
-  border-top-color: currentColor;
-  border-right-color: color-mix(in srgb, currentColor 45%, transparent);
-  animation: ag-live-work-spin 1.3s linear infinite;
+.ag-live-work-btn.is-paused.is-current {
+  border-color: rgba(245, 158, 11, 0.7);
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.ag-live-work-btn.is-failed.is-current {
+  border-color: rgba(239, 68, 68, 0.7);
+  background: rgba(239, 68, 68, 0.14);
+}
+
+.ag-live-work-btn.is-completed.is-current {
+  border-color: rgba(34, 197, 94, 0.68);
+  background: rgba(34, 197, 94, 0.14);
+}
+
+.ag-live-work-btn.is-neutral.is-current {
+  border-color: color-mix(in srgb, var(--text-muted, #94a3b8) 55%, transparent);
+  background: color-mix(in srgb, var(--text, #111827) 10%, transparent);
+}
+
+.ag-live-work-status {
+  flex-shrink: 0;
   pointer-events: none;
-  opacity: 0.85;
 }
 
-.ag-live-work-btn.is-mobile .ag-live-work-ring {
-  inset: 5px;
-}
-
-@keyframes ag-live-work-spin {
-  from { transform: rotate(0deg); }
-  to { transform: rotate(360deg); }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ag-live-work-ring { animation-duration: 3s; }
+.ag-live-work-label {
+  line-height: 1;
 }
 
 .ag-live-work-count {
-  position: absolute;
-  top: -3px;
-  right: -3px;
-  min-width: 14px;
-  height: 14px;
-  padding: 0 3px;
-  display: grid;
-  place-items: center;
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--accent-contrast, #ffffff);
-  font-size: 9px;
-  font-weight: 700;
+  opacity: 0.85;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
   line-height: 1;
-  border: 1px solid var(--bg-panel);
 }
 
-.ag-live-work-btn.is-mobile .ag-live-work-count {
-  top: 4px;
-  right: 4px;
+/* Compact multi-status subagent count capsule (Plan 1) */
+.ag-subagent-pill {
+  gap: 5px;
+  padding: 0 8px;
+}
+
+.ag-subagent-pill-buckets {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ag-subagent-pill-bucket {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  line-height: 1;
+}
+
+.ag-subagent-pill-num {
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.ag-subagent-pill-total {
+  opacity: 0.9;
+}
+
+/* Capsule floating tooltip matching v1.53.2 queue tooltip aesthetic */
+.ag-live-work-tooltip {
+  position: fixed;
+  z-index: 1001;
+  pointer-events: none;
+  padding: 5px 12px;
+  border: 1px solid color-mix(in srgb, var(--border, rgba(148, 163, 184, 0.35)) 90%, transparent);
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--bg-panel, #18181b) 94%, var(--bg-base, #000) 6%);
+  color: var(--text, #f4f4f5);
+  font-size: 12px;
+  line-height: 1.3;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+  animation: ag-live-work-tooltip-fade 0.12s ease-out;
+}
+
+.ag-live-work-tooltip[data-align="center"] {
+  transform: translateX(-50%);
+}
+
+@keyframes ag-live-work-tooltip-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ag-live-work-tooltip {
+    animation: none;
+  }
+}
+
+.ag-live-work-btn.is-mobile {
+  height: 26px;
+  padding: 0 7px;
+  gap: 4px;
+  align-self: center;
+  margin-inline: 2px;
+}
+
+.ag-live-work-btn.is-mobile .ag-live-work-label {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .ag-live-work-label {
+    display: none;
+  }
+  .ag-live-work-btn {
+    padding: 0 7px;
+  }
 }

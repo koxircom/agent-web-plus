@@ -2380,6 +2380,7 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
         results.aborted = true;
       }
 
+      const submissionOnly = body.submissionOnly === true;
       if (typeof body.submissionId === "number" && Number.isInteger(body.submissionId)) {
         const convId =
           typeof body.conversationId === "number" && Number.isInteger(body.conversationId)
@@ -2390,11 +2391,11 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
           BACKGROUND_CONTEXT,
           convId,
         );
-        results.aborted = results.aborted || results.submissionResult !== "not_found";
+        results.aborted = results.aborted || results.submissionResult === "aborted";
       }
 
       const targetSessionId = typeof body.sessionId === "string" ? body.sessionId.trim() : "";
-      if (targetSessionId || (typeof body.conversationId === "number" && Number.isInteger(body.conversationId))) {
+      if (!submissionOnly && (targetSessionId || (typeof body.conversationId === "number" && Number.isInteger(body.conversationId)))) {
         const reg = await readRegistryDoc();
         const convId =
           typeof body.conversationId === "number" && Number.isInteger(body.conversationId)
@@ -2415,15 +2416,31 @@ export async function startDurableWorker(config = parseWorkerCliArgs()) {
         }
       }
 
-      broadcastSse(
-        "abort",
-        {
-          sessionId: targetSessionId || null,
-          aborted: results.aborted,
-          at: Date.now(),
-        },
-        targetSessionId || null,
-      );
+      if (submissionOnly) {
+        if (results.aborted) {
+          broadcastSse(
+            "submission",
+            {
+              sessionId: targetSessionId || null,
+              submissionId: typeof body.submissionId === "number" ? body.submissionId : null,
+              status: "unanswered",
+              reason: "aborted",
+              at: Date.now(),
+            },
+            targetSessionId || null,
+          );
+        }
+      } else {
+        broadcastSse(
+          "abort",
+          {
+            sessionId: targetSessionId || null,
+            aborted: results.aborted,
+            at: Date.now(),
+          },
+          targetSessionId || null,
+        );
+      }
       sendJson(res, 200, results);
       return;
     }

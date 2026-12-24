@@ -1,0 +1,133 @@
+/* Four-state SVG status glyphs for subagents (running / paused / failed / completed). */
+.ag-status-glyph {
+  display: block;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.ag-status-glyph.is-running {
+  color: var(--accent, #2563eb);
+}
+
+.ag-status-glyph.is-paused {
+  color: #d97706;
+}
+
+.ag-status-glyph.is-failed {
+  color: #dc2626;
+}
+
+.ag-status-glyph.is-completed {
+  color: #16a34a;
+}
+
+.ag-status-glyph .ag-status-bar {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  animation: ag-status-bar-pulse 0.9s ease-in-out infinite alternate;
+}
+
+.ag-status-glyph .ag-status-bar-1 {
+  animation-delay: -0.45s;
+}
+
+.ag-status-glyph .ag-status-bar-2 {
+  animation-delay: -0.15s;
+}
+
+.ag-status-glyph .ag-status-bar-3 {
+  animation-delay: -0.3s;
+}
+
+.ag-status-glyph .ag-status-pause {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ag-status-pause-breathe 2.1s ease-in-out infinite;
+}
+
+.ag-status-glyph .ag-status-fail {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: ag-status-fail-shake 2.4s ease-in-out infinite;
+}
+
+.ag-status-glyph .ag-status-check {
+  stroke-dasharray: 18;
+  stroke-dashoffset: 0;
+  animation: ag-status-check-draw 2.4s ease-out infinite;
+}
+
+@keyframes ag-status-bar-pulse {
+  from { transform: scaleY(0.42); opacity: 0.62; }
+  to { transform: scaleY(1); opacity: 1; }
+}
+
+@keyframes ag-status-pause-breathe {
+  0%, 100% { opacity: 0.55; transform: scaleY(0.92); }
+  50% { opacity: 1; transform: scaleY(1); }
+}
+
+@keyframes ag-status-fail-shake {
+  0%, 86%, 100% { transform: translateX(0); }
+  90% { transform: translateX(-1px); }
+  94% { transform: translateX(1px); }
+  98% { transform: translateX(-0.5px); }
+}
+
+@keyframes ag-status-check-draw {
+  0% { stroke-dashoffset: 18; opacity: 0.35; }
+  45%, 100% { stroke-dashoffset: 0; opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ag-status-glyph .ag-status-bar,
+  .ag-status-glyph .ag-status-pause,
+  .ag-status-glyph .ag-status-fail,
+  .ag-status-glyph .ag-status-check {
+    animation: none;
+  }
+  .ag-status-glyph .ag-status-bar {
+    transform: none;
+    opacity: 1;
+  }
+  .ag-status-glyph .ag-status-pause {
+    opacity: 1;
+    transform: none;
+  }
+  .ag-status-glyph .ag-status-check {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+/* Plan D light semantic pill dot indicator */
+.ag-status-glyph.is-dot {
+  display: inline-block;
+  border-radius: 999px;
+  background: currentColor;
+}
+.ag-status-glyph.is-dot.is-running {
+  background: #3b82f6;
+  animation: ag-status-dot-pulse 1.6s ease-in-out infinite;
+}
+.ag-status-glyph.is-dot.is-paused {
+  background: #f59e0b;
+  animation: none;
+}
+.ag-status-glyph.is-dot.is-failed {
+  background: #ef4444;
+  animation: none;
+}
+.ag-status-glyph.is-dot.is-completed {
+  background: #22c55e;
+  animation: none;
+}
+@keyframes ag-status-dot-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(0.76); opacity: 0.45; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ag-status-glyph.is-dot.is-running {
+    animation: none;
+  }
+}

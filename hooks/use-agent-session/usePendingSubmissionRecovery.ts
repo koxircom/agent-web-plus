@@ -287,7 +287,9 @@ export async function settleNonUnknownPendingReceipt(params: {
   sessionHookMountedRef: MutableRefObject<boolean>;
   mountTimeMs: number;
   isNew: boolean;
+  isPendingLocalOnly?: boolean;
   newSessionDraftKey: string | null;
+  onPendingSessionRejected?: (sessionId: string) => void;
   observePersistedDelivery: (row: PendingPromptSubmission) => Promise<boolean>;
   onCancelledObserved?: (row: PendingPromptSubmission) => void;
   restoreRejectedIdentity: (row: PendingPromptSubmission) => Promise<boolean>;
@@ -309,7 +311,9 @@ export async function settleNonUnknownPendingReceipt(params: {
     sessionHookMountedRef,
     mountTimeMs,
     isNew,
+    isPendingLocalOnly = false,
     newSessionDraftKey,
+    onPendingSessionRejected,
     observePersistedDelivery,
     onCancelledObserved,
     restoreRejectedIdentity,
@@ -444,6 +448,9 @@ export async function settleNonUnknownPendingReceipt(params: {
     releasePromptSubmission(row.requestId, row.sessionId, row.clientAttemptId);
     if (isNew && newSessionDraftKey && sessionIdRef.current === row.sessionId) onSessionSubmissionChange?.(newSessionDraftKey, null);
     if (sessionIdRef.current === row.sessionId) addNotice({ type: "error", message: `消息未发送，已退回输入框：${receipt.error ?? "请求被拒绝"}` });
+    if (isPendingLocalOnly && sessionIdRef.current === row.sessionId && !getPendingPromptSubmissions().some((item) => item.sessionId === row.sessionId)) {
+      onPendingSessionRejected?.(row.sessionId);
+    }
     return true;
   }
   return false;
@@ -456,9 +463,11 @@ export async function handleConfirmPendingSubmissionError(params: {
   sessionIdRef: MutableRefObject<string | null>;
   restoreRejectedIdentity: (row: PendingPromptSubmission) => Promise<boolean>;
   onSessionDeleted?: (sessionId: string) => void;
+  isPendingLocalOnly?: boolean;
+  onPendingSessionRejected?: (sessionId: string) => void;
   addNotice: (notice: { id?: string; message: string; type?: NoticeType; recovery?: NoticeRecovery; error?: unknown }) => void;
 }) {
-  const { error, row, manualCheck, sessionIdRef, restoreRejectedIdentity, onSessionDeleted, addNotice } = params;
+  const { error, row, manualCheck, sessionIdRef, restoreRejectedIdentity, onSessionDeleted, isPendingLocalOnly = false, onPendingSessionRejected, addNotice } = params;
   if (isSessionDeletedError(error)) {
     discardPromptSubmissionsForSession(row.sessionId);
     onSessionDeleted?.(row.sessionId);
@@ -469,6 +478,9 @@ export async function handleConfirmPendingSubmissionError(params: {
       if (!await restoreRejectedIdentity(row)) return;
       releasePromptSubmission(row.requestId, row.sessionId, row.clientAttemptId);
       addNotice({ type: "error", message: `消息未被接收，已退回输入框：${error.message}` });
+      if ((isPendingLocalOnly || error.status === 404) && !getPendingPromptSubmissions().some((item) => item.sessionId === row.sessionId)) {
+        onPendingSessionRejected?.(row.sessionId);
+      }
     } else if (manualCheck) {
       addNotice({ type: "warning", message: "暂时无法核对这条其他会话的消息；原文仍保留且未重新发送。请切回原会话处理。" });
     }

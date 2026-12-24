@@ -121,10 +121,12 @@ test("follow-up shortcuts preserve newline, IME, mobile and completion behavior"
     ["idle Alt+Enter sends", { altKey: true }, { isStreaming: false }, "send"],
     ["Shift+Enter inserts a newline", { shiftKey: true }, {}, "native"],
     ["Alt+Shift+Enter keeps native behavior", { altKey: true, shiftKey: true }, {}, "native"],
-    ["composition ref blocks sending", { altKey: true }, { isComposingRef: { current: true } }, "native"],
-    ["native composition blocks sending", { altKey: true, nativeEvent: { isComposing: true } }, {}, "native"],
-    ["IME keyCode blocks sending", { altKey: true, nativeEvent: { keyCode: 229 } }, {}, "native"],
+    ["composition ref blocks sending without newline", { altKey: true }, { isComposingRef: { current: true } }, "prevented"],
+    ["native composition blocks sending without newline", { altKey: true, nativeEvent: { isComposing: true } }, {}, "prevented"],
+    ["IME keyCode blocks sending without newline", { altKey: true, nativeEvent: { keyCode: 229 } }, {}, "prevented"],
     ["composition grace blocks sending", { altKey: true }, { lastCompositionEndAtRef: { current: 950 } }, "prevented"],
+    ["released composition Enter sends within grace", { altKey: true }, { lastCompositionEndAtRef: { current: 950 }, compositionEnterReleasedRef: { current: true } }, "followup"],
+    ["repeated composition Enter after fresh keydown sends", {}, { lastCompositionEndAtRef: { current: 950 }, compositionEnterReleasedRef: { current: true } }, "followup"],
     ["mobile Alt+Enter keeps native behavior", { altKey: true }, { isMobile: true }, "native"],
     ["mobile composition grace cannot send", { altKey: true }, { isMobile: true, lastCompositionEndAtRef: { current: 950 } }, "native"],
     ["mobile Ctrl+Alt+Enter steers", { altKey: true, ctrlKey: true }, { isMobile: true }, "steer"],
@@ -2164,4 +2166,14 @@ test("extractSlashQuery triggers with existing text and preserves prefix on appl
   assert.equal(applySlashCommandToValue("/swa", "swarm"), "/swarm ");
   assert.equal(applySlashCommandToValue("先分析一下 /swa", "swarm"), "先分析一下 /swarm ");
   assert.equal(applySlashCommandToValue("先分析一下/swa", "swarm"), "先分析一下/swarm ");
+});
+
+
+test("textarea IME composition prevents stray newlines and releases Enter on keyup", () => {
+  const source = readFileSync(new URL("./ChatInput.tsx", import.meta.url), "utf8");
+  assert.match(source, /compositionEnterReleasedRef = useRef\(true\)/);
+  assert.match(source, /compositionConfirmKeyActiveRef = useRef\(false\)/);
+  assert.match(source, /onCompositionEnd=\{[\s\S]*?compositionEnterReleasedRef\.current = !compositionConfirmKeyActiveRef\.current;/);
+  assert.match(source, /onKeyUp=\{\(\) => \{[\s\S]*?compositionConfirmKeyActiveRef\.current = false;\s*\n\s*compositionEnterReleasedRef\.current = true;\s*\n\s*\}\}/);
+  assert.match(source, /if \(sendShortcut && \(isComposing \|\| recentlyComposed\)\) \{[\s\S]*?e\.preventDefault\(\);\s*\n\s*return;/);
 });

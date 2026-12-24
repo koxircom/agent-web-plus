@@ -56,6 +56,20 @@ test('computeSessionStats provides contextUsageUnavailableReason once session to
  assert.equal(acpPending?.contextUsageUnavailableReason,undefined);
 });
 
+test('keeps desktop usage summary intrinsic and lets only token text ellipsize before cost',async()=>{
+ const {readFileSync}=await import('node:fs');
+ const css=readFileSync(new URL('./SessionUsageSummary.css',import.meta.url),'utf8');
+ assert.match(css,/\.session-usage-summary\s*\{[^}]*flex:\s*0 0 auto;/);
+ assert.match(css,/\.session-usage-token\s*\{[^}]*text-overflow:\s*ellipsis;/);
+ assert.match(css,/\.session-usage-cost\s*\{[^}]*flex:\s*0 0 auto;/);
+ assert.doesNotMatch(css,/!important/);
+ const html=render({cost:12.345});
+ assert.match(html,/class="session-usage-summary ow-topbar-btn"/);
+ assert.match(html,/data-token-usage="true" class="session-usage-token"/);
+ assert.match(html,/data-cost-usage="true" class="session-usage-cost"/);
+ assert.doesNotMatch(html,/class="session-usage-summary[^"]*"[^>]*style="[^"]*overflow/);
+});
+
 test('renders circular SVG context ring with color thresholds and responsive token/cost classes',()=>{
   const low=render({cost:1.24});
   assert.match(low,/data-context-ring="true"/);

@@ -4,55 +4,123 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import { createPortal } from "react-dom";
 import { queueBackupPresentation } from "@/lib/queue-backup-presentation";
 import { discardPromptSubmission, releasePromptSubmission, type PendingPromptSubmission } from "@/lib/prompt-submissions";
+import { recallPendingPrompt } from "@/lib/composer-queue-client";
+import {
+  isDeliveredTextReconciled,
+  markDeliveredTextReconciled,
+  selectVisibleRetainedSubmissions,
+  type DeliveredUserMessage,
+} from "@/lib/composer-queue-identity";
+import {
+  isRunningQueueRow,
+  MAX_INLINE_QUEUE_ACTIONS,
+  resolveQueueRowActions,
+  splitQueueRowActions,
+  type QueueRowAction,
+} from "@/lib/composer-queue-actions";
 import type { QueuedMessages } from "@/hooks/useAgentSession";
-import { isQueueIdentityRecalled, type RecalledPromptRestoration } from "@/lib/queue-recall-client";
-import { isOptimisticSteerActive, subscribeOptimisticSteers } from "@/lib/optimistic-steer-store";
+import { isQueueIdentityRecalled, markQueueIdentityRecalled, type RecalledPromptRestoration } from "@/lib/queue-recall-client";
+import { isOptimisticSteerReconciled } from "@/lib/optimistic-steer-store";
 import { useComposerQueueBridge } from "@/hooks/useComposerQueueBridge";
 import { useResizablePanel } from "@/hooks/useResizablePanel";
 import { calculateDragMetrics, optimisticReorder, type RowRectMetric } from "@/lib/composer-queue-drag";
 
 type Entry = { kind: "steer" | "follow-up"; text: string; token?: string | null; requireToken?: boolean };
-type Image = { data: string; mimeType: string; alt?: string };
+export type ComposerQueueImageAttachment = {
+  data: string;
+  mimeType: string;
+  alt?: string;
+  previewUrl?: string;
+};
+type Image = ComposerQueueImageAttachment;
 
-export function ComposerQueueIcon({ kind }: { kind: "more" | "delete" | "promote" | "sort" | "edit" }) {
+export type ComposerQueueIconKind = "more" | "delete" | "promote" | "sort" | "edit" | "undo" | "stop" | "send";
+
+export interface ComposerQueueProps {
+  retainedSubmissions?: PendingPromptSubmission[];
+  deliveredRequestIds?: readonly string[];
+  deliveredUserMessages?: ReadonlyArray<DeliveredUserMessage>;
+  isStreaming?: boolean;
+  isToolBusy?: boolean;
+  syncStatus?: "loading" | "ready" | "error";
+  pending?: {
+    previewKey?: string;
+    kind: "steering" | "followUp";
+    text: string;
+    images: Image[];
+    identity?: { requestId?: string | null } | null;
+  } | null;
+  sessionId: string;
+  executionEngine?: "pi" | "codex" | "acp";
+  queuedMessages?: QueuedMessages | null;
+  onRecallQueue?: () => void;
+  onRestoreRecall?: (payload: RecalledPromptRestoration) => Promise<boolean>;
+  onStop?: () => void;
+  onSendNow?: (text: string, images?: ComposerQueueImageAttachment[]) => void | Promise<void>;
+  goalVisible?: boolean;
+  onGoalHostChange?: React.RefCallback<HTMLDivElement>;
+}
+
+export function ComposerQueueIcon({ kind }: { kind: ComposerQueueIconKind }) {
   return (
     <svg
-      width="16"
-      height="16"
+      width="15"
+      height="15"
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.6"
+      strokeWidth="1.75"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
+      data-queue-icon={kind}
     >
       {kind === "more" ? (
         <>
-          <circle cx="5" cy="12" r=".8" />
-          <circle cx="12" cy="12" r=".8" />
-          <circle cx="19" cy="12" r=".8" />
+          <circle cx="5" cy="12" r=".9" fill="currentColor" stroke="none" />
+          <circle cx="12" cy="12" r=".9" fill="currentColor" stroke="none" />
+          <circle cx="19" cy="12" r=".9" fill="currentColor" stroke="none" />
         </>
       ) : kind === "delete" ? (
         <>
-          <path d="M4 6h16M18 6l-1 14H7L6 6M9 6V3h6v3M10 10v6M14 10v6" />
+          <path d="M4 7h16" />
+          <path d="M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7" />
+          <path d="M6.5 7 7.3 19.2A1.8 1.8 0 0 0 9.1 21h5.8a1.8 1.8 0 0 0 1.8-1.8L17.5 7" />
+          <path d="M10 11v6" />
+          <path d="M14 11v6" />
+        </>
+      ) : kind === "undo" ? (
+        <>
+          <path d="M9 14 4 9l5-5" />
+          <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+        </>
+      ) : kind === "stop" ? (
+        <rect x="6.5" y="6.5" width="11" height="11" rx="2.2" fill="currentColor" stroke="none" />
+      ) : kind === "send" || kind === "promote" ? (
+        <>
+          <path d="M5 12h14" />
+          <path d="m13 6 6 6-6 6" />
         </>
       ) : kind === "edit" ? (
-        <>
-          <path d="m15 4 5 5M4 20l5-1L20 8a3.5 3.5 0 0 0-5-5L4 15Z" />
-        </>
-      ) : kind === "sort" ? (
-        <>
-          <path d="M4 4v14h15m-4-4 4 4-4 4M9 6h10M9 11h6" />
-        </>
+        <path d="m15 4 5 5M4 20l5-1L20 8a3.5 3.5 0 0 0-5-5L4 15Z" />
       ) : (
-        <path d="M4 5v4a5 5 0 0 0 5 5h11m-5-5 5 5-5 5" />
+        <path d="M4 4v14h15m-4-4 4 4-4 4M9 6h10M9 11h6" />
       )}
     </svg>
   );
 }
 
 const QueueIcon = ComposerQueueIcon;
+
+function normalizeImagesForSend(images: readonly Image[]): ComposerQueueImageAttachment[] | undefined {
+  if (!images.length) return undefined;
+  return images.map((img) => ({
+    data: img.data,
+    mimeType: img.mimeType,
+    ...(img.alt ? { alt: img.alt } : {}),
+    previewUrl: img.previewUrl || `data:${img.mimeType};base64,${img.data}`,
+  }));
+}
 
 /**
  * Queue nodes belong to React from their first paint to consumption.
@@ -65,25 +133,18 @@ export function ComposerQueue({
   queuedMessages,
   onRecallQueue,
   onRestoreRecall,
+  onStop,
+  onSendNow,
   pending,
   syncStatus = "ready",
+  isStreaming = true,
+  isToolBusy = false,
   retainedSubmissions = [],
   deliveredRequestIds = [],
+  deliveredUserMessages,
   goalVisible = false,
   onGoalHostChange,
-}: {
-  retainedSubmissions?: PendingPromptSubmission[];
-  deliveredRequestIds?: readonly string[];
-  syncStatus?: "loading" | "ready" | "error";
-  pending?: { previewKey?: string; kind: "steering" | "followUp"; text: string; images: Image[]; identity?: { requestId?: string | null } | null } | null;
-  sessionId: string;
-  executionEngine?: "pi" | "codex" | "acp";
-  queuedMessages?: QueuedMessages | null;
-  onRecallQueue?: () => void;
-  onRestoreRecall?: (payload: RecalledPromptRestoration) => Promise<boolean>;
-  goalVisible?: boolean;
-  onGoalHostChange?: React.RefCallback<HTMLDivElement>;
-}) {
+}: ComposerQueueProps) {
   const host = useRef<HTMLElement>(null);
   const queueHeightRef = useRef(180);
   const queueResizer = useResizablePanel({
@@ -118,28 +179,38 @@ export function ComposerQueue({
     ],
     [queuedMessages?.steering, queuedMessages?.followUp, queuedMessages?.requestIds],
   );
-  const [, setOptimisticSteerRev] = useState(0);
-  useEffect(() => {
-    return subscribeOptimisticSteers(() => {
-      setOptimisticSteerRev((rev) => rev + 1);
-    });
-  }, []);
-  // Keep optimistically steered items in reconciliation entries so the client
-  // matches the server snapshot (staying verified: true) while hiding them only visually.
+  // Keep all unconsumed steering and follow-up items in the queue tray as the single source of truth.
   const reconciledEntryPairs = rawEntries
     .map((entry, index) => ({ entry, requestId: rawNativeIds[index] ?? null }))
     .filter((pair) => !isQueueIdentityRecalled(sessionId, pair.entry.token, pair.requestId));
   const entries: Entry[] = reconciledEntryPairs.map((pair) => pair.entry);
   const nativeIds: (string | null)[] = reconciledEntryPairs.map((pair) => pair.requestId);
-  const represented = new Set([...rawNativeIds, ...deliveredRequestIds]);
-  const backups = retainedSubmissions.filter(
-    (row) =>
-      row.sessionId === sessionId &&
-      row.streamingBehavior &&
-      row.status !== "recalled" && row.status !== "staged" &&
-      !represented.has(row.requestId) &&
-      !isQueueIdentityRecalled(sessionId, null, row.requestId),
-  );
+  const textReconciledIds: string[] = [];
+  const backups = selectVisibleRetainedSubmissions({
+    sessionId,
+    retainedSubmissions,
+    nativeRequestIds: rawNativeIds,
+    deliveredRequestIds,
+    deliveredUserMessages,
+    optimistic: [],
+    isRecalled: (token, requestId) => isQueueIdentityRecalled(sessionId, token, requestId),
+    isReconciled: (requestId) =>
+      isOptimisticSteerReconciled(sessionId, requestId) ||
+      isDeliveredTextReconciled(sessionId, requestId),
+    reconciledOut: textReconciledIds,
+  });
+  const retainedSubmissionsRef = useRef(retainedSubmissions);
+  retainedSubmissionsRef.current = retainedSubmissions;
+  const textReconciledKey = textReconciledIds.join("|");
+  useEffect(() => {
+    if (!textReconciledKey) return;
+    const currentRetained = retainedSubmissionsRef.current;
+    for (const reqId of textReconciledKey.split("|")) {
+      markDeliveredTextReconciled(sessionId, reqId);
+      const matched = currentRetained.find((row) => row.sessionId === sessionId && row.requestId === reqId);
+      releasePromptSubmission(reqId, sessionId, matched?.clientAttemptId);
+    }
+  }, [sessionId, textReconciledKey]);
   const visiblePending = pending && !isQueueIdentityRecalled(sessionId, null, pending.identity?.requestId)
     ? pending
     : null;
@@ -234,28 +305,114 @@ export function ComposerQueue({
   const backupBusyRef = useRef(false);
   const isRecoverableBackupRow = (backup?: PendingPromptSubmission): backup is PendingPromptSubmission =>
     Boolean(backup && (backup.status === "recalled" || backup.status === "unconfirmed" || backup.status === "uncertain"));
+  const restoreLocalBackup = async (backup: PendingPromptSubmission) => {
+    if (!onRestoreRecall) throw new Error("草稿恢复入口暂不可用，原文已保留");
+    const restored = await onRestoreRecall({
+      sessionId: backup.sessionId,
+      targetDraftKey: backup.sessionId,
+      entries: [
+        {
+          requestId: backup.requestId,
+          ...(backup.clientAttemptId ? { clientAttemptId: backup.clientAttemptId } : {}),
+          text: backup.message,
+          images: backup.images,
+        },
+      ],
+    });
+    if (!restored) throw new Error("草稿恢复未确认，原文已保留");
+    releasePromptSubmission(backup.requestId, backup.sessionId, backup.clientAttemptId);
+  };
   const recallBackupEntry = async (backup: PendingPromptSubmission) => {
     if (backupBusyRef.current) return;
     backupBusyRef.current = true;
     setBackupBusy(true);
     setReorderError(null);
     try {
-      if (!onRestoreRecall) throw new Error("草稿恢复入口暂不可用，原文已保留");
-      await onRestoreRecall({
-        sessionId: backup.sessionId,
-        targetDraftKey: backup.sessionId,
-        entries: [
-          {
-            requestId: backup.requestId,
-            ...(backup.clientAttemptId ? { clientAttemptId: backup.clientAttemptId } : {}),
-            text: backup.message,
-            images: backup.images,
-          },
-        ],
-      });
-      releasePromptSubmission(backup.requestId, backup.sessionId, backup.clientAttemptId);
+      await restoreLocalBackup(backup);
     } catch (err) {
       setReorderError((err as Error)?.message || "回填草稿失败，原文已保留");
+    } finally {
+      backupBusyRef.current = false;
+      setBackupBusy(false);
+    }
+  };
+  const undoBackupEntry = async (backup: PendingPromptSubmission) => {
+    if (backupBusyRef.current) return;
+    backupBusyRef.current = true;
+    setBackupBusy(true);
+    setReorderError(null);
+    try {
+      if (backup.status === "recalled") {
+        await restoreLocalBackup(backup);
+        return;
+      }
+      if (!backup.requestId) throw new Error("缺少排队消息标识，无法撤销");
+      const result = await recallPendingPrompt({
+        sessionId,
+        requestId: backup.requestId,
+        onRestoreRecall: async (payload) => {
+          if (!onRestoreRecall) return false;
+          return await onRestoreRecall(payload);
+        },
+      });
+      if (result.recalled) {
+        markQueueIdentityRecalled(sessionId, null, backup.requestId);
+        releasePromptSubmission(backup.requestId, backup.sessionId, backup.clientAttemptId);
+        return;
+      }
+      if (result.status === "already_loaded") {
+        markQueueIdentityRecalled(sessionId, null, backup.requestId);
+        releasePromptSubmission(backup.requestId, backup.sessionId, backup.clientAttemptId);
+        setReorderError(result.reason || "消息已加载或完成，无法撤销");
+        return;
+      }
+      if (result.status === "not_found" && (isRecoverableBackupRow(backup) || !isStreaming)) {
+        await restoreLocalBackup(backup);
+        return;
+      }
+      throw new Error(result.reason || "消息已加载或开始运行，无法撤销");
+    } catch (err) {
+      setReorderError((err as Error)?.message || "撤销失败，原文已保留");
+    } finally {
+      backupBusyRef.current = false;
+      setBackupBusy(false);
+    }
+  };
+  const undoPendingPreview = async (requestId?: string | null, text?: string, images?: Image[]) => {
+    if (backupBusyRef.current) return;
+    if (!requestId) {
+      setReorderError("消息仍在发送确认中，暂时无法撤销，原文已保留");
+      return;
+    }
+    backupBusyRef.current = true;
+    setBackupBusy(true);
+    setReorderError(null);
+    try {
+      const result = await recallPendingPrompt({
+        sessionId,
+        requestId,
+        onRestoreRecall: async (payload) => {
+          if (onRestoreRecall) return await onRestoreRecall(payload);
+          return false;
+        },
+      });
+      if (result.recalled) {
+        markQueueIdentityRecalled(sessionId, null, requestId);
+        return;
+      }
+      if (result.status === "not_found") {
+        // The request may not have reached the server yet; never pretend it was
+        // cancelled. Keep the row visible and the original retained locally.
+        throw new Error("消息尚未入队确认，暂时无法撤销，原文已保留");
+      }
+      if (result.status === "already_loaded") {
+        markQueueIdentityRecalled(sessionId, null, requestId);
+        if (text) setReorderError(result.reason || "消息已加载，无法撤销");
+        return;
+      }
+      throw new Error(result.reason || "消息已加载或开始运行，无法撤销");
+    } catch (err) {
+      setReorderError((err as Error)?.message || "撤销失败，原文已保留");
     } finally {
       backupBusyRef.current = false;
       setBackupBusy(false);
@@ -282,6 +439,14 @@ export function ComposerQueue({
   menuConfirmDeleteRef.current = menuConfirmDelete;
   const menuConfirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [hover, setHover] = useState<{ src: string; left: number; bottom: number; count: number } | null>(null);
+  const [actionTooltip, setActionTooltip] = useState<{
+    text: string;
+    bottom: number;
+    left?: number;
+    right?: number;
+    align: "center" | "left" | "right";
+    anchor: HTMLElement;
+  } | null>(null);
   const [gallery, setGallery] = useState<{
     items: Array<{ src: string; alt: string }>;
     index: number;
@@ -338,6 +503,67 @@ export function ComposerQueue({
   const badgeRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const confirmTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  const isTooltipAnchorActive = (anchor: HTMLElement): boolean => {
+    if (!anchor.isConnected || (anchor as HTMLButtonElement).disabled) return false;
+    try {
+      return anchor.matches(":hover") || anchor.matches(":focus-visible");
+    } catch {
+      return false;
+    }
+  };
+
+  const showActionTooltip = (el: HTMLElement, text: string) => {
+    if (typeof window === "undefined" || (el as HTMLButtonElement).disabled) return;
+    const rect = el.getBoundingClientRect();
+    const bottom = Math.max(8, window.innerHeight - rect.top + 8);
+    const edgeGuard = Math.max(64, Math.min(180, text.length * 7));
+    if (rect.right + edgeGuard > window.innerWidth) {
+      setActionTooltip({
+        text,
+        bottom,
+        right: Math.max(8, window.innerWidth - rect.right),
+        align: "right",
+        anchor: el,
+      });
+    } else if (rect.left < edgeGuard) {
+      setActionTooltip({
+        text,
+        bottom,
+        left: Math.max(8, rect.left),
+        align: "left",
+        anchor: el,
+      });
+    } else {
+      setActionTooltip({
+        text,
+        bottom,
+        left: rect.left + rect.width / 2,
+        align: "center",
+        anchor: el,
+      });
+    }
+  };
+
+  const tooltipHandlers = <T extends HTMLElement = HTMLButtonElement>(text: string) => ({
+    onMouseEnter: (e: React.MouseEvent<T>) => {
+      if (typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches) return;
+      showActionTooltip(e.currentTarget, text);
+    },
+    onMouseLeave: (e: React.MouseEvent<T>) => {
+      const target = e.currentTarget;
+      setActionTooltip((curr) => (curr?.anchor === target ? null : curr));
+    },
+    onFocus: (e: React.FocusEvent<T>) => {
+      if (e.currentTarget.matches?.(":focus-visible")) {
+        showActionTooltip(e.currentTarget, text);
+      }
+    },
+    onBlur: (e: React.FocusEvent<T>) => {
+      const target = e.currentTarget;
+      setActionTooltip((curr) => (curr?.anchor === target ? null : curr));
+    },
+  });
+
   useEffect(() => {
     if (!confirmation) return;
     const clearConfirm = () => {
@@ -367,6 +593,47 @@ export function ComposerQueue({
     };
   }, [confirmation]);
 
+  useEffect(() => {
+    setActionTooltip((curr) => {
+      if (!curr) return null;
+      if (!isTooltipAnchorActive(curr.anchor)) return null;
+      if (curr.anchor.classList.contains("pi-enh-queue-delete-confirming")) return null;
+      const nextText = curr.anchor.getAttribute("data-tooltip");
+      if (!nextText) return null;
+      return curr.text === nextText ? curr : { ...curr, text: nextText };
+    });
+  }, [confirmation]);
+
+  useLayoutEffect(() => {
+    if (!actionTooltip) return;
+    const close = () => setActionTooltip(null);
+    const handleScroll = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && !listRef.current?.contains(target) && !host.current?.contains(target)) return;
+      close();
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (target instanceof Node && actionTooltip.anchor.contains(target)) return;
+      close();
+    };
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("blur", close);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", handleScroll, { capture: true, passive: true });
+    document.addEventListener("pointerdown", handlePointerDown, true);
+    window.addEventListener("keydown", escape);
+    return () => {
+      window.removeEventListener("blur", close);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", handleScroll, true);
+      document.removeEventListener("pointerdown", handlePointerDown, true);
+      window.removeEventListener("keydown", escape);
+    };
+  }, [actionTooltip]);
+
   const releaseOwnedCapture = (pointerId?: number) => {
     const cap = activeCaptureRef.current;
     if (cap && (pointerId === undefined || cap.pointerId === pointerId)) {
@@ -393,6 +660,7 @@ export function ComposerQueue({
   const prevSignatureRef = useRef(signature);
   useLayoutEffect(() => {
     setHover(null);
+    setActionTooltip(null);
     setMenu(null);
     setDragView(null);
     releaseOwnedCapture();
@@ -461,6 +729,7 @@ export function ComposerQueue({
     }
     setMenuConfirmDelete(false);
     if (menu === null) return;
+    setActionTooltip(null);
     const trigger = host.current
       ?.querySelector<HTMLDivElement>(`[data-queue-original-index="${menu}"]`)
       ?.querySelector<HTMLButtonElement>(".pi-enh-queue-more");
@@ -485,10 +754,12 @@ export function ComposerQueue({
       const rect = trigger.getBoundingClientRect();
       const bounds = popup.getBoundingClientRect();
       const left = Math.max(8, Math.min(rect.right - bounds.width, window.innerWidth - bounds.width - 8));
-      const top =
-        rect.bottom + bounds.height + 8 <= window.innerHeight
-          ? rect.bottom + 4
-          : Math.max(8, rect.top - bounds.height - 4);
+      // Queue sits right above the composer input; prefer opening upward whenever space allows
+      // so the overflow menu never obscures the composer textarea.
+      const preferUpward = rect.top - bounds.height - 8 >= 8;
+      const top = preferUpward
+        ? rect.top - bounds.height - 4
+        : Math.max(8, Math.min(window.innerHeight - bounds.height - 8, rect.bottom + 4));
       setMenuPosition((prev) => (prev.left === left && prev.top === top ? prev : { left, top }));
     };
     positionMenu();
@@ -701,23 +972,46 @@ export function ComposerQueue({
     return rows;
   }, [rows, pendingReorder, signature]);
 
-  const visibleRows = effectiveRows.filter((entry) => (
-    entry.pending || !isOptimisticSteerActive(sessionId, "token" in entry ? entry.token : null, entry.requestId)
-  ));
+  const visibleRows = effectiveRows;
+
+  useEffect(() => {
+    if (!actionTooltip) return;
+    if (!isTooltipAnchorActive(actionTooltip.anchor)) {
+      setActionTooltip(null);
+    }
+  }, [actionTooltip, visibleRows.length, isStreaming, bridge.busy, backupBusy, pendingReorder]);
+
+  const getRowDelivery = (originalIdx: number) =>
+    queuedMessages?.deliveryStates?.[originalIdx] ?? bridge.statuses?.[originalIdx];
+
+  const getRowImages = (originalIdx: number): Image[] => {
+    const targetRow = rows[originalIdx];
+    if (!targetRow) return [];
+    return targetRow.backup?.images ?? (targetRow.pending ? pending?.images ?? [] : bridge.images[originalIdx] ?? []);
+  };
 
   const remove = (originalIdx: number) => {
     const targetRow = rows[originalIdx];
-    const recoverableBackup = isRecoverableBackupRow(targetRow?.backup) ? targetRow.backup : null;
-    if (recoverableBackup) {
+    if (!targetRow) return;
+    const delivery = getRowDelivery(originalIdx);
+    if (isRunningQueueRow({ deliveryStatus: delivery?.status, backupStatus: targetRow.backup?.status })) return;
+    const recoverableBackup = isRecoverableBackupRow(targetRow.backup) ? targetRow.backup : null;
+    if (targetRow.backup) {
       if (backupBusyRef.current || bridge.busy || pendingReorder) return;
       if (confirmTimer.current) clearTimeout(confirmTimer.current);
       if (confirmation?.signature === signature && confirmation.index === originalIdx) {
         setConfirmation(null);
-        const discarded = discardPromptSubmission(recoverableBackup.requestId, sessionId);
-        if (!discarded) {
-          releasePromptSubmission(recoverableBackup.requestId, sessionId, recoverableBackup.clientAttemptId);
+        setActionTooltip(null);
+        if (recoverableBackup) {
+          const discarded = discardPromptSubmission(recoverableBackup.requestId, sessionId);
+          if (!discarded) {
+            releasePromptSubmission(recoverableBackup.requestId, sessionId, recoverableBackup.clientAttemptId);
+          }
+        } else {
+          void undoBackupEntry(targetRow.backup);
         }
       } else {
+        setActionTooltip(null);
         setConfirmation({ signature, index: originalIdx });
         confirmTimer.current = setTimeout(() => setConfirmation(null), 4500);
       }
@@ -727,11 +1021,184 @@ export function ComposerQueue({
     if (confirmTimer.current) clearTimeout(confirmTimer.current);
     if (confirmation?.signature === signature && confirmation.index === originalIdx) {
       setConfirmation(null);
+      setActionTooltip(null);
       void bridge.action("delete", originalIdx);
     } else {
+      setActionTooltip(null);
       setConfirmation({ signature, index: originalIdx });
       confirmTimer.current = setTimeout(() => setConfirmation(null), 4500);
     }
+  };
+
+  const triggerUndoRow = (originalIdx: number, rowImages: Image[]) => {
+    const targetRow = rows[originalIdx];
+    if (!targetRow) return;
+    const delivery = getRowDelivery(originalIdx);
+    if (isRunningQueueRow({ deliveryStatus: delivery?.status, backupStatus: targetRow.backup?.status })) return;
+    const recoverableBackup = isRecoverableBackupRow(targetRow.backup) ? targetRow.backup : null;
+    if (targetRow.backup) {
+      if (recoverableBackup && recoverableBackup.status === "recalled") void recallBackupEntry(recoverableBackup);
+      else void undoBackupEntry(targetRow.backup);
+    } else if (targetRow.pending) {
+      void undoPendingPreview(targetRow.requestId, targetRow.text, rowImages);
+    } else {
+      void bridge.action("recall", originalIdx);
+    }
+  };
+
+  const sendNowRow = async (originalIdx: number, rowImages: Image[]) => {
+    if (!onSendNow || backupBusyRef.current || bridge.busy || pendingReorder) return;
+    const targetRow = rows[originalIdx];
+    if (!targetRow) return;
+    const delivery = getRowDelivery(originalIdx);
+    if (isRunningQueueRow({ deliveryStatus: delivery?.status, backupStatus: targetRow.backup?.status })) return;
+    const normalizedImages = normalizeImagesForSend(rowImages);
+
+    backupBusyRef.current = true;
+    setBackupBusy(true);
+    setReorderError(null);
+    try {
+      if (targetRow.backup) {
+        const backup = targetRow.backup;
+        const isRecoverable =
+          backup.status === "recalled" ||
+          backup.status === "unconfirmed" ||
+          backup.status === "uncertain";
+        if (isRecoverable) {
+          const discarded = discardPromptSubmission(backup.requestId, sessionId);
+          if (!discarded) {
+            releasePromptSubmission(backup.requestId, sessionId, backup.clientAttemptId);
+          }
+          await onSendNow(targetRow.text, normalizedImages);
+          return;
+        }
+        if (backup.requestId) {
+          const result = await recallPendingPrompt({
+            sessionId,
+            requestId: backup.requestId,
+            onRestoreRecall: async () => true,
+          });
+          if (result.recalled) {
+            markQueueIdentityRecalled(sessionId, null, backup.requestId);
+            releasePromptSubmission(backup.requestId, backup.sessionId, backup.clientAttemptId);
+            await onSendNow(result.text ?? targetRow.text, normalizedImages);
+            return;
+          }
+          if (result.status === "already_loaded") {
+            markQueueIdentityRecalled(sessionId, null, backup.requestId);
+            releasePromptSubmission(backup.requestId, backup.sessionId, backup.clientAttemptId);
+            setReorderError(result.reason || "消息已加载或完成，无需重复发送");
+            return;
+          }
+          if (result.status === "not_found") {
+            markQueueIdentityRecalled(sessionId, null, backup.requestId);
+            releasePromptSubmission(backup.requestId, backup.sessionId, backup.clientAttemptId);
+            await onSendNow(targetRow.text, normalizedImages);
+            return;
+          }
+          throw new Error(result.reason || "消息状态未确认，暂无法立即发送");
+        }
+        releasePromptSubmission(backup.requestId, backup.sessionId, backup.clientAttemptId);
+        await onSendNow(targetRow.text, normalizedImages);
+        return;
+      }
+
+      if (targetRow.pending) return;
+      if (!actionsEnabled || !bridge.enabled) return;
+      const deleted = await bridge.action("delete", originalIdx);
+      if (!deleted) return;
+      await onSendNow(targetRow.text, normalizedImages);
+    } catch (err) {
+      setReorderError((err as Error)?.message || "立即发送失败，原文已保留");
+    } finally {
+      backupBusyRef.current = false;
+      setBackupBusy(false);
+    }
+  };
+
+  const getEffectiveRowKind = (
+    originalIdx: number,
+    entry: (typeof rows)[number] | undefined,
+  ): "steer" | "follow-up" => {
+    if (!entry) return "follow-up";
+    if (entry.kind === "steer") return "steer";
+    const rowToken = ("token" in entry && entry.token) || bridge.tokens[originalIdx] || null;
+    if (rowToken && bridge.promotedTokens.has(rowToken)) return "steer";
+    return entry.kind;
+  };
+
+  const computeRowActionState = (originalIdx: number) => {
+    const entry = rows[originalIdx];
+    const effectiveKind = getEffectiveRowKind(originalIdx, entry);
+    const delivery = getRowDelivery(originalIdx);
+    const isPendingAction = !!pendingReorder || bridge.busy || backupBusy;
+    const isBackupRow = Boolean(entry?.backup);
+    const recoverableBackup = isRecoverableBackupRow(entry?.backup) ? entry.backup : null;
+    const rowIsRunning = isRunningQueueRow({
+      deliveryStatus: delivery?.status,
+      backupStatus: entry?.backup?.status,
+    });
+    const canDeleteOrRecall = recoverableBackup
+      ? !isPendingAction && !rowIsRunning
+      : rowIsRunning
+        ? false
+        : isBackupRow
+          ? !isPendingAction && (Boolean(entry?.backup?.requestId) || !actionsEnabled)
+          : entry?.pending
+            ? !isPendingAction && Boolean(entry.requestId)
+            : actionsEnabled && bridge.enabled && !isPendingAction;
+    const canUndo = canDeleteOrRecall;
+    const canPromote =
+      Boolean(entry) &&
+      effectiveKind === "follow-up" &&
+      !entry.pending &&
+      !entry.backup &&
+      isStreaming &&
+      !rowIsRunning &&
+      actionsEnabled &&
+      bridge.enabled &&
+      !isPendingAction &&
+      delivery?.status !== "unknown";
+    const canSendNow =
+      Boolean(entry) &&
+      !isStreaming &&
+      !rowIsRunning &&
+      !isPendingAction &&
+      Boolean(onSendNow) &&
+      (isBackupRow || (!entry.pending && actionsEnabled && bridge.enabled));
+    const canStop = rowIsRunning && Boolean(onStop);
+
+    const allActions = entry
+      ? resolveQueueRowActions({
+          kind: effectiveKind,
+          isStreaming,
+          isRunning: rowIsRunning,
+          deliveryStatus: delivery?.status,
+          backupStatus: entry.backup?.status,
+          canStop,
+          canPromote,
+          canSendNow,
+          canUndo,
+          canDelete: canDeleteOrRecall,
+        })
+      : [];
+    const { inline, overflow } = splitQueueRowActions(allActions, MAX_INLINE_QUEUE_ACTIONS);
+
+    return {
+      effectiveKind,
+      delivery,
+      isPendingAction,
+      isBackupRow,
+      recoverableBackup,
+      rowIsRunning,
+      canDeleteOrRecall,
+      canUndo,
+      canPromote,
+      canSendNow,
+      canStop,
+      inline,
+      overflow,
+    };
   };
 
   const queueActionsAvailable = executionEngine === "pi" || executionEngine === "codex" || executionEngine === "acp";
@@ -743,6 +1210,119 @@ export function ComposerQueue({
     if ("token" in row && row.token) tokenCounts.set(row.token, (tokenCounts.get(row.token) ?? 0) + 1);
     if (row.requestId) requestIdCounts.set(row.requestId, (requestIdCounts.get(row.requestId) ?? 0) + 1);
   }
+
+  const renderInlineActionButton = (
+    action: QueueRowAction,
+    originalIndex: number,
+    renderIndex: number,
+    rowImages: Image[],
+    confirming: boolean,
+  ) => {
+    if (action.id === "stop") {
+      const tip = action.label;
+      return (
+        <button
+          key="stop"
+          type="button"
+          className="pi-enh-queue-stop"
+          aria-label={`停止第 ${renderIndex + 1} 条正在执行的消息`}
+          data-tooltip={tip}
+          disabled={action.disabled}
+          {...tooltipHandlers(tip)}
+          onClick={() => {
+            setActionTooltip(null);
+            onStop?.();
+          }}
+        >
+          <QueueIcon kind="stop" />
+        </button>
+      );
+    }
+    if (action.id === "promote") {
+      const tip = action.label;
+      return (
+        <button
+          key="promote"
+          type="button"
+          className="pi-enh-queue-promote"
+          aria-label={`立即引导第 ${renderIndex + 1} 条排队消息`}
+          data-tooltip={tip}
+          disabled={action.disabled}
+          {...tooltipHandlers(tip)}
+          onClick={() => {
+            setActionTooltip(null);
+            void bridge.action("promote", originalIndex);
+          }}
+        >
+          <QueueIcon kind="promote" />
+        </button>
+      );
+    }
+    if (action.id === "send-now") {
+      const tip = action.label;
+      return (
+        <button
+          key="send-now"
+          type="button"
+          className="pi-enh-queue-send-now"
+          aria-label={`立即发送第 ${renderIndex + 1} 条排队消息`}
+          data-tooltip={tip}
+          disabled={action.disabled}
+          {...tooltipHandlers(tip)}
+          onClick={() => {
+            setActionTooltip(null);
+            void sendNowRow(originalIndex, rowImages);
+          }}
+        >
+          <QueueIcon kind="send" />
+        </button>
+      );
+    }
+    if (action.id === "undo") {
+      const tip = action.label;
+      return (
+        <button
+          key="undo"
+          type="button"
+          className="pi-enh-queue-undo"
+          aria-label={`撤销第 ${renderIndex + 1} 条排队消息`}
+          data-tooltip={tip}
+          disabled={action.disabled}
+          {...tooltipHandlers(tip)}
+          onClick={() => {
+            setActionTooltip(null);
+            triggerUndoRow(originalIndex, rowImages);
+          }}
+        >
+          <QueueIcon kind="undo" />
+        </button>
+      );
+    }
+    const deleteTip = confirming ? undefined : action.label;
+    return (
+      <button
+        key="delete"
+        type="button"
+        className={`pi-enh-queue-delete${confirming ? " pi-enh-queue-delete-confirming" : ""}`}
+        aria-label={confirming ? `再次点击确认删除第 ${renderIndex + 1} 条排队消息` : `删除第 ${renderIndex + 1} 条排队消息`}
+        data-tooltip={deleteTip}
+        disabled={action.disabled}
+        {...(deleteTip ? tooltipHandlers(deleteTip) : {})}
+        onClick={() => remove(originalIndex)}
+      >
+        <QueueIcon kind="delete" />
+        {confirming && <span className="pi-enh-queue-delete-confirm-text">确认</span>}
+      </button>
+    );
+  };
+
+  const menuRowState = menu !== null && rows[menu] ? computeRowActionState(menu) : null;
+  const showOverflowMenu =
+    queueActionsAvailable &&
+    menu !== null &&
+    menuRowState !== null &&
+    !menuRowState.rowIsRunning &&
+    menuRowState.overflow.length > 0;
 
   return (
     <section
@@ -778,35 +1358,39 @@ export function ComposerQueue({
       <div ref={listRef} className="pi-enh-queue-list chat-composer-stack-list">
         {visibleRows.map((entry, renderIndex) => {
           const originalIndex = rows.indexOf(entry);
-          const images: Image[] =
-            entry.backup?.images ??
-            (entry.pending ? pending?.images ?? [] : bridge.images[originalIndex] ?? []);
+          const images: Image[] = getRowImages(originalIndex);
           const src = images[0] ? `data:${images[0].mimeType};base64,${images[0].data}` : "";
           const confirming = confirmation?.signature === signature && confirmation.index === originalIndex;
-          const delivery = queuedMessages?.deliveryStates?.[originalIndex] ?? bridge.statuses?.[originalIndex];
-          const isUnconfirmedOrLost =
-            delivery?.status === "unknown" ||
-            entry.backup?.status === "recalled" ||
-            entry.backup?.status === "unconfirmed" ||
-            entry.backup?.status === "uncertain";
-          const isPendingAction = !!pendingReorder || bridge.busy || backupBusy;
-          const recoverableBackup = isRecoverableBackupRow(entry.backup) ? entry.backup : null;
+          const rowState = computeRowActionState(originalIndex);
+          const {
+            effectiveKind,
+            delivery,
+            isPendingAction,
+            isBackupRow,
+            rowIsRunning,
+            canUndo,
+            inline: inlineActions,
+            overflow: overflowActions,
+          } = rowState;
+          const isWaitingForAgent = !entry.backup
+            || entry.backup.status === "accepted"
+            || entry.backup.status === "sending";
+          const showProcessingDot = rowIsRunning || (isStreaming && isWaitingForAgent);
+          const showIdlePendingBadge = !rowIsRunning && !isStreaming && isWaitingForAgent;
+          const showSteerBadge = isStreaming && !rowIsRunning && isWaitingForAgent && effectiveKind === "steer";
+          const steerDotTip = isToolBusy
+            ? "已加入引导队列 · 需等当前工具/子任务结束后切入"
+            : "已加入引导队列 · 当前步骤结束后立即切入";
           const disabled =
-            entry.pending ||
-            delivery?.status === "unknown" ||
-            !actionsEnabled ||
-            !bridge.enabled ||
-            isPendingAction;
-          const canDeleteOrRecall = recoverableBackup
-            ? !isPendingAction
-            : !entry.pending &&
-              actionsEnabled &&
-              bridge.enabled &&
-              !isPendingAction;
+            ((delivery?.status === "unknown" && !isBackupRow) ||
+              (!actionsEnabled && !isBackupRow) ||
+              isPendingAction);
           const isMenuOpen = menu !== null;
           const sortable =
             queueActionsAvailable &&
+            !rowIsRunning &&
             !disabled &&
+            !entry.pending &&
             !isMenuOpen &&
             bridge.reorder &&
             visibleRows.filter((row) => !row.pending && row.kind === entry.kind).length > 1;
@@ -853,6 +1437,7 @@ export function ComposerQueue({
               data-queue-index={renderIndex}
               data-queue-original-index={originalIndex}
               data-retained-request-id={entry.backup?.requestId}
+              data-queue-running={rowIsRunning ? "true" : undefined}
               data-awp-queue-enter={shouldAnimateQueueRow ? "true" : undefined}
               className={rowClassName}
               style={rowTransform ? { transform: rowTransform } : undefined}
@@ -870,7 +1455,7 @@ export function ComposerQueue({
                   type="button"
                   className="pi-enh-queue-sort"
                   aria-label={`拖动排序第 ${renderIndex + 1} 条排队消息`}
-                  title={sortable ? "拖动调整同类消息顺序；也可用上下方向键" : disabled ? "队列更新中" : "至少两条同类消息时可拖动排序"}
+                  title={sortable ? "拖动调整同类消息顺序；也可用上下方向键" : rowIsRunning ? "执行中的消息不可排序" : disabled ? "队列更新中" : "至少两条同类消息时可拖动排序"}
                   disabled={!sortable}
                   onKeyDown={(e) => {
                     if (e.key === "ArrowUp" || e.key === "ArrowDown") {
@@ -920,6 +1505,7 @@ export function ComposerQueue({
                     };
                     setMenu(null);
                     setHover(null);
+                    setActionTooltip(null);
 
                     const onSecondContact = (evt: PointerEvent) => {
                       if (drag.current && evt.pointerId !== drag.current.pointerId) {
@@ -992,6 +1578,28 @@ export function ComposerQueue({
                   <QueueIcon kind="sort" />
                 </button>
               )}
+              {showProcessingDot && (() => {
+                const queueDotKind = rowIsRunning ? "running" : effectiveKind;
+                const queueDotTip =
+                  queueDotKind === "running"
+                    ? "正在执行中"
+                    : queueDotKind === "steer"
+                      ? steerDotTip
+                      : "已排队 · 本轮结束后发送（点 → 可提前引导）";
+                return (
+                  <span
+                    className="pi-enh-queue-processing"
+                    data-queue-processing="true"
+                    data-queue-dot-kind={queueDotKind}
+                    data-tooltip={queueDotTip}
+                    role="status"
+                    aria-label={queueDotTip}
+                    {...tooltipHandlers<HTMLSpanElement>(queueDotTip)}
+                  >
+                    <span className="pi-enh-queue-processing-dot" data-status-glyph="running" aria-hidden="true" />
+                  </span>
+                );
+              })()}
               {queueActionsAvailable && !!images.length && (
                 <button
                   ref={(node) => {
@@ -1030,16 +1638,13 @@ export function ComposerQueue({
                   {images.length > 1 && <span className="pi-enh-queue-image-count">{images.length}</span>}
                 </button>
               )}
-              {queueActionsAvailable ? (
+              {queueActionsAvailable && !rowIsRunning ? (
                 <button
                   type="button"
                   className="pi-enh-queue-text"
-                  disabled={!canDeleteOrRecall}
-                  title={`点击移回输入框编辑：${entry.text || "图片消息"}`}
-                  onClick={() => {
-                    if (recoverableBackup) void recallBackupEntry(recoverableBackup);
-                    else void bridge.action("recall", originalIndex);
-                  }}
+                  disabled={!canUndo}
+                  title={`点击撤销并移回输入框编辑：${entry.text || "图片消息"}`}
+                  onClick={() => triggerUndoRow(originalIndex, images)}
                 >
                   {entry.text || (images.length ? "" : "图片消息")}
                 </button>
@@ -1048,7 +1653,28 @@ export function ComposerQueue({
                   {entry.text || (images.length ? "" : "图片消息")}
                 </span>
               )}
-              {entry.backup && (
+              {showSteerBadge && (
+                <span
+                  className="pi-enh-queue-steer-badge"
+                  data-queue-steer-badge="true"
+                  data-tooltip={steerDotTip}
+                  role="status"
+                  aria-label={steerDotTip}
+                  {...tooltipHandlers<HTMLSpanElement>(steerDotTip)}
+                >
+                  已引导
+                </span>
+              )}
+              {showIdlePendingBadge && (
+                <span
+                  className="pi-enh-queue-idle-badge"
+                  role="status"
+                  title="当前会话已空闲，可立即发送、撤销或删除"
+                >
+                  待发送
+                </span>
+              )}
+              {entry.backup && !isWaitingForAgent && (
                 <span role="status" title={queueBackupPresentation(entry.backup.status, entry.backup.recoveryReason).title}>
                   {queueBackupPresentation(entry.backup.status, entry.backup.recoveryReason).label}
                 </span>
@@ -1057,58 +1683,29 @@ export function ComposerQueue({
               {delivery?.status === "failed" && <span role="status" title={delivery.error || "内容已保留，可移回输入框编辑"}>发送失败，内容已保留</span>}
               {queueActionsAvailable && (
                 <div className="pi-enh-queue-actions">
-                  {isUnconfirmedOrLost ? (
+                  {inlineActions.map((action) =>
+                    renderInlineActionButton(action, originalIndex, renderIndex, images, confirming),
+                  )}
+                  {overflowActions.length > 0 && (
                     <button
                       type="button"
-                      className="pi-enh-queue-promote"
-                      aria-label={`回填草稿第 ${renderIndex + 1} 条排队消息`}
-                      title="移回输入框恢复编辑，不会自动重发"
-                      disabled={!canDeleteOrRecall}
+                      className="pi-enh-queue-more"
+                      aria-label={`更多操作：第 ${renderIndex + 1} 条排队消息`}
+                      aria-expanded={menu === originalIndex}
+                      aria-haspopup="menu"
+                      data-tooltip="更多操作"
+                      disabled={disabled}
+                      {...tooltipHandlers("更多操作")}
                       onClick={() => {
-                        if (recoverableBackup) void recallBackupEntry(recoverableBackup);
-                        else void bridge.action("recall", originalIndex);
+                        if (confirmTimer.current) clearTimeout(confirmTimer.current);
+                        setConfirmation(null);
+                        setActionTooltip(null);
+                        setMenu(menu === originalIndex ? null : originalIndex);
                       }}
                     >
-                      <QueueIcon kind="edit" />
-                      <span>回填草稿</span>
-                    </button>
-                  ) : entry.kind === "follow-up" && (
-                    <button
-                      type="button"
-                      className="pi-enh-queue-promote"
-                      aria-label={`立即引导第 ${renderIndex + 1} 条排队消息`}
-                      disabled={disabled}
-                      onClick={() => void bridge.action("promote", originalIndex)}
-                    >
-                      <QueueIcon kind="promote" />
-                      <span>引导</span>
+                      <QueueIcon kind="more" />
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className={`pi-enh-queue-delete${confirming ? " pi-enh-queue-delete-confirming" : ""}`}
-                    aria-label={confirming ? `再次点击确认删除第 ${renderIndex + 1} 条排队消息` : `删除第 ${renderIndex + 1} 条排队消息`}
-                    title={confirming ? "再次点击确认删除" : "删除此排队消息"}
-                    disabled={!canDeleteOrRecall}
-                    onClick={() => remove(originalIndex)}
-                  >
-                    <QueueIcon kind="delete" />
-                  </button>
-                  <button
-                    type="button"
-                    className="pi-enh-queue-more"
-                    aria-label={`更多操作：第 ${renderIndex + 1} 条排队消息`}
-                    aria-expanded={menu === originalIndex}
-                    aria-haspopup="menu"
-                    disabled={disabled}
-                    onClick={() => {
-                      if (confirmTimer.current) clearTimeout(confirmTimer.current);
-                      setConfirmation(null);
-                      setMenu(menu === originalIndex ? null : originalIndex);
-                    }}
-                  >
-                    <QueueIcon kind="more" />
-                  </button>
                 </div>
               )}
             </div>
@@ -1124,8 +1721,7 @@ export function ComposerQueue({
       </div>
       {goalVisible && <div ref={onGoalHostChange} className="chat-composer-goal-host" data-pi-native-goal-row="true" />}
       </div>}
-      {queueActionsAvailable &&
-        menu !== null &&
+      {showOverflowMenu &&
         createPortal(
           <div
             ref={menuRef}
@@ -1156,49 +1752,100 @@ export function ComposerQueue({
               }
             }}
           >
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                if (menuConfirmTimer.current) {
-                  clearTimeout(menuConfirmTimer.current);
-                  menuConfirmTimer.current = null;
-                }
-                setMenuConfirmDelete(false);
-                setMenu(null);
-                void bridge.action("recall", menu);
-              }}
-            >
-              <QueueIcon kind="edit" />
-              编辑消息
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className={menuConfirmDelete ? "pi-enh-queue-delete-confirming" : undefined}
-              onClick={() => {
-                if (!actionsEnabled || !bridge.enabled || bridge.busy) return;
-                if (menuConfirmDelete) {
-                  if (menuConfirmTimer.current) {
-                    clearTimeout(menuConfirmTimer.current);
-                    menuConfirmTimer.current = null;
-                  }
-                  setMenuConfirmDelete(false);
-                  setMenu(null);
-                  void bridge.action("delete", menu);
-                } else {
-                  if (menuConfirmTimer.current) clearTimeout(menuConfirmTimer.current);
-                  setMenuConfirmDelete(true);
-                  menuConfirmTimer.current = setTimeout(() => {
-                    menuConfirmTimer.current = null;
+            {menuRowState.overflow.map((action) => {
+              if (action.id === "delete") {
+                return (
+                  <button
+                    key="delete"
+                    type="button"
+                    role="menuitem"
+                    disabled={action.disabled}
+                    className={menuConfirmDelete ? "pi-enh-queue-delete-confirming" : undefined}
+                    onClick={() => {
+                      if (action.disabled) return;
+                      if (menuConfirmDelete) {
+                        if (menuConfirmTimer.current) {
+                          clearTimeout(menuConfirmTimer.current);
+                          menuConfirmTimer.current = null;
+                        }
+                        setMenuConfirmDelete(false);
+                        const targetIndex = menu;
+                        setMenu(null);
+                        const targetRow = rows[targetIndex];
+                        if (targetRow?.backup) {
+                          if (isRecoverableBackupRow(targetRow.backup)) {
+                            const discarded = discardPromptSubmission(targetRow.backup.requestId, sessionId);
+                            if (!discarded) releasePromptSubmission(targetRow.backup.requestId, sessionId, targetRow.backup.clientAttemptId);
+                          } else {
+                            void undoBackupEntry(targetRow.backup);
+                          }
+                        } else if (targetIndex >= 0) {
+                          void bridge.action("delete", targetIndex);
+                        }
+                      } else {
+                        if (menuConfirmTimer.current) clearTimeout(menuConfirmTimer.current);
+                        setMenuConfirmDelete(true);
+                        menuConfirmTimer.current = setTimeout(() => {
+                          menuConfirmTimer.current = null;
+                          setMenuConfirmDelete(false);
+                        }, 4500);
+                      }
+                    }}
+                  >
+                    <QueueIcon kind="delete" />
+                    {menuConfirmDelete ? "确认删除排队消息" : "删除排队消息"}
+                  </button>
+                );
+              }
+              return (
+                <button
+                  key={action.id}
+                  type="button"
+                  role="menuitem"
+                  disabled={action.disabled}
+                  onClick={() => {
+                    if (menuConfirmTimer.current) {
+                      clearTimeout(menuConfirmTimer.current);
+                      menuConfirmTimer.current = null;
+                    }
                     setMenuConfirmDelete(false);
-                  }, 4500);
-                }
-              }}
-            >
-              <QueueIcon kind="delete" />
-              {menuConfirmDelete ? "确认删除排队消息" : "删除排队消息"}
-            </button>
+                    const targetIndex = menu;
+                    const targetImages = getRowImages(targetIndex);
+                    setMenu(null);
+                    if (action.id === "undo") {
+                      triggerUndoRow(targetIndex, targetImages);
+                    } else if (action.id === "promote") {
+                      void bridge.action("promote", targetIndex);
+                    } else if (action.id === "send-now") {
+                      void sendNowRow(targetIndex, targetImages);
+                    } else if (action.id === "stop") {
+                      onStop?.();
+                    }
+                  }}
+                >
+                  <QueueIcon kind={action.icon} />
+                  {action.label}
+                </button>
+              );
+            })}
+          </div>,
+          document.body,
+        )}
+      {actionTooltip &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            className="pi-enh-queue-tooltip"
+            role="tooltip"
+            data-align={actionTooltip.align}
+            style={{
+              bottom: actionTooltip.bottom,
+              ...(actionTooltip.align === "right"
+                ? { right: actionTooltip.right }
+                : { left: actionTooltip.left }),
+            }}
+          >
+            {actionTooltip.text}
           </div>,
           document.body,
         )}

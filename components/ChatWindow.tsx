@@ -15,20 +15,14 @@ import dynamic from "next/dynamic";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, BashExecutionMessage, BlockingExtensionUiRequest, SessionInfo, SessionTreeNode, ToolResultMessage, UserMessage } from "@/lib/types";
 import { isHiddenCustomMessage, isMessageGroupAnchor, sumCost } from "@/lib/message-display";
 import { getTranscriptNotices, summarizeCacheMisses } from "@/lib/transcript-notices";
-import {
-  getOptimisticSteers,
-  getOptimisticSteersVersion,
-  reconcileOptimisticSteers,
-  subscribeOptimisticSteers,
-  type OptimisticSteerEntry,
-} from "@/lib/optimistic-steer-store";
-import { recallOptimisticSteerEntry } from "@/lib/optimistic-steer-recall";
 import { TranscriptNoticeLines } from "./TranscriptNotices";
 import type { FileLinkTarget } from "@/lib/file-links";
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
 import { LiveTurnSpeedBadge, MessageView } from "./MessageView";
 import { preloadMarkdownRenderer } from "./MarkdownBody";
-import { ChatInput, type ChatInputHandle } from "./ChatInput";
+import { ChatInput, type AttachedImage, type ChatInputHandle } from "./ChatInput";
+import type { ComposerQueueImageAttachment } from "./ComposerQueue";
+import type { DeliveredUserMessage } from "@/lib/composer-queue-identity";
 import { useHistoryImageAdder } from "@/hooks/useHistoryImageAdder";
 import { ChatScrollToBottom } from "./ChatScrollToBottom";
 import { useI18n } from "@/hooks/useI18n";
@@ -54,6 +48,7 @@ import { isEnhancementPluginFastActive } from "@/lib/enhancement-settings.genera
 import { reconcileSubagentStatus } from "@/lib/subagent-session-snapshot";
 import { buildChatRenderPlanState, type MessagePlan, type RenderPlan } from "./chat-window/chat-render-plans";
 import { ChatSessionFindBar } from "./chat-window/ChatSessionFindBar";
+import { handleSubagentViewEscape } from "./chat-window/subagent-escape";
 import {
   applySessionFindHighlights,
   clearSessionFindHighlights,
@@ -77,10 +72,13 @@ import {
   ChatMinimapLayer,
   ChatVirtualPlaceholder,
   DragDropOverlay,
-  HistorySyncCapsule,
   SessionLoadErrorCard,
-  SessionOfflineErrorBanner,
 } from "./chat-window/ChatWindowOverlays";
+import {
+  resolveComposerRuntimeStatus,
+  selectInlineStatusBarNotice,
+  type ComposerRuntimeActionId,
+} from "@/lib/composer-status-bar";
 import { PendingSessionRecoveryCard } from "./chat-window/PendingSessionRecoveryCard";
 import { ComposerEngineDraftCopyButton } from "./chat-window/ComposerEngineDraftCopyButton";
 import type { ChatDraft } from "@/lib/draft-store";
@@ -181,6 +179,7 @@ interface Props {
   onSessionCreated?: (session: SessionInfo, sourceDraftKey: string) => void;
   onSessionSubmissionChange?: (sourceDraftKey: string, session: SessionInfo | null) => void;
   onDiscardPendingSession?: (sessionId: string) => void;
+  onPendingSessionRejected?: (sessionId: string) => void;
   onDiscardSavedPrompt?: (submission: PendingPromptSubmission) => void;
   onSessionForked?: (newSessionId: string) => void;
   modelsRefreshKey?: number;
@@ -230,7 +229,7 @@ const CHAT_COLUMN_PADDING = 16;
 
 const NOOP_PLAY_DONE_SOUND = () => {};
 
-export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpenChange, session, executionEngine = "pi", connectionId, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onDiscardPendingSession, onDiscardSavedPrompt, onSessionForked, modelsRefreshKey, initialModelNames, sessionRefreshKey, chatInputRef, onBranchDataChange, onDebugSnapshotReaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onOpenSession, onOpenCheckpoints, onOpenSwarm, onAskInNewChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = NOOP_PLAY_DONE_SOUND, unlockAudio, sidebarCollapsed, collapsedTitle, onExpandSidebar, parentSession = null, onReturnToParent, codexEnabled = false, acpEnabled = false, projectOptions = [], onExecutionEngineChange, onSelectProjectCwd }: Props) {
+export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = false, onMobileNavigationOpenChange, session, executionEngine = "pi", connectionId, searchTarget, onSearchTargetHandled, initialScrollPosition, onScrollPositionChange, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onDiscardPendingSession, onPendingSessionRejected, onDiscardSavedPrompt, onSessionForked, modelsRefreshKey, initialModelNames, sessionRefreshKey, chatInputRef, onBranchDataChange, onDebugSnapshotReaderChange, onSessionStatsChange, onSessionStatsPanelOpen, onOpenSettings, onContextUsageChange, onOpenFile, onOpenSession, onOpenCheckpoints, onOpenSwarm, onAskInNewChat, quoteSelectionEnabled = false, initialPrompt, onInitialPromptConsumed, soundEnabled = true, onSoundToggle, playDoneSound = NOOP_PLAY_DONE_SOUND, unlockAudio, sidebarCollapsed, collapsedTitle, onExpandSidebar, parentSession = null, onReturnToParent, codexEnabled = false, acpEnabled = false, projectOptions = [], onExecutionEngineChange, onSelectProjectCwd }: Props) {
   const { t, locale } = useI18n();
   const localChatInputRef = useRef<ChatInputHandle | null>(null);
   const imageComposerRef = chatInputRef ?? localChatInputRef;
@@ -280,6 +279,8 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
   // 稳定化 onEditContent 引用，配合 React.memo 防止历史消息重渲染
   const onOpenSwarmRef = useRef(onOpenSwarm);
   onOpenSwarmRef.current = onOpenSwarm;
+  const onReturnToParentRef = useRef(onReturnToParent);
+  onReturnToParentRef.current = onReturnToParent;
 
   const handleEditContent = useCallback((message: UserMessage) => {
     chatInputRef?.current?.replaceMessage(message);
@@ -328,7 +329,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
   } = useAgentSession({
     executionEngine: isCodexSession ? "codex" : isAcpSession ? "acp" : "pi",
     connectionId,
-    session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked, onSessionDeleted: handleSessionDeletedFromHook,
+    session, sessionRunning, newSessionCwd, newSessionDraftKey, onAgentEnd: wrappedOnAgentEnd, onAttentionNeeded, onSessionCreated, onSessionSubmissionChange, onSessionForked, onSessionDeleted: handleSessionDeletedFromHook, onPendingSessionRejected,
     modelsRefreshKey, initialModelNames, sessionRefreshKey, chatInputRef,
     onBranchDataChange: isCodexSession ? undefined : onBranchDataChange,
     onDebugSnapshotReaderChange,
@@ -336,59 +337,6 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     onOpenSettings: isCodexSession ? undefined : onOpenSettings,
     deferInitialScroll: Boolean(pendingScrollRestore),
   });
-
-  const optimisticSteersVersion = useSyncExternalStore(
-    subscribeOptimisticSteers,
-    getOptimisticSteersVersion,
-    getOptimisticSteersVersion,
-  );
-  const activeOptimisticSteerSessionId = session?.id ?? sessionIdRef.current ?? newSessionDraftKey ?? "";
-  const optimisticSteers = useMemo(
-    () => (optimisticSteersVersion >= 0 ? getOptimisticSteers(activeOptimisticSteerSessionId) : []),
-    [activeOptimisticSteerSessionId, optimisticSteersVersion],
-  );
-  const [recallingSteerTokens, setRecallingSteerTokens] = useState<Record<string, boolean>>({});
-  const [recallSteerErrors, setRecallSteerErrors] = useState<Record<string, string>>({});
-  const handleRecallOptimisticSteer = useCallback(async (entry: OptimisticSteerEntry) => {
-    if (recallingSteerTokens[entry.token]) return;
-    setRecallingSteerTokens((prev) => ({ ...prev, [entry.token]: true }));
-    setRecallSteerErrors((prev) => {
-      if (!(entry.token in prev)) return prev;
-      const next = { ...prev };
-      delete next[entry.token];
-      return next;
-    });
-    const result = await recallOptimisticSteerEntry({
-      entry,
-      onRestoreRecall: handleRestoreRecall,
-    });
-    setRecallingSteerTokens((prev) => {
-      const next = { ...prev };
-      delete next[entry.token];
-      return next;
-    });
-    if (!result.ok) {
-      setRecallSteerErrors((prev) => ({ ...prev, [entry.token]: result.error || "撤回失败，消息仍保留" }));
-    }
-  }, [handleRestoreRecall, recallingSteerTokens]);
-
-  useEffect(() => {
-    if (!activeOptimisticSteerSessionId || !optimisticSteers.length) return;
-    reconcileOptimisticSteers(activeOptimisticSteerSessionId, messages, {
-      getMessageRequestId: (msg) => userMessageRequestId(msg as AgentMessage),
-    });
-  }, [activeOptimisticSteerSessionId, messages, optimisticSteers.length]);
-  useEffect(() => {
-    const onOptimisticSteerAdded = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ sessionId?: string }>).detail;
-      if (!detail?.sessionId || detail.sessionId !== activeOptimisticSteerSessionId) return;
-      requestAnimationFrame(() => {
-        scrollToBottom("smooth");
-      });
-    };
-    window.addEventListener("awp:optimistic-steer-added", onOptimisticSteerAdded);
-    return () => window.removeEventListener("awp:optimistic-steer-added", onOptimisticSteerAdded);
-  }, [activeOptimisticSteerSessionId, scrollToBottom]);
 
   const sessionRetryAttemptRef = useRef(0);
   useEffect(() => {
@@ -496,6 +444,19 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     computeUserTurnNumbers({ messages, navigationTotalTurns, hasEarlierMessages })
   ), [messages, navigationTotalTurns, hasEarlierMessages]);
   const sessionBusy = agentRunning || bashRunning;
+  const isSessionRunning = Boolean(agentRunning || bashRunning || streamState.isStreaming);
+  const hasInProgressToolCall = useMemo(() => {
+    for (const result of activeToolResults.values()) {
+      if (result?.inProgress) return true;
+    }
+    return false;
+  }, [activeToolResults]);
+  const isToolBusy = Boolean(
+    bashRunning ||
+    agentPhase?.kind === "running_tools" ||
+    agentPhase?.kind === "running_command" ||
+    hasInProgressToolCall,
+  );
   const extensionUiWaiting = Boolean(extensionDialog || extensionCustomUi || webCardWaits.size > 0);
   const renderedContentKey = renderedReadContentKey(session?.id ?? "", entryIds, messages);
 
@@ -1135,7 +1096,191 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     ],
     [isCodexSession, messages, unconfirmedSubmissions, currentPromptSessionId, data],
   );
+  const userMessageObservedAtRef = useRef<{
+    sessionKey: string;
+    baselineReady: boolean;
+    observedAtByKey: Map<string, number | undefined>;
+  }>({
+    sessionKey: "",
+    baselineReady: false,
+    observedAtByKey: new Map(),
+  });
+  const deliveredUserMessagesRef = useRef<DeliveredUserMessage[]>([]);
+  const deliveredUserSessionKey = session?.id ?? newSessionDraftKey ?? "";
+  const deliveredUserMessages = useMemo<DeliveredUserMessage[]>(() => {
+    const tracker = userMessageObservedAtRef.current;
+    if (tracker.sessionKey !== deliveredUserSessionKey) {
+      tracker.sessionKey = deliveredUserSessionKey;
+      tracker.baselineReady = false;
+      tracker.observedAtByKey.clear();
+    }
+    let lastAssistantIdx = -1;
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      if (messages[i]?.role === "assistant") {
+        lastAssistantIdx = i;
+        break;
+      }
+    }
+    const extracted: Array<{
+      index: number;
+      key: string;
+      text: string;
+      timestamp: number | undefined;
+      hasAssistantReplyAfter: boolean;
+    }> = [];
+    const occBySig = new Map<string, number>();
+    for (let i = 0; i < messages.length; i += 1) {
+      const msg = messages[i];
+      if (!msg || msg.role !== "user") continue;
+      let text = "";
+      if (typeof msg.content === "string") {
+        text = msg.content;
+      } else if (Array.isArray(msg.content)) {
+        text = msg.content
+          .filter((block): block is { type: "text"; text: string } => Boolean(block && typeof block === "object" && block.type === "text" && typeof block.text === "string"))
+          .map((block) => block.text)
+          .join("\n");
+      }
+      if (text.trim().length > 0) {
+        const timestamp = typeof msg.timestamp === "number" && Number.isFinite(msg.timestamp) ? msg.timestamp : undefined;
+        const entryId = typeof entryIds[i] === "string" && entryIds[i] ? entryIds[i] : "";
+        let key: string;
+        if (entryId) {
+          key = `id:${entryId}`;
+        } else {
+          const sig = `ts:${timestamp ?? "na"}:${text}`;
+          const occ = occBySig.get(sig) ?? 0;
+          occBySig.set(sig, occ + 1);
+          key = `${sig}:occ:${occ}`;
+        }
+        extracted.push({
+          index: i,
+          key,
+          text,
+          timestamp,
+          hasAssistantReplyAfter: i < lastAssistantIdx,
+        });
+      }
+    }
+    const isInitialLoading = Boolean(loading || historySyncing);
+    const now = Date.now();
+    let lastKnownPos = -1;
+    if (tracker.baselineReady) {
+      for (let idx = extracted.length - 1; idx >= 0; idx -= 1) {
+        if (tracker.observedAtByKey.has(extracted[idx].key)) {
+          lastKnownPos = idx;
+          break;
+        }
+      }
+    }
+    const list: DeliveredUserMessage[] = extracted.map((item, idx) => {
+      let clientObservedAt: number | undefined;
+      if (tracker.observedAtByKey.has(item.key)) {
+        clientObservedAt = tracker.observedAtByKey.get(item.key);
+      } else if (!tracker.baselineReady || isInitialLoading || idx < lastKnownPos) {
+        tracker.observedAtByKey.set(item.key, undefined);
+        clientObservedAt = undefined;
+      } else {
+        tracker.observedAtByKey.set(item.key, now);
+        clientObservedAt = now;
+      }
+      return {
+        text: item.text,
+        timestamp: item.timestamp,
+        clientObservedAt,
+        hasAssistantReplyAfter: item.hasAssistantReplyAfter,
+      };
+    });
+    if (!tracker.baselineReady && !isInitialLoading) {
+      tracker.baselineReady = true;
+    }
+    const prev = deliveredUserMessagesRef.current;
+    if (
+      prev.length === list.length &&
+      prev.every(
+        (item, idx) =>
+          item.text === list[idx].text &&
+          item.timestamp === list[idx].timestamp &&
+          item.clientObservedAt === list[idx].clientObservedAt &&
+          item.hasAssistantReplyAfter === list[idx].hasAssistantReplyAfter,
+      )
+    ) {
+      return prev;
+    }
+    deliveredUserMessagesRef.current = list;
+    return list;
+  }, [deliveredUserSessionKey, entryIds, historySyncing, loading, messages]);
+  const sendNowInFlightRef = useRef(false);
+  const handleSendQueuedNow = useCallback(async (text: string, images?: ComposerQueueImageAttachment[]) => {
+    if (sendNowInFlightRef.current) return;
+    const normalizedImages: AttachedImage[] | undefined = images && images.length > 0
+      ? images.map((img) => ({
+          data: img.data,
+          mimeType: img.mimeType,
+          previewUrl: img.previewUrl || `data:${img.mimeType};base64,${img.data}`,
+        }))
+      : undefined;
+    if (!text.trim() && (!normalizedImages || normalizedImages.length === 0)) return;
+    sendNowInFlightRef.current = true;
+    try {
+      await handleComposerSend(text, normalizedImages);
+    } finally {
+      sendNowInFlightRef.current = false;
+    }
+  }, [handleComposerSend]);
   const reserveNoticeSpace = notices.length > 0 && Boolean(extensionDialog || extensionCustomUi);
+  const canAbortCompaction = !(isCodexSession || isAcpSession);
+  const composerRuntimeStatus = useMemo(
+    () => resolveComposerRuntimeStatus({
+      historySyncing,
+      showHistorySync,
+      messageCount: messages.length,
+      sustainedOfflineError,
+      displayLoadError,
+      retryInfo,
+      isCompacting,
+      canAbortCompaction,
+      queueSyncStatus,
+      modelSwitching,
+      agentRunning,
+      bashRunning,
+      isStreaming: streamState.isStreaming,
+      agentPhase,
+      liveTurnSpeedTps: liveTurnSpeed?.tps ?? null,
+      extensionUiWaiting,
+      t,
+    }),
+    [
+      historySyncing,
+      showHistorySync,
+      messages.length,
+      sustainedOfflineError,
+      displayLoadError,
+      retryInfo,
+      isCompacting,
+      canAbortCompaction,
+      queueSyncStatus,
+      modelSwitching,
+      agentRunning,
+      bashRunning,
+      streamState.isStreaming,
+      agentPhase,
+      liveTurnSpeed?.tps,
+      extensionUiWaiting,
+      t,
+    ],
+  );
+  const composerInlineNotice = useMemo(
+    () => selectInlineStatusBarNotice(notices),
+    [notices],
+  );
+  const handleComposerStatusAction = useCallback((actionId: ComposerRuntimeActionId) => {
+    if (actionId === "retry-sync") {
+      void retryLoadSession();
+    } else if (actionId === "abort-compaction") {
+      void handleAbortCompaction();
+    }
+  }, [retryLoadSession, handleAbortCompaction]);
   const newSessionContextBar = isEmptyNew && (newSessionCwd || executionEngine) ? (() => {
     const engineOptions: ModelSelectorOption[] = [
       { provider: "agent", modelId: "pi", name: "Pi Agent" },
@@ -1270,6 +1415,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
       onPromptWithStreamingBehavior={agentRunning ? handleComposerStreamingPrompt : undefined}
       extensionUiWaiting={extensionUiWaiting}
       isStreaming={sessionBusy}
+      isToolBusy={isToolBusy}
       isStopping={agentPhase?.kind === "stopping"}
       awaitingContinuation={agentPhase?.kind === "waiting_followup"}
       inlineSuggestion={inlineSuggestion}
@@ -1317,6 +1463,8 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
       onConfirmSavedPrompt={confirmSavedPromptSubmission}
       onDiscardSavedPrompt={handleDiscardSavedPromptFallback}
       deliveredRequestIds={deliveredRequestIds}
+      deliveredUserMessages={deliveredUserMessages}
+      onSendNow={handleSendQueuedNow}
       onRecallQueue={handleRecallQueue}
       onRestoreRecall={handleRestoreRecall}
       slashCommands={slashCommands}
@@ -1336,6 +1484,20 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
 
   const subagentRelation = session?.relation?.kind === "subagent" ? session.relation : null;
   const isPiSubagentView = Boolean(subagentRelation && subagentRelation.parentSessionId);
+  const subagentReturnParentId = isPiSubagentView && subagentRelation
+    ? (parentSession?.id || subagentRelation.parentSessionId)
+    : null;
+
+  useEffect(() => {
+    if (!subagentReturnParentId) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const returnToParent = onReturnToParentRef.current;
+      if (!returnToParent) return;
+      handleSubagentViewEscape(event, document, () => returnToParent(subagentReturnParentId));
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [subagentReturnParentId]);
   const reconciledSubagentStatus = subagentRelation
     ? reconcileSubagentStatus(
         subagentRelation.status,
@@ -1363,7 +1525,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
         type="button"
         data-subagent-return-button="true"
         className="pi-subagent-return-btn"
-        onClick={() => onReturnToParent(parentSession?.id || subagentRelation.parentSessionId)}
+        onClick={() => onReturnToParent(subagentReturnParentId || subagentRelation.parentSessionId)}
       >
         <span aria-hidden="true">←</span>
         <span>{subagentUiIsEn ? "Back to Main Chat" : "返回主对话"}</span>
@@ -1409,9 +1571,6 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
           {t("chat.loadingSession")}
         </div>
         <div className="chat-composer-footer relative shrink-0" key="chat-input-container">
-          {historySyncing && showHistorySync && messages.length > 0 && (
-            <HistorySyncCapsule isMobile={isMobile} label={t("chat.syncingLatest")} />
-          )}
           {chatInputElement}
           {!isNew && !isCodexSession && (
             <div className="chat-composer-status-slot" aria-hidden="true" />
@@ -1435,8 +1594,10 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
           <PendingSessionRecoveryCard
             session={session}
             error={displayLoadError || error}
+            isSubmitting={agentRunning || loading}
             onCheckSubmission={async (row) => { await confirmSavedPromptSubmission(row); }}
             onDiscardSession={handleDiscardCurrentPendingSession}
+            onReturnToNewSession={onPendingSessionRejected ? () => onPendingSessionRejected(session.id) : handleDiscardCurrentPendingSession}
             onRetry={retryLoadSession}
           />
         ) : (
@@ -1474,14 +1635,6 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
 
       {isDragOver && <DragDropOverlay />}
 
-      {sustainedOfflineError && !historySyncing && messages.length > 0 && (
-        <SessionOfflineErrorBanner
-          message={t("chat.syncFailedRetained", { error: displayLoadError || sustainedOfflineError })}
-          retryLabel={t("chat.retrySync")}
-          onRetry={retryLoadSession}
-        />
-      )}
-
       <div
         key="notice-shelf-container"
         style={{
@@ -1499,7 +1652,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
           pointerEvents: reserveNoticeSpace ? "auto" : "none",
         }}
       >
-        <NoticeShelf notices={notices} floating onPauseChange={setNoticePaused} onDismiss={dismissNotice} onRefresh={session?.id ? retryLoadSession : undefined} onOpenConnectionSettings={onOpenSettings ? () => onOpenSettings("execution-engine") : undefined} sessionId={session?.id} />
+        <NoticeShelf notices={notices} floating onPauseChange={setNoticePaused} onDismiss={dismissNotice} onRefresh={session?.id ? retryLoadSession : undefined} onOpenConnectionSettings={onOpenSettings ? () => onOpenSettings("execution-engine") : undefined} sessionId={session?.id} inlineStatusBarHandled />
       </div>
 
       <div key="main-chat-viewport" className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -1706,87 +1859,6 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
               />
             )}
 
-            {optimisticSteers.map((steerEntry) => {
-              const content: UserMessage["content"] = steerEntry.images?.length
-                ? [
-                    ...(steerEntry.text ? [{ type: "text" as const, text: steerEntry.text }] : []),
-                    ...steerEntry.images.map((img) => ({
-                      type: "image" as const,
-                      source: {
-                        type: "base64" as const,
-                        media_type: img.mimeType,
-                        data: img.data,
-                      },
-                    })),
-                  ]
-                : steerEntry.text;
-              return (
-                <div
-                  key={`optimistic-steer-${steerEntry.token}`}
-                  data-awp-optimistic-steer="true"
-                  data-awp-optimistic-steer-status={steerEntry.status}
-                >
-                  <MessageView
-                    message={{
-                      role: "user",
-                      content,
-                      timestamp: steerEntry.timestamp,
-                    } as UserMessage}
-                    cwd={messageCwd}
-                    executionEngine={isCodexSession ? "codex" : isAcpSession ? "acp" : "pi"}
-                    composerFilePasteEnabled={composerFilePasteEnabled}
-                    onOpenFile={onOpenFile}
-                    onOpenSession={onOpenSession}
-                    sessionId={activeOptimisticSteerSessionId || undefined}
-                  />
-                  <div
-                    style={{
-                      marginTop: -12,
-                      marginBottom: 12,
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "flex-end",
-                      gap: 8,
-                      fontSize: 11,
-                      color: "var(--text-muted)",
-                      opacity: steerEntry.status === "pending" ? 0.78 : 0.9,
-                    }}
-                  >
-                    <span>{steerEntry.status === "pending" ? "正在引导…" : "已发送 · 等待回合切入"}</span>
-                    {steerEntry.status !== "pending" && (
-                      <button
-                        type="button"
-                        data-awp-optimistic-steer-recall="true"
-                        disabled={Boolean(recallingSteerTokens[steerEntry.token])}
-                        onClick={() => { void handleRecallOptimisticSteer(steerEntry); }}
-                        title="撤回引导消息并放回输入框"
-                        style={{
-                          padding: "1px 6px",
-                          borderRadius: 4,
-                          border: "1px solid var(--border)",
-                          background: "transparent",
-                          color: "var(--text)",
-                          fontSize: 11,
-                          lineHeight: 1.4,
-                          cursor: recallingSteerTokens[steerEntry.token] ? "wait" : "pointer",
-                        }}
-                      >
-                        {recallingSteerTokens[steerEntry.token] ? "撤回中…" : "撤回"}
-                      </button>
-                    )}
-                    {recallSteerErrors[steerEntry.token] && (
-                      <span
-                        role="alert"
-                        style={{ color: "#f87171", fontSize: 11 }}
-                      >
-                        {recallSteerErrors[steerEntry.token]}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-
             <div ref={promptAnchorSpacerRef} aria-hidden="true" />
             </div>
           </div>
@@ -1853,9 +1925,6 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
 
       <div className="chat-composer-footer relative shrink-0" key="chat-input-container"
         style={reserveNoticeSpace ? { minHeight: 0, flexShrink: 1, overflowY: "auto" } : undefined}>
-        {historySyncing && showHistorySync && messages.length > 0 && (
-          <HistorySyncCapsule isMobile={isMobile} label={t("chat.syncingLatest")} />
-        )}
         {!isEmptyNew && (
           <div
             style={{
@@ -1887,6 +1956,13 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
           collapsedTitle={collapsedTitle}
           onExpandSidebar={onExpandSidebar}
           renderSlot={!isEmptyNew && !isCodexSession}
+          isSessionRunning={isSessionRunning}
+          runtimeStatus={composerRuntimeStatus}
+          inlineNotice={composerInlineNotice}
+          columnEndInset={columnEndInset}
+          onRuntimeAction={handleComposerStatusAction}
+          onPauseNotice={setNoticePaused}
+          onDismissNotice={dismissNotice}
         />}
       </div>
       {isEmptyNew && (
@@ -1898,6 +1974,13 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
           sidebarCollapsed={sidebarCollapsed}
           collapsedTitle={collapsedTitle}
           onExpandSidebar={onExpandSidebar}
+          isSessionRunning={isSessionRunning}
+          runtimeStatus={composerRuntimeStatus}
+          inlineNotice={composerInlineNotice}
+          columnEndInset={columnEndInset}
+          onRuntimeAction={handleComposerStatusAction}
+          onPauseNotice={setNoticePaused}
+          onDismissNotice={dismissNotice}
         />
         </div>
       )}

@@ -298,6 +298,26 @@ function normalizeLeaseTtlMs(leaseTtlMs: number | undefined, defaultTtlMs = DEFA
   return Math.min(MAX_LEASE_TTL_MS, Math.max(MIN_LEASE_TTL_MS, Math.round(leaseTtlMs)));
 }
 
+/**
+ * Legacy v1 leases predate explicit expiresAt fields. Treat them as bounded by
+ * their acquisition/creation timestamp plus the default TTL so stale legacy
+ * locks cannot stay held forever across restarts.
+ */
+export function effectiveLeaseExpiryMs(
+  lease: { expiresAt?: string } | undefined,
+  startedAt: string | undefined,
+  defaultTtlMs: number,
+): number | null {
+  if (!lease) return null;
+  if (lease.expiresAt !== undefined) {
+    const expMs = Date.parse(lease.expiresAt);
+    return Number.isFinite(expMs) ? expMs : null;
+  }
+  if (!startedAt) return null;
+  const baseMs = Date.parse(startedAt);
+  return Number.isFinite(baseMs) ? baseMs + defaultTtlMs : null;
+}
+
 function normalizeProvidedGroupKeys(heldKeys: string[], providedResources: string[]): string[] {
   const parsed = parseResourceKey(heldKeys[0]);
   return Array.from(
@@ -598,14 +618,14 @@ export class CollaborationStore {
     const expiredHandoffIds = new Set<string>();
 
     for (const r of Object.values(state.resources)) {
-      if (r.status === "held" && r.owner?.expiresAt) {
-        const expMs = Date.parse(r.owner.expiresAt);
-        if (Number.isFinite(expMs) && expMs <= nowMs) {
+      if (r.status === "held" && r.owner) {
+        const expMs = effectiveLeaseExpiryMs(r.owner, r.owner.acquiredAt, DEFAULT_LEASE_TTL_MS);
+        if (expMs !== null && expMs <= nowMs) {
           expiredHeldGroups.add(`${r.owner.sessionId}\0${r.owner.token}\0${r.owner.generation}`);
         }
-      } else if (r.status === "handoff" && r.handoff?.expiresAt) {
-        const expMs = Date.parse(r.handoff.expiresAt);
-        if (Number.isFinite(expMs) && expMs <= nowMs) {
+      } else if (r.status === "handoff" && r.handoff) {
+        const expMs = effectiveLeaseExpiryMs(r.handoff, r.handoff.createdAt, DEFAULT_HANDOFF_TTL_MS);
+        if (expMs !== null && expMs <= nowMs) {
           expiredHandoffIds.add(r.handoff.handoffId);
         }
       }

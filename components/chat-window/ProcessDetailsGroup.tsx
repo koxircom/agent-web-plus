@@ -2,6 +2,7 @@
 
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { cacheMissSummaryText, TRANSCRIPT_NOTICE_WARNING_COLOR } from "../TranscriptNotices";
+import { StopwatchIcon } from "../StopwatchIcon";
 import type { CacheMissSummary } from "@/lib/transcript-notices";
 import {
   formatProcessDurationZh,
@@ -59,7 +60,8 @@ export function ProcessDurationBadge({ timing }: { timing: ProcessSubagentTiming
       title="根据消息时间估算，非工具精确执行时间"
       style={PROCESS_SUBAGENT_DURATION_STYLE}
     >
-      ⏱️ ≈{text}
+      <StopwatchIcon size={14} />
+      <span>≈{text}</span>
     </span>
   );
 }
@@ -122,7 +124,19 @@ export const ProcessDetailsGroup = memo(function ProcessDetailsGroup({ toolState
         </span>
       </button>
       {(expanded || reveal) && (
-        <div data-pi-process-compact="true" style={{ marginTop: 6 }}>
+        <div
+          data-pi-process-compact="true"
+          data-pi-process-scroll="true"
+          className="pi-process-compact-scroll"
+          style={{
+            marginTop: 6,
+            maxHeight: "min(44vh, 460px)",
+            overflowY: "auto",
+            overflowX: "hidden",
+            overscrollBehavior: "contain",
+            WebkitOverflowScrolling: "touch",
+          }}
+        >
           <ProcessGroupCompactContext.Provider value={true}>
             {renderChildren ? renderChildren() : children}
           </ProcessGroupCompactContext.Provider>

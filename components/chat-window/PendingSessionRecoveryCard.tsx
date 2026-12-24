@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { formatRelativeTime } from "@/lib/i18n/format";
 import { isBase64ImageWithinLimits } from "@/lib/image-attachments";
@@ -8,6 +8,7 @@ import {
   getPendingPromptSubmissions,
   getServerPendingPromptSubmissions,
   subscribePendingPromptSubmissions,
+  waitForPromptSubmissionRestore,
   type PendingPromptSubmission,
 } from "@/lib/prompt-submissions";
 import type { SessionInfo } from "@/lib/types";
@@ -38,14 +39,18 @@ function copyTextFallback(text: string): boolean {
 export function PendingSessionRecoveryCard({
   session,
   error,
+  isSubmitting = false,
   onCheckSubmission,
   onDiscardSession,
+  onReturnToNewSession,
   onRetry,
 }: {
   session: SessionInfo;
   error: string;
+  isSubmitting?: boolean;
   onCheckSubmission: (row: PendingPromptSubmission) => Promise<void>;
   onDiscardSession: () => void;
+  onReturnToNewSession?: () => void;
   onRetry: () => void;
 }) {
   const { locale } = useI18n();
@@ -62,8 +67,34 @@ export function PendingSessionRecoveryCard({
   );
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [restoreSettled, setRestoreSettled] = useState(false);
+  const autoReturnRef = useRef(false);
 
-  const badgeLabel = error === "Session not found" ? "未生成服务端会话" : "会话暂未就绪";
+  useEffect(() => {
+    let active = true;
+    void waitForPromptSubmissionRestore().then(() => {
+      if (active) setRestoreSettled(true);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const isOrphanedNotFound = Boolean(
+    error === "Session not found"
+    && session.submissionPending
+    && !session.path
+    && items.length === 0
+    && !isSubmitting,
+  );
+
+  useEffect(() => {
+    if (!restoreSettled || !isOrphanedNotFound || !onReturnToNewSession || autoReturnRef.current) return;
+    autoReturnRef.current = true;
+    onReturnToNewSession();
+  }, [isOrphanedNotFound, onReturnToNewSession, restoreSettled]);
+
+  const badgeLabel = error === "Session not found"
+    ? (items.length === 0 ? "会话未生成" : "未生成服务端会话")
+    : "会话暂未就绪";
   const createdLabel = session.modified ? formatRelativeTime(session.modified, locale) : "";
 
   if (error === "Session deleted") return null;
@@ -238,7 +269,7 @@ export function PendingSessionRecoveryCard({
         <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: 8, flexWrap: "wrap" }}>
           <button
             type="button"
-            onClick={onRetry}
+            onClick={error === "Session not found" && items.length === 0 ? (onReturnToNewSession ?? onDiscardSession) : onRetry}
             style={{
               minHeight: 28,
               padding: "4px 11px",
@@ -251,7 +282,7 @@ export function PendingSessionRecoveryCard({
               cursor: "pointer",
             }}
           >
-            重试加载
+            {error === "Session not found" && items.length === 0 ? "回到新会话" : "重试加载"}
           </button>
           <PendingDiscardButton
             variant="text"

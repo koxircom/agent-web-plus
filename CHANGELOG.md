@@ -3,6 +3,425 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.53.23] - 2026-12-24
+
+### Changed
+- **「已引导」队列徽章改为灰白中性配色**：
+  - `components/ComposerQueue.css`：`.pi-enh-queue-steer-badge` 的文字、边框、底色由蓝色系改为基于主题正文色 `var(--text)` 的中性灰白（深色主题 `#e4e4e7`，与会话正文文本颜色一致）；移除浅色主题的蓝色覆盖规则，由主题变量自动适配。
+
+## [1.53.22] - 2026-12-23
+
+### Changed
+- **版本更新胶囊的底纹更明显**：
+  - `components/NewSessionBrandHeader.tsx`：有更新的版本行胶囊背景由 `color-mix(var(--bg-panel) 55%, transparent)` 改为 `color-mix(in srgb, var(--text) 8%, var(--bg-panel, var(--bg)))`（深色主题略微提亮、浅色主题略微加深，与页面底色形成可辨认的填充），边框透明度由 62% 提升到 88%。
+
+## [1.53.21] - 2026-12-23
+
+### Changed
+- **版本胶囊边框只包住有更新的那一项**：
+  - `components/NewSessionBrandHeader.tsx`：移除 `version-info-col` 整列的胶囊边框/底色，改为仅对有更新或升级进行中的版本行（`web-version-row` / `pi-version-row` / `durable-version-row` 各自 `data-pi-version-pill="true"`）加圆角边框与两行排布；无更新的版本行保持普通纯文本横排，更新完成后该行自动恢复。
+- **升级失败时直接显示失败原因**：
+  - `components/RuntimePackageUpgradeControl.tsx`：compact 失败态在“升级失败·重试”下方显示具体原因（如“当前有正在运行的会话或后台任务，请等待任务空闲或中止后再执行升级”），不再只藏在悬停 `title` 中。
+  - 回归断言同步更新 `components/new-session-codex-brand.test.mjs` 与 `components/RuntimePackageUpgradeControl.test.mjs`。
+
+## [1.53.20] - 2026-12-23
+
+### Changed
+- **版本号有更新时改为多行胶囊边框柱，避免横向过宽；更新完成后自动恢复原纯文本布局**：
+  - `components/NewSessionBrandHeader.tsx`：当 Web / Pi / Durable 存在可用更新或升级任务进行中时，`version-info-col` 增加 `data-pi-version-pill="true"` 与圆角边框柱样式（`padding:6px 10px`、`border-radius:14px`、半透明底色）；每个版本项拆为两行（版本号 + 最新版本链接同行，升级按钮/进度单独一行），形成多行胶囊边框柱，宽度由最长更新文案决定，不再因版本号与按钮并排而撑宽。
+  - 更新完成（`updateAvailable=false` 且无进行中进度）后自动移除胶囊边框、恢复 `flex-direction:row` 的纯文本三行状态。
+  - `components/RuntimePackageUpgradeControl.tsx` 新增 `onRunningChange` 回调，点击升级瞬间即通知父级切换胶囊柱布局。
+  - 新增回归断言 `components/new-session-codex-brand.test.mjs`。
+
+## [1.53.19] - 2026-12-23
+
+### Fixed
+- **切换会话不再自动弹手机面板，隐藏面板即收起手机工作标签**：
+  - `components/app-shell/useAppShellFileAndTrustOps.ts`：切换会话（`currentPanelScopeKey` 变化）时从 `preserveWorkTab` 移除手机分支，并主动清空 `phoneWorkTabOpen`，不再自动 `setRightPanelOpen(true)` 重开手机面板。
+  - 新增“隐藏右侧面板即关闭手机工作标签”的清理 effect；恢复会话面板时仅当 `rightPanelOpen && activeFileTabId` 同时存在才打开（避免手机标签残留导致空白/自动弹出）。
+  - 新增回归单测 `tests/v15319-phone-no-auto-open.test.mjs`；手动入口（顶栏/底栏手机按钮）保持可用。
+
+## [1.53.18] - 2026-12-23
+
+### Fixed
+- **窄屏下版本信息块换行后不再漂移，始终对齐输入框顶部直线段右端**：
+  - `components/NewSessionBrandHeader.tsx` 为 `version-info-col` 增加 `marginLeft: auto`；当手机等窄屏因存在“升级到 v1.11.0”/更新外链而触发 `flex-wrap` 换行时，版本列仍贴齐底部信息栏右侧内边距（与输入框卡片 18px 圆角直线段右端一致），不再被 `space-between` 放到第二行左侧。
+- **Pi/Durable 一键升级实时显示下载/解析速度与已用时**：
+  - `components/RuntimePackageUpgradeControl.tsx`：compact 按钮直接展示可读速度与计时（如 `下载中 40% · 3.2 包/秒`、`检查版本… · 2.1 请求/秒`、`构建中 88% · 已用 2m10s`），不再只在悬停 `title` 里提供速度；inline 进度同步展示。
+  - `lib/runtime-self-updater.ts`：npm 进度解析改为 4 秒滑动窗口瞬时速率（回退平均值），支持 `http fetch GET 304` 与 `http cache` 命中行（cache 行计入包下载）；dry-run 依赖解析阶段也开启 `--loglevel=http` 并实时更新元数据请求数与请求/秒，下载/解析阶段不再长时间只显示“检查版本…”。
+- **聊天历史图片支持重新编辑**：
+  - `components/NativeReadonlyImageGallery.tsx`、`NativeReadonlyImageGallery.module.css`：历史图片只读画廊新增“编辑图片”按钮（仅在可添加到对话的聊天消息场景显示），点击后载入图片进入原生标注/裁剪编辑器（`NativeImageAnnotationEditor`）；保存后把编辑结果作为新附件添加到当前对话输入框，不修改已发送的历史消息；取消/关闭返回画廊。
+- 同步版本与发布记录：`package.json`、`package-lock.json`、`enhancements/modules/manifest.json`、`docs/releases/v1.53.18.md`。
+
+## [1.53.17] - 2026-12-22
+
+### Fixed
+- **会话导航不再误报“加载失败”，默认改为“点击加载更多”**：
+  - `lib/enhancement-chat-bridge.ts` 新增 `createEarlierHistoryLoaderDetailed` / `loadEarlierNativeHistoryResult`，区分 `loaded / busy / no-more / error`；`isLoading`、cursor 未就绪、请求空响应/会话切换等暂态返回 `busy`，不再被当作加载失败。
+  - `components/ChatMinimap.tsx` 移除打开导航时的自动加载，按钮默认显示“点击加载更多（还有 N 轮）”；`busy` 自动短暂重试且不显示失败，真正异常重试一次后才显示“加载失败，点击重试”；无进展（压缩/空页）停止本次加载但保留可点击重试。
+  - `components/chat-window/useChatWindowScrollAndHistory.ts` 注册详细加载结果 bridge（保留 `loadEarlier` 布尔兼容）。
+
+## [1.53.16] - 2026-12-22
+
+### Fixed
+- **Windows 打包版升级只处理生产依赖，避免无 lock 全量解析 700+ devDependencies 导致长时间卡住**：
+  - `lib/runtime-self-updater.ts` 打包发行版 `npm install` 增加 `--omit=dev --prefer-offline`（回滚同样只处理生产依赖），不再解析/安装 devDependencies；源码模式保持 `--include=dev`。
+  - npm 元数据解析阶段也显示请求速度（请求/秒），下载阶段显示包/秒与当前包名。
+
+## [1.53.15] - 2026-12-22
+
+### Fixed
+- **升级进度在服务重启后不丢失，前端自动完成刷新**：
+  - `lib/runtime-self-updater.ts` 将升级进度持久化到 `state/runtime-upgrade-progress.json`（阶段变化与 restarting/completed/error 时落盘）；服务重启后 GET 读取持久化结果，并将超过 4 秒的 `restarting` 状态自动转为 `completed`，前端据此轮询 `/api/health` 并自动刷新页面。
+  - `RuntimePackageUpgradeControl` 轮询增加兜底：升级任务运行后若 GET 恢复响应且 `upgradeProgress` 消失、`updateAvailable=false`，直接进入重启恢复轮询并刷新。
+  - 进度解析补充 `npm http cache`（cache hit）行；进入构建阶段时清空包列表 detail，避免进度详情残留。
+
+## [1.53.14] - 2026-12-22
+
+### Fixed
+- **Pi Agent / Pi Durable 一键升级增加实时进度与下载速度，并修复群晖源码模式升级失败**：
+  - 升级改为后台任务：`/api/pi-update`、`/api/durable-update` POST 立即返回 `upgradeProgress`，GET 返回当前任务进度；`RuntimePackageUpgradeControl` 每秒轮询并显示阶段（准备/解析/下载/安装/校验/构建/重启）、已获取包数/总数、包/秒速度、当前包名与最近 npm 日志。
+  - `defaultExec` 改为流式 `spawn`（Windows 通过 `cmd.exe /d /s /c npm`），实时解析 `npm http fetch GET 200` 与 `npm run build` 输出（Next.js 编译/静态页面进度）；compact 模式升级中显示“下载中 40% / 构建中 88% / 重启中…”，失败显示“升级失败·重试”并带完整错误提示。
+  - 源码模式升级执行 `npm install --include=dev`，补齐群晖容器重启后被裁剪的 devDependencies（typescript/tailwindcss/@tailwindcss/postcss 等），避免 `npm run build` 失败回滚；安装/构建超时提升至 600s，并在源码模式先 dry-run 获取待安装包总数用于真实百分比进度。
+  - 修复 `RuntimePackageUpgradeControl` 在异步返回后的完成/重启检测：`restarting` 结果自动轮询 `/api/health` 并刷新页面；历史完成状态不会触发重复 reload。
+
+## [1.53.13] - 2026-12-22
+
+### Fixed
+- **Windows 预编译发行版支持点击一键升级 Pi Agent / Pi Durable 核心**：
+  - `lib/runtime-self-updater.ts` 放宽 `inspectAwpRuntimeLayout` 的 `sdkCanUpgrade` 判定：打包发行版（如 Windows npm 全局安装）只要安装目录可写且 `node_modules/@earendil-works` 中存在 Pi 核心依赖，即允许原地升级，不再被“预编译发行版随主版本统一打包升级”拦截。
+  - 打包版升级跳过 `npm run build`（无源码树，运行时通过 `serverExternalPackages` 与 durable worker 从 `node_modules` 加载新版依赖），无 `package-lock.json` 时自动追加 `--no-package-lock`。
+  - 修复 Windows 上 `execFile("npm.cmd")` 抛 `spawn EINVAL`：统一通过 `cmd.exe /d /s /c npm ...` 调用 npm。
+  - 升级完成后在 Windows 打包版自动安排 detached 重启（等待旧进程退出并释放端口后，以原端口/主机参数重新拉起 `bin/pi-web.js`），返回 `restarting: true`，前端自动轮询健康检查并刷新页面生效。
+  - `components/NewSessionBrandHeader.tsx` 使用 `/api/pi-update` 返回的运行时 `installedVersion` 显示 Pi 当前版本，升级后版本号即时更新，不再停留在构建时注入的旧版本。
+
+## [1.53.12] - 2026-12-22
+
+### Fixed
+- **修复手机投屏画面在窄屏/视口切换时被横向拉扁变形**：
+  - `components/PhoneScreenPanel.css` 移除 `.phone-screen-frame` 与 `.phone-screen-img` 上无条件的 `height: 100%`，改为默认 `width: auto; height: auto; max-width: 100%; max-height: 100%;`，避免窄视口或标签页切换时 `max-width` 夹紧宽度而 `height: 100%` 仍强制撑满导致画面压扁。
+  - `components/PhoneScreenPanel.tsx` 新增 `ResizeObserver` 监听舞台实际可用尺寸，结合帧流元信息 `parsed.width/height` 与 `<img> onLoad` 原始宽高实时等比计算 `fitFrameStyle`（`scale = min(stageW / natW, stageH / natH)`），确保桌面/手机任意尺寸与横竖屏切换下始终 100% 等比无畸变、点击坐标像素精确。
+
+## [1.53.11] - 2026-12-22
+
+### Changed
+- **取消打开会话后自动弹出手机屏幕**：
+  - `components/AppShell.tsx` 移除 `autoOpenPhoneForRun` 及对 `activePhoneSubagent` / `PHONE_TOOL_ACTIVE_EVENT` 的自动弹窗逻辑；后续仅在用户主动点击入口按钮时打开右侧「手机」面板，不再打断会话阅读。
+  - 将手机桥接探测改为页面挂载时无条件执行（不再依赖 `piExecutionReady` / 已选会话），确保未运行会话也可直接查看并控制手机屏幕。
+
+### Added
+- **左下角新增手机投屏快捷入口（增强功能开关控制，接入默认开启）**：
+  - `components/app-shell/AppShellSidebar.tsx` 与 `app/globals.css` 在左下角「账号」与「设置」按钮之间新增 `sidebar-footer-phone-btn` 快捷按钮（`data-sidebar-phone-screen="true"`），支持一键打开/关闭右侧手机实时画面面板。
+  - `lib/native-plugin-registry-catalog.json` 注册增强功能开关 `sidebar-phone-screen-shortcut`（「底栏手机投屏快捷入口」，默认 `defaultEnabled: true`），在「设置 → 增强功能 → 快捷操作」中可随时显隐；检测到手机桥接接入后默认显示按钮。
+  - 同步更新 `tests/v1530-phone-screen-drawer.test.mjs` 与 `tests/v1538-phone-panel-and-subagent-tab.test.mjs` 回归单测。
+
+## [1.53.10] - 2026-12-22
+
+### Fixed
+- **彻底消除手机画面右上角悬浮胶囊重叠遮挡（将开关与状态点移入右栏标签栏）**：
+  - `components/PhoneScreenPanel.tsx` 与 `components/PhoneScreenPanel.css` 删除 `position: absolute` 压在画面右上角的 `.phone-screen-rail-collapsed`，新增受控 props（`controlsOpen` / `onControlsOpenChange` / `onStatusChange` / `hideInlineToggle`）；收起态画布边缘到边缘 0 遮挡，展开态右侧 `38px` 竖直工具条以 flex 兄弟并排 0 重叠。
+  - `components/AppShell.tsx` 与 `components/app-shell/AppShellRightPanelTabs.tsx` 提升手机工具条开关与状态摘要，仅在激活「手机」标签页时于右栏顶栏 `[⛶]` 按钮左侧紧邻处渲染状态圆点与竖直工具条切换开关（`data-phone-controls-toggle`），零占用画面高度且全宽度零重叠。
+- **修复「发送待确认」（`uncertain` / `unconfirmed`）已送达消息滞留与 Windows 非 Durable 会话被离线 Sidecar 误拦撤销**：
+  - `lib/composer-queue-identity.ts` 将 `selectVisibleRetainedSubmissions` 的 1:1 文本+时间窗核销状态扩展覆盖 `uncertain` 与 `unconfirmed`；`components/ComposerQueue.tsx` 命中核销时同步调用 `releasePromptSubmission` 清理过期本地备份，并在手动撤销/删除收到 `already_loaded` / `not_found` 时安全释放本地孤儿备份。
+  - `lib/rpc-manager/AgentSessionWrapper.ts` 修复 `recallQueuedMessage` 对非 Durable 会话无条件依赖离线 Sidecar 的问题：优先查本地回执状态（已送达直接返回 `already_loaded`、非 Durable 提交走本地回执撤销或返回 `not_found`），不再因离线 Sidecar 误报「无法确认 Sidecar 排队状态，未执行撤销」锁死撤销。
+  - 新增 `tests/v15310-phone-no-overlap-and-unconfirmed-reconcile.test.mjs` 综合回归单测。
+
+## [1.53.9] - 2026-12-22
+
+### Changed
+- **取消聊天区假乐观引导蓝气泡，所有排队与引导消息统一收口在队列托盘（唯一事实源）**：
+  - `components/ChatWindow.tsx` 彻底移除聊天流中渲染的假乐观引导气泡（`data-awp-optimistic-steer`、「已发送 · 等待回合切入」与旧方框「撤回」按钮），消除刷新后位置跳变与双源割裂；同时精确计算工具/子任务忙碌态 `isToolBusy`（`bashRunning` / `running_tools` / `running_command` / `activeToolResults.inProgress`）经 `ChatInput` 透传给队列托盘。
+  - `hooks/useComposerQueueBridge.ts` 的 `promote` 不再写入聊天区假蓝气泡，改为队列托盘内即时乐观升格（0ms 切为 `steer` 态、失败回滚，刷新前后与服务端 `steering` 队列完全一致）。
+  - `components/ComposerQueue.tsx`、`components/ComposerQueue.css` 与 `components/ChatInput.tsx` 不再因乐观引导隐藏托盘内未消费的 `steer` / `follow-up` 行；运行中 `steer` 行留在托盘并展示蓝色呼吸点 + 紧凑蓝色 `已引导` 微胶囊 + `[↩] [🗑]`（无 `→` 与 `...`），悬停提示按 `isToolBusy` 精准区分「需等当前工具/子任务结束后切入」与「当前步骤结束后立即切入」。
+  - 新增 `tests/v1539-unified-queue-steer.test.mjs` 回归单测。
+
+## [1.53.8] - 2026-12-22
+
+### Changed
+- **手机投屏面板重构为最大画幅 + 可一键切换的竖直右侧工具条**：
+  - `components/PhoneScreenPanel.tsx` 与 `components/PhoneScreenPanel.css` 移除顶部 36px 横向标题栏（「手机画面」「实时画面」等文字）与底部 44px 横向导航按钮栏，改为横向舞台布局并解除 `calc(100vh - 156px)` 高度限制（`height: 100%; max-height: 100%; object-fit: contain;`），释放全部纵向空间最大化展示手机竖屏画面。
+  - 默认收起控制按钮（`controlsOpen = false`，持久化至 `localStorage`），仅在右上角保留极简竖直状态点与展开开关；展开后在右侧边缘展示 `36–40px` 紧凑竖直纯图标工具条（收起开关、竖排状态/FPS、暂停/继续、刷新、返回、桌面、多任务、浮层发送文字、清理悬浮小窗），零占用纵向高度。
+- **队列状态圆点语义明确与键盘聚焦轮廓生效**：
+  - `components/ComposerQueue.tsx` 与 `components/ComposerQueue.css` 为队列状态圆点新增 `data-queue-dot-kind`（`steer` 柔和蓝色呼吸点 vs `follow-up` 排队点 vs `running` 执行点）及零裁切 Portal 胶囊悬停说明，清晰解释当前队列状态。
+  - 队列辅助按钮（`.pi-enh-queue-sort` / `.pi-enh-queue-image-badge` / `.pi-enh-queue-text`）改用 `box-shadow` inset 聚焦高亮绕开全局 `outline: none !important`，键盘 `Tab` 轮廓清晰可见。
+
+### Fixed
+- **修复点击顶栏子代理机器人图标被运行中的「手机」标签页反复抢焦点挡住**：
+  - `components/AppShell.tsx` 重构 `autoOpenPhoneForRun` 按 `runKey` 单次自动弹出，并通过 ref 读取当前标签页状态解耦 `useEffect` 依赖；当用户主动点击顶栏 `[🤖]` 切换至「子代理」标签页或其他工作标签页后，正在运行的 `phone-operator` / `phone_*` 工具事件绝不再把「手机」标签页抢回前端。
+  - 新增 `tests/v1538-phone-panel-and-subagent-tab.test.mjs` 综合回归单测。
+
+## [1.53.7] - 2026-12-21
+
+### Fixed
+- **第 3 轮收敛排雷精修（顶栏兄弟位移防漂移、跨机时钟偏斜防幽灵行复活与键盘无障碍轮廓）**：
+  - `components/app-shell/TopbarLiveWorkIndicators.tsx`：修正顶栏容器选择器为真实类名 `.ag-topbar-bar` 与 `[data-mobile-toolbar="true"]`，并在 Tooltip 展示期间为父容器增挂 `MutationObserver`，实时比对 `getBoundingClientRect()` 位移（`> 1px`），彻底消除右侧兄弟元素（Token 用量、手机/抽屉按钮）增删或宽度变化导致固定定位 Tooltip 脱锚漂移的问题，同时保持静止悬停 1.5s 零误杀。
+  - `lib/composer-queue-identity.ts`、`components/ChatWindow.tsx` 与 `components/ComposerQueue.tsx`：`DeliveredUserMessage` 新增浏览器同源观测时间戳 `clientObservedAt`（按 `sessionId` 隔离，仅对会话首次加载后实时新到达的用户消息打浏览器 `Date.now()`，不污染历史旧消息）；`claimDeliveredMessageMatch` 优先使用 `clientObservedAt` 对账并在 `ComposerQueue` 中对已核销项做单调锁定，彻底根治浏览器比群晖 NAS 时钟快 `> 500ms` 时已投递行在助手回复瞬间“复活”为幽灵行的缺陷。
+  - `components/ComposerQueue.css`：补齐 `.pi-enh-queue-sort:focus-visible`、`.pi-enh-queue-image-badge:focus-visible` 与 `.pi-enh-queue-text:focus-visible` 的清晰键盘聚焦指示器；同步调深浅色主题下 `.pi-enh-queue-stop:hover` 与溢出菜单删除确认态文字对比度。
+
+## [1.53.6] - 2026-12-21
+
+### Fixed
+- **第 2 轮对抗排雷精修（队列核销、删除确认防重叠加与顶栏位移防漂移）**：
+  - `lib/composer-queue-identity.ts` 与 `components/ChatWindow.tsx`：`DeliveredUserMessage` 新增 `hasAssistantReplyAfter` 标记；对已有回复的旧轮次消息禁止无时间戳匹配并收紧时间下界，彻底根治「先普通发送相同短句（如 `继续`）并回复完毕、5 秒内再排队发送第 2 条同文本」被误核销消失的问题，同时保留先排队后送达再回复的正常核销与尾部消息 3–5s 时钟偏斜容差。
+  - `components/ComposerQueue.tsx` 与 `components/ComposerQueue.css`：点击删除进入 `[🗑 确认]` 确认态时立即隐藏冗余悬停 Tooltip，消除双层提示与按钮展宽后 Tooltip 旧坐标右偏 +16px 问题；暗色/纯黑主题下删除确认态文字提亮为 `#f87171` 提升可读性。
+  - `components/app-shell/TopbarLiveWorkIndicators.tsx`：在 `.ag-live-work-tooltip` 展示期间通过 `ResizeObserver` 监听顶栏容器尺寸变化，快捷键折叠侧栏或外源展开面板导致按钮位移时立即关闭 Tooltip，防止旧坐标漂移。
+- **第 2 轮未读蓝点竞态闭环与底栏样式对齐**：
+  - `components/SessionSidebar.tsx`：收紧 `loadSessions` 中清除 `optimisticReadGuard` 的条件（须同时满足 `fetchStartedAt >= guard.readAt`、非在途 PATCH 且确属点击后新推进），修复点击后旧 `/api/sessions` 响应误清保护导致蓝点回闪的问题。
+  - `components/session-sidebar/useSessionSidebarPinAndRead.ts` 与 `lib/session-read-actions.ts`：休眠 >12s 补发队列 `pendingExplicitAckIdsRef` 改为带 `20s` TTL 的 `Map<string, number>`，在会话重新运行、手动标未读或出现晚于入队时刻的新完成态时主动清理并仅在后端确认成功后移出，绝不误吞新未读；新增 `pendingCodexReadResyncIdsRef` 与 `settleOptimisticRead` 代际校验修复快速「已读→未读→已读」漏发第 2 次 PATCH 与旧 PATCH 误结算；跨 Tab `storage` `newlyRead` 同步立即 settle。
+  - `app/composer.css`：清理死规则 `:has(+ .extension-status-line)` 并为 `.extension-status-shelf.has-widgets.has-runtime-status .extension-widget-triggers` 补齐右侧分隔与宽度约束。
+
+## [1.53.5] - 2026-12-21
+
+### Fixed
+- **全面排雷修复队列与顶栏 Portal Tooltip 卡死、删除二次确认可视性及移动端对齐**：
+  - `components/ComposerQueue.tsx` 与 `components/ComposerQueue.css`：清理按钮卸载/变 `disabled`/离焦及 `window.resize`/外部 `pointerdown` 时的 `.pi-enh-queue-tooltip` 残留，并补齐左缘夹紧；纯图标删除按钮首次点击进入 `.pi-enh-queue-delete-confirming` 原地展宽为带红框文字的紧凑「确认」胶囊，离焦与移动端无 hover 时一眼可辨；`sendNowRow` 顶层统一并发防重入锁。
+  - `lib/composer-queue-identity.ts`：`selectVisibleRetainedSubmissions` 改为 1:1 消费匹配，修复短时间内连续发送相同短句时第 2 条排队消息被误核销的问题。
+  - `components/app-shell/TopbarLiveWorkIndicators.tsx`、`app/live-work.css`、`lib/subagent-status-indicator.ts` 与 `components/SubagentWorkPanel.tsx`：顶栏 `.ag-live-work-tooltip` 改为实时读取 `pillModel.tooltip` 并在卸载/缩放/外部点击时彻底清理、放宽左右边缘阈值至 `160px`；修复移动端 `390px` 顶栏 `.ag-live-work-btn.is-mobile` 垂直贴顶偏移（新增 `align-self: center`）；统一 `queued` 状态映射为 `waiting` 并补齐右侧抽屉琥珀色。
+- **加固未读蓝点乐观保护多边界与渲染性能**：
+  - `lib/session-read-actions.ts`、`components/SessionSidebar.tsx` 与 `components/session-sidebar/*`：精细化 Codex 乐观已读保护（区分 `settledAt` 与短滞后窗，新发送/新活跃立即清除保护防止误吞 1–2s 快速回复）；多标签页 `BroadcastChannel` 透传 `startedAt: pollStartedAt`、跨 Tab `storage` 同步双向更新 `optimisticReadGuard`；`Recents` 跨项目点击联动清理子代理未读；休眠切回超过 12s 点击 Pi 未读会话时自动排队补发 `acknowledgeExplicitRead`。
+  - `app/composer.css`：消除底栏 `hasWidgets && hasRuntimeContent` 孤立右边框，并允许窄屏 `.composer-status-detail` 弹性收缩省略。
+  - `components/ChatWindow.tsx` 与 `components/ChatInput.tsx`：用 `useRef` 结构化对比稳定 `deliveredUserMessages` 引用消除流式每 token 高频重建；`<LazyComposerQueue>` 挂载守卫同源传入 `optimistic`、`nativeRequestIds` 与 `isReconciled`；同步修复 `components/ComposerQueue.feedback.test.mjs` 与 `tests/v1522-followup-fixes.test.mjs` 回归断言。
+
+## [1.53.4] - 2026-12-21
+
+### Changed
+- **顶栏子代理多状态入口重构为「紧凑分色计数胶囊」并统一左右状态术语**：
+  - `lib/subagent-status-indicator.ts` 新增细粒度状态模型与单一事实源文案映射（`SubagentDetailStatus` / `formatSubagentStatusLabel` / `summarizeSubagentStatuses` / `buildSubagentPillModel` / `formatSubagentPillTooltip`），统一顶栏与右侧 `SubagentWorkPanel` 的状态文案与色彩语义（`运行中` / `已失败` / `已中断` / `等待中` / `已暂停` / `已完成`），解决此前「已中断」在顶栏被误显示为「已暂停」及多状态丢失计数的问题。
+  - `components/app-shell/AppShellTopBar.tsx`、`TopbarLiveWorkIndicators.tsx` 与 `app/live-work.css` 将活跃或混合状态改版为紧凑分色计数胶囊（`.ag-subagent-pill`）：机器人图标 + 按 `运行中(蓝呼吸) > 已失败(红) > 已中断/等待/已暂停(橙) > 已完成(绿)` 排序的非零 6px 色点与等宽数字（`tabular-nums`）；全部已完成且无异常时自动降噪为低饱和度中性按钮 `[🤖 N]`（`.ag-subagent-pill.is-neutral`）。
+  - 移除按钮原生 `title` 避免双弹窗，在鼠标悬停与键盘聚焦时通过 `document.body` Portal 渲染防裁切胶囊悬浮提示（`.ag-live-work-tooltip`），展示完整分布明细（如「子代理共 2 个：已中断 1 · 已完成 1」），兼顾暗/亮主题对比度。
+  - 同步更新 `lib/subagent-status-indicator.test.mjs`、`components/SubagentWorkPanel.test.mjs` 与 `components/app-shell/TopbarLiveWorkIndicators.test.mjs` 回归单测。
+
+## [1.53.3] - 2026-12-21
+
+### Fixed
+- **修复点击未读会话时侧栏蓝色圆点延迟消失及轮询闪回**：
+  - `components/session-sidebar/SessionSidebarItemHelpers.tsx` 与 `components/SessionSidebar.tsx` 在 `handleSelectSessionFromList` 入口最先同步触发 `onImmediateMarkRead`（覆盖 `Recents`、项目分组列表、搜索结果、工作组父子会话及外部/URL 切换），不再等待会话视图预取、历史消息加载或滚动渲染后才派发已读事件，实现点击瞬间零延迟清除蓝点。
+  - `components/session-sidebar/useSessionSidebarPinAndRead.ts` 在 `markSessionsRead` 中立即写入乐观已读保护、同步调用 `markProjectCompletionRead(id)` 清理项目完成未读态、同步清除本地 `unreadSessionIds` 与 Codex `allSessions[].unread` 并异步同步服务端已读确认。
+  - `lib/session-read-actions.ts` 新增单调乐观已读保护（`recordOptimisticRead` / `clearOptimisticRead` / `reconcileServerUnreadWithOptimisticReads`，TTL `8000ms`），在 `loadSessions`（`/api/sessions`）与 `accept`（`/api/agent/running`）中拦截点击前发起的在途旧快照与短缓存滞后，杜绝蓝点闪回；当服务端确认已读、会话重新运行、收到新后台完成或手动「标记未读」时立即释放保护，确保后续新回复仍正常提示未读。
+  - 补充 `lib/session-read-actions.test.mjs` 回归单测覆盖乐观已读保护与点击同步清除路径。
+
+## [1.53.2] - 2026-12-21
+
+### Changed
+- **队列行内操作按钮纯图标化 + 参考图风格图标与零裁切胶囊悬浮提示**：
+  - `components/ComposerQueue.tsx` 与 `components/ComposerQueue.css` 将队列行内所有操作按钮（`引导`、`撤销`、`立即发送`、`停止`、`删除`）常态统一为 `26×26` 圆形纯图标按钮（统一 `15×15` / `1.75px` 描边，`引导` 与 `立即发送` 采用简洁水平右箭头 `→`，`撤销` 采用向左回退弯箭头 `↩`，`删除` 为双竖纹垃圾桶轮廓，`停止` 为圆角方块），常态不再占用行内文字空间；`删除` 首次点击原地确认态（`.pi-enh-queue-delete-confirming`）与 `...` 溢出菜单项仍保留清晰提示。
+  - 按钮保留 `aria-label` 并移除原生 `title` 避免双弹窗重叠；鼠标 `:hover` 与键盘 `:focus-visible` 时通过 `createPortal(..., document.body)` 渲染胶囊圆角悬浮提示（`.pi-enh-queue-tooltip`，近右缘自动右对齐），彻底规避队列列表 `overflow-y: auto` 对首行顶部的裁切，兼顾暗/亮双主题对比度。
+- **全站运行中计时与耗时徽章替换彩色秒表 Emoji 为单色 SVG 秒表图标**：
+  - 新增共享单色 SVG 秒表图标组件 `components/StopwatchIcon.tsx` 与 DOM 工具 `lib/stopwatch-icon.ts`（`14×14`、`viewBox="0 0 16 16"`、`stroke="currentColor"`、`data-pi-stopwatch-icon="true"`），统一替换 `NativeLiveStopwatch`（`运行中 ...`）、`NativeTurnDuration`、`ProcessDetailsGroup` 与 DOM 兜底计时器中的彩色 `⏱` Emoji；暗色主题呈清晰纯白，亮色主题自动适配深炭黑。
+  - 同步更新队列与计时器相关回归单测。
+
+## [1.53.1] - 2026-12-21
+
+### Changed
+- **底栏去冗余与临时替换切换（Slot Switching）**：
+  - `lib/composer-status-bar.ts` 移除已在输入框上方展示的常规运行态与生成速度（`stopping` / `running-tools` / `running-command` / `waiting-followup` / `waiting-model` / `streaming` / `running`），底栏仅保留同步/临时系统状态（`offline-error`、`syncing`、`retrying`、`compacting`、`queue-sync`、`model-switching`、`waiting-input`）与轻量临时通知。
+  - `components/ExtensionStatusBar.tsx` 在同步状态或轻量通知出现时暂时隐藏常规扩展状态行（如 `LSP`），状态结束或通知消失后自动切回；新增 `isSessionRunning` 属性，会话空闲时过滤过时 `Elapsed` 计时器。
+- **排队消息交互全面理顺（恢复引导、按钮直出与状态分治）**：
+  - 新增纯逻辑模块 `lib/composer-queue-actions.ts` 统一队列行操作规则：流式运行中的 `follow-up` 排队行恢复「引导」（`promote`）按钮，行内直接展示「引导 / 撤销 / 删除」3 个按钮；`steer` 排队行直出「撤销 / 删除」2 个按钮；操作数 `<= 3` 时全部行内直出，不再渲染多余的 `...` 菜单（超过 3 项时通过 `splitQueueRowActions` 自动拆分溢出菜单）。
+  - 正在运行的队列行仅显示「停止」（调用会话中止），行内与菜单均不提供撤销或删除且行文本不可点击；会话空闲时滞留的排队行切换为安静的「待发送」标记并提供「立即发送 / 撤销 / 删除」行内操作。
+
+### Fixed
+- **修复队列「撤销」按钮图标与无 `requestId` 已送达消息滞留**：
+  - `components/ComposerQueue.tsx` 新增向左回退弯箭头 `undo`、圆角方块 `stop` 与向上发送 `send` 图标，撤销按钮改用弯箭头图标替代原先误导性的铅笔图标。
+  - `lib/composer-queue-identity.ts` 支持通过 `deliveredUserMessages` 按归一化文本与时间窗（`timestamp >= createdAt - 5000`）自动核销缺少 `requestId` 的已送达 retained backup 消息，消除空闲会话底部残留队列行。
+  - 新增 `tests/v1531-queue-ux-and-idle-cleanup.test.mjs` 综合回归单测。
+
+## [1.53.0] - 2026-12-21
+
+### Added
+- **右侧抽屉内置「手机实时画面与交互控制」面板（自动识别唤起 + 网页内直接人工接管）**：
+  - 新增服务端安全代理路由 `/api/phone-screen/status`、`/api/phone-screen/stream`（SSE 变化驱动实时帧流）与 `/api/phone-screen/action`（`tap`/`swipe`/`drag`/`key`/`text`/`dismiss_floating`），通过 `lib/phone-screen-bridge.ts` 自动读取环境变量或 `mcp.json` 中的 `scrcpy-dive` 配置，Bearer Token 严格留在服务端零前端暴露，并限制仅允许 loopback / 内网地址防 SSRF。
+  - 右侧工作抽屉新增「手机」Tab（`PHONE_SCREEN_WORK_TAB_ID`）与 `components/PhoneScreenPanel.tsx`：自适应竖屏居中显示，支持鼠标左键点按、长按、拖拽滑块（闲鱼/淘宝滑块验证可直接在网页右侧拖动完成）、滚轮上下滑，底部提供「返回 / 桌面 / 多任务 / 发送文字 / 清理悬浮小窗」快捷控制条，并实时显示当前前台 App 与 AI 触控落点涟漪。
+  - 当会话启动 `phone-operator` 子代理或调用任意 `phone_*` / `scrcpy_*` 工具时自动在右侧抽屉打开「手机」Tab（手动关闭后同次任务内不反复打扰）；手机桥接可用时顶栏同步展示紧凑手机开关按钮，不可用时自动隐藏零占位。
+  - 新增 `tests/v1530-phone-screen-drawer.test.mjs` 回归单测与契约断言。
+
+## [1.52.43] - 2026-12-21
+
+### Changed
+- **输入框底部统一动态状态与通知栏（移除遮挡输入框的同步浮标）**：
+  - 移除原先固定悬浮在输入框左上角、容易遮挡正文输入的 `HistorySyncCapsule`（`正在同步最新内容…`）及 `app/enhancements.css` 中失效的 `position: fixed` 覆盖规则，并将同步失败提示一并收敛至输入框下方的统一状态栏。
+  - 新增 `lib/composer-status-bar.ts` 状态解析与轻量通知路由，在 `components/ExtensionStatusBar.tsx` 中复用原有 36px 底部状态槽（无扩展状态时与输入框左右对齐、零高度抖动；存在 `LSP`/扩展组件时无缝融合在同一底栏），按优先级动态切换：同步失败（含内联「重试」）、正在同步最新内容、上游自动重试、压缩上下文（含「取消」）、排队消息核对、切换模型、停止/工具执行/命令执行/等待模型/实时生成（含 `tok/s` 速率）、等待确认输入。
+  - 轻量单行非错误通知（`info`/`success`/`internal-quiet` 且无恢复操作）路由至底栏右侧微胶囊（支持悬停暂停自动消失、去重计数 `×N` 与一键关闭），可操作错误与恢复指引仍保留在右上角 `NoticeShelf`。
+  - 新增 `tests/v15243-composer-status-bar.test.mjs` 回归单测与契约断言。
+
+## [1.52.42] - 2026-12-21
+
+### Fixed
+- **修复新建会话标题闪现「待核实的提交」及顶栏滞留「新会话」**：
+  - `components/app-shell/useAppShellSessionLists.ts`：`retained:<sessionId>` 不再硬编码 `name: "待核实的提交"`，改为使用压缩换行后的首句消息预览作为 `firstMessage`（`name: previewTitle ? undefined : "新会话"`），让侧栏从发送第 1 帧起直接显示预览标题直至自动命名完成；同时使用 `isUsableSessionPreview()` 避免空记录 `"(no messages)"` 被误判为已有服务端历史。
+  - `components/session-catalog-helpers.ts` 与 `components/AppShell.tsx`：新增 `isUsableSessionPreview()`，`mergeCatalogRow()` 与 `hydrateSelectedSession()` 在早到响应仅含空串或 `"(no messages)"` 时保留本地已有的首句预览 `firstMessage`；`handleSessionCreated()` 同步过滤 `"(no messages)"`。
+  - `components/SessionSidebar.tsx`：当 `displayFirstMessage === title` 时不再重复拼接悬停 `title` 提示。
+  - 新增 `tests/v15242-session-title-preview.test.mjs` 回归单测与契约断言。
+
+## [1.52.41] - 2026-12-21
+
+### Fixed
+- **修复顶栏子代理「运行中」数字误显总数的问题**：`components/app-shell/AppShellTopBar.tsx` 原先将总计数量 `subagentIndicator?.count` 与最高优先级状态 `subagentIndicator?.state` 配对传给 `TopbarLiveWorkIndicators`，导致 1 个运行中 + 1 个已完成时顶栏误显示为「运行中 2」（`aria-label` 也误报「2 个运行中」）；现改为读取匹配当前展示状态的计数 `subagentIndicator?.counts?.[liveSubagentState] ?? 0`（1 个运行中仅显示「运行中」、提示「子代理 · 1 个运行中」，2 个及以上运行中显示对应运行数，全部完成时仍显示已完成总数），并补充契约与渲染单测。
+
+## [1.52.40] - 2026-12-21
+
+### Fixed
+- **修复部署后频繁弹出 `Loading chunk ... failed` 白屏/报错框**：将既有 `lib/chunk-load-recovery.ts`（`isChunkLoadError` + 15 秒 `sessionStorage` 冷却防循环保护）接入 `app/error.tsx`、新增 `app/global-error.tsx` 与 `components/ChunkLoadRecoveryListener.tsx`（挂载于 `app/layout.tsx`），在渲染边界、根布局与动态 `import()` 失败时自动单次刷新加载新版本，并在冷却期内展示友好提示。
+- **修复会话导航（ChatMinimap）在单轮/已加载完成会话上显示「加载失败，点击重试」**：`hooks/useNavigationIndex.ts` 对普通 Pi 会话直接跳过服务端 `/navigation` 探测（消除无效请求与瞬断误报），对 `codex:`/`acp:` 增加 `cache: "no-store"` 与 1 次瞬断自动重试；`ChatMinimap.tsx` 在 `!historyState.hasEarlierMessages` 时自动清除陈旧 `loadError` 并在 `res === false` 前复核真实分页状态。
+- **消除 `/mcp reload` 弹出「Pi Web 增强自检失败；请查看守护日志」**：外部 `pi-web-enhancement-guardian.cjs`（Windows 与群晖双端同步）新增 `/app` 路径识别并适配 `retired: true && runtimeMode: "native-ts"`（不再要求已退役的 `/pi-web-enhancements.js`）；同步 Windows `pi-web-enhancement-self-heal.ts` 为静默诊断模式。
+
+## [1.52.39] - 2026-12-21
+
+### Fixed
+- **修复 Durable Sidecar 队列撤销误杀当前会话（严重缺陷）**：`bin/awp-durable-worker.mjs` `/abort` 原先在 `abortSubmission()` 后仍无条件调用 `conv.abort()`，且把 `already_placed`/`settled` 误判为 `aborted: true`；现新增 `submissionOnly: true` 严格仅撤销 queued 提交并仅在 `submissionResult === "aborted"` 时返回成功，不再广播整会话 `abort` 事件。`AgentSessionWrapper.recallPendingPrompt()` 透传 `submissionOnly: true`，且在 `getSubmissionStatus()` 异常时 fail-closed 返回 `uncertain`，避免误撤仍在飞的 Sidecar 消息。
+- **修复侧栏带标签会话行仍停留在 60px 的遗漏**：`app/enhancements.css` 中 `.pi-enh-session-row-host[data-pi-enh-has-tags="true"]` 从 `60px !important` 同步缩至 `53px !important`（约 88.3%，内边距 `4px`、标签行上间距 `3px`），与虚拟列表 `32 + 21 = 53` 完全一致；更新 `components/SessionSidebar.bootstrap.test.mjs` 与 `tests/v15238-session-row-height.test.mjs`。
+- **修复引导后消息短暂回弹进队列与撤销闪回**：`lib/optimistic-steer-store.ts` 在 `reconcileOptimisticSteers()` 命中文本兜底并清理乐观气泡时记录已核销 `requestId`，防止 `deliveredRequestIds` 刷新前 `retainedSubmissions` 再次回弹到队列条；`ComposerQueue.undoBackupEntry()` 成功后同步标记 `markQueueIdentityRecalled()` 避免旧快照闪回；队列等待呼吸点增加柔和扩散环以贴近子代理运行态。
+- **清理冗余代码**：移除 `components/message/tool-row-summary.ts` 中重复的 `statsFromUnifiedDiff` 兜底分支。
+
+## [1.52.38] - 2026-12-21
+
+### Changed
+- **侧栏会话行高度缩小到约 88%**：原生会话行基线高度 `36px → 32px`、带标签额外高度 `24px → 21px`（总高 `60px → 53px`，虚拟列表/元数据引擎同步更新）；同步调整增强插件会话行高度 `54px → 48px`、带标签 `72px → 63px`（额外 `18px → 15px`），侧栏列表更紧凑。
+
+### Tests
+- 新增 `tests/v15238-session-row-height.test.mjs` 校验原生与元数据引擎的会话行高度常量保持一致（32px / 额外 21px）。
+
+## [1.52.37] - 2026-12-21
+
+### Fixed
+- **排队消息交互升级（去掉「引导」+ 处理态 + 可撤销）**：ComposerQueue 移除排队行的「引导」按钮与文案，改为轻量“等待 agent 处理中”呼吸状态动画（支持 `prefers-reduced-motion`）；未加载运行的排队消息可「撤销」回填草稿，已加载/运行中的消息拒绝撤销。
+- **消除引导后的重复「等待队列确认」行**：optimistic steer 与本地 pending submission 同源时按 `requestId`/token/同源文本立即从队列展示中过滤，无需等待下一次队列签名刷新；`accepted`/`sending` 等 pending/backup 行不再锁死整行操作。
+- **durable Sidecar 队列身份与撤销**：活跃 Sidecar 的 follow-up 透传原 `requestId` 并清理已提升的旧队列项；新增 `recall_pending_prompt` RPC（严格绑定会话与 requestId，仅允许撤销仍处于 queued 尚未 placed/运行的消息，Sidecar 仅在 queued 状态调用 `abortSubmission`）。
+- **修复旧版协作锁永不过期**：对缺少 `expiresAt` 的历史 v1 held/handoff 锁按 `acquiredAt/createdAt + 默认 TTL` 判定过期，`reapExpiredLeases()`/运行时过期检测/交接消费前校验统一兜底，避免跨月占用阻塞后续会话。
+
+### Tests
+- 更新 `components/ComposerQueue.test.mjs`、`tests/v1522-followup-fixes.test.mjs`；新增 `components/ComposerQueue.queue-ux.test.mjs`、`lib/composer-queue-identity.ts` 相关测试与协作锁旧租约测试（`lib/collaboration-store.test.mjs`、`lib/collaboration-runtime.test.mjs`）。
+- 队列/聊天输入相关测试 114 项通过；协作锁相关 36 项通过；`tsc --noEmit` 与版本同步检查通过。
+
+## [1.52.36] - 2026-12-21
+
+### Changed
+- **聊天工具过程记录改为 Antigravity 风格紧凑单行**：`ToolCallBlock` 在过程组与独立消息中统一显示小状态图标、人类可读动作摘要（如「运行命令 npm test」「读取 foo.ts」「编辑 screen-state.ts +53 -1」「执行子任务 …」）、右侧状态/耗时/展开箭头；命令首行截断并遮蔽常见密钥/令牌，编辑/写入/补丁从 diff 或输入推导 `+N -M` 统计，异常或缺失输入安全兜底，不再默认堆砌大号「运行命令 · 成功 · 查看技术详情」卡片。
+- **技术详情默认折叠且展开后子滚动**：单条工具参数/输出/diff 默认收起，展开容器限制 `min(30vh, 320px)`（移动端更小）并 `overflow-y: auto`、`overscrollBehavior: contain`；过程组展开容器限制 `min(44vh, 460px)`（移动端更小）同样内部滚动，避免把聊天页撑成超长页面。
+- **保留既有交互与可见性**：web 插件卡片、等待回答时的展开、结果图片始终可见、子代理打开会话按钮（保持行内）、错误红色提示、自动折叠偏好、过程组摘要/成本/缓存命中/commentary/流式 thinking 均保持兼容。
+
+### Tests
+- 新增 `components/message/tool-row-summary.test.mjs` 覆盖命令/读取/搜索/编辑/写入/补丁/子任务摘要、diff 与输入统计、密钥遮蔽、长文本截断及异常输入兜底。
+- 更新 `components/MessageView.test.mjs` 覆盖紧凑行默认折叠、展开详情与过程组的固定最大高度子滚动样式、编辑统计、失败状态与子代理描述展示。
+
+## [1.52.35] - 2026-12-21
+
+### Fixed
+- **子代理工作面板保持全量列表**：`scopedSubagentsForSession` 改为只要选中会话属于当前会话族（主会话或任一子代理），就按 `family.root.id` 祖先校验返回该主会话下全部合法子代理；点击查看某个子代理时右侧列表不再只剩当前这一个，当前卡片高亮「当前会话」，跨族伪造条目仍被过滤。
+- **子代理视图按 Esc 直接返回主会话**：`ChatWindow` 在 Pi 子代理视图挂载 `document` capture 阶段 Escape 监听，按 Esc 调用 `onReturnToParent` 回到父会话并保留右侧子代理面板；同时阻止右侧面板的全局 Escape 关闭逻辑与全局 abort 快捷键误触发。尊重 IME 组字、`defaultPrevented`、修饰键以及模态/菜单/查找栏/引用工具条等已有 Escape 消费者。
+
+### Tests
+- 更新 `lib/subagent-scope.test.mjs`：任一族成员选中均返回全部同族子代理，保留 forged/unrelated 过滤断言。
+- 新增 `components/ChatWindow.subagent-escape.test.mjs` 与 `components/chat-window/subagent-escape.ts` 单元测试覆盖 Esc 返回条件、遮罩保护、阻止面板关闭与监听清理。
+
+## [1.52.34] - 2026-12-21
+
+### Fixed
+- **修复 Windows 本机 Pi 会话偶发 React #185（Maximum update depth exceeded）**：`SessionSidebar` 的跨系统 cwd 清理守卫在 Windows 服务器上也会清空合法的 `D:\...` 工作目录，随后自动选项目又设回，形成 `selectedCwd` 的 `null ↔ D:\...` 循环并触发 `/api/worktrees` 连续请求 26 次直至页面崩溃。现仅在非 Windows 服务器（`process.platform !== "win32"`）启用该清理，并由 `AppShellSidebar` 透传 `serverPlatform`。
+- **Windows 本机引擎 cwd 记忆同步放行**：`useAppShellExecutionEngine` 的 Pi/ACP 本地路径守卫在 Windows 服务器上保留 Windows 盘符路径，不再在切换引擎时误丢弃合法工作目录。
+
+### Tests
+- 新增 `tests/v15234-windows-cwd-guard.test.mjs`，防止 Windows 服务器再次误清空盘符 cwd 或遗漏平台透传。
+- 扩充 `tests/v15222-engine-cwd-isolation.test.mjs`：`platform: "win32"` 下 Pi 与本地 ACP 允许 Windows 盘符路径。
+
+## [1.52.33] - 2026-12-21
+
+### Changed
+- **执行引擎状态秒开**：`probeAcpEnvironment(false)` 复用服务端缓存的环境状态（已认证 5 分钟、未认证 60 秒、错误 15 秒），过期时先返回旧值并在后台单飞刷新；点击「重新检测」或保存配置/登录/登出仍强制实时探测。缓存按 ACP 配置与 `agy` 二进制指纹（mtime/size）校验，配置或 CLI 更新自动失效。
+- **AGY CLI 版本读取缓存**：`readInstalledAcpCliVersion` 按二进制指纹缓存 `--version` 结果 5 分钟，避免每次请求重复拉起 `agy`；重置发现缓存或 CLI 更新后失效。
+
+### Tests
+- 新增 `lib/execution-engines/acp-environment-cache.test.mjs`，验证非强制探测命中缓存、强制检测绕过缓存、重置缓存与配置变更失效、CLI 版本探测不重复拉起。
+
+## [1.52.32] - 2026-12-21
+
+### Fixed
+- **中文输入法组词时引用内容不再变白**：移除输入框组词态将 textarea 文字恢复正文色并隐藏镜像层的覆盖规则；组词期间继续由同步镜像层渲染蓝色引用 token，正在输入的正文仍随 textarea 实时可见。
+- **插入引用后自动保留一个空格**：引用 token 插入到输入框时，末尾自动补一个空格（后文已有空白则不重复），光标落在空格之后，接着打字不再紧贴引用预览。
+
+### Tests
+- 新增 `tests/v15232-quote-composing-color.test.mjs`，防止组词态覆盖引用配色/隐藏镜像层回归。
+
+## [1.52.31] - 2026-12-21
+
+### Changed
+- **子代理胶囊改为中性灰白机器人图标 + 语义边框**：顶栏与子代理面板中的 `Lucide bot` 图标、文字和数量统一改为克制的灰白色（深色 `rgba(226,229,236,0.78)` / 浅色 `rgba(30,34,45,0.74)`），不再染成高亮绿/红/黄/蓝；运行状态仅由外圈语义色边框、微弱底色与 6px 圆点区分。
+
+### Tests
+- 更新 `components/app-shell/TopbarLiveWorkIndicators.test.mjs` 断言图标保持中性灰白、无高亮绿/蓝文字覆盖。
+
+## [1.52.30] - 2026-12-21
+
+### Changed
+- **子代理 Logo 升级为 Lucide `bot`（T3 Code 默认同款，ISC）**：替换原手绘机器人图标，统一用于顶栏与子代理工作面板。
+- **子代理四态状态升级为方案 D 轻语义胶囊**：采用低饱和语义色底/描边 + 6px 状态圆点（`running` 蓝色呼吸脉冲、`paused` 琥珀静态、`failed` 珊瑚红静态、`completed` 翠绿静态）+ 桌面文字状态标签 + 数量；手机窄屏自动隐藏文字保持紧凑，并兼容 `prefers-reduced-motion` 与深浅色主题。
+
+### Tests
+- 更新 `components/app-shell/TopbarLiveWorkIndicators.test.mjs` 断言 `Lucide bot` 路径、`dot` 变体、语义胶囊类与文字标签。
+
+## [1.52.29] - 2026-12-21
+
+### Fixed
+- **构建/发布互斥与版本幂等**：`scripts/awp-checked-build.sh` 新增共享 `.awp-build.lock` 独占锁并默认 `AWP_WEBPACK_CACHE_DIR=/tmp/awp-webpack-cache`；`scripts/deploy-synology-instance.sh` 新增端口级 `flock` 互斥、构建锁校验、`--expected-build-id`、`--notice-seconds`，以及同版本同 `BUILD_ID` 健康运行时幂等退出 `0`（`DEPLOY_ALREADY_UP_TO_DATE`）。
+- **统一空闲发布守护脚本**：新增 `scripts/awp-idle-deploy.sh`，强制单实例 `flock` 防止多会话并行抢跑。
+- **重启前状态广播**：发布重启前写入 `state/deploy-pending.json` 并通过 `GET /api/health` 只读透出 `deployPending`，完成后由 `trap` 自动清理。
+
+### Tests
+- 新增 `scripts/awp-deploy-guards.test.mjs`（4 项守卫与语法校验）。
+
+## [1.52.28] - 2026-12-21
+
+### Fixed
+- **修复新会话发送遇重启/404 时卡在「待核实的提交 / 未生成服务端会话」**：当提交已被服务端拒绝（`404` / `prompt_rejected`）且原文已退回输入框后，自动将草稿无损迁移至新的未发送会话并退出失效的临时会话视图，不再显示截断的 160 字幽灵卡片和无效「重试加载」按钮。
+- **空待核实卡片自动恢复**：刷新或切回已无本地待核实记录（`items.length === 0` 且 `Session not found`）的临时会话时，自动回到新会话并保留草稿；手动兜底按钮同步改为「回到新会话」。
+
+### Tests
+- 在 `lib/prompt-submissions.test.mjs` 新增两项回归：`404 prompt_rejected` 与 `rejected` 回执在本地待核实会话上释放后自动触发 `onPendingSessionRejected`。
+
+## [1.52.27] - 2026-12-21
+
+### Added
+- **图片预览底部工具栏新增「复制」按钮**：位于「下载」旁，点击将当前图片转换为 PNG 并写入系统剪贴板，成功后提示「已复制图片到剪贴板。」；浏览器不支持剪贴板写入、非安全上下文或图片转换失败时给出明确提示（仍可使用下载 / 添加到对话）。
+
+### Tests
+- 新增 `components/NativeReadonlyImageGallery.test.mjs`：复制按钮位置、剪贴板写入、PNG 转换与错误提示回归。
+
+## [1.52.26] - 2026-12-21
+
+### Fixed
+- **顶栏 Token/金额不再被遮挡或裁切**：桌面顶栏统计容器保持固有宽度（`flex: 0 0 auto`），长标题与窄窗口由标题（`flex: 0 4 auto`）吸收宽度压力；Token 文本在极端受限时优先省略、金额保持完整，与「更多操作 ⋮」恢复间距；清理顶栏统计旧 `!important` 覆写。
+- **子代理只在关联会话中查看与显示**：`SubagentWorkPanel` 移除原始工具输出（CSS/HTTP 响应头等）与轮询，点击子代理卡片直接以正常会话视图打开（`ChatWindow` 消息气泡、执行摘要、输入框、返回主对话、中止）；`scopedSubagentsForSession` 严格限制子代理仅在自身/父/祖先会话可见可打开，无关会话自动关闭子代理页签且不显示顶部子代理状态。
+- **顶栏子代理状态改为四态 SVG 小动画**：移除旋转圆环 `.ag-live-work-ring`，新增 `SubagentStatusGlyph`：running 三柱脉冲、paused 双柱呼吸、failed 抖动叉、completed 对勾描边；支持 `prefers-reduced-motion` 与 aria 标签，多子代理按 running > failed > paused > completed 汇总。
+
+### Tests
+- 新增 `lib/subagent-scope.test.mjs`、`lib/subagent-status-indicator.test.mjs`、`components/SubagentWorkPanel.test.mjs`，更新 `components/app-shell/TopbarLiveWorkIndicators.test.mjs` 等子代理作用域与四态断言。
+- 更新 `components/SessionUsageSummary.test.mjs`、`components/pi-qa-fixes-14814.test.mjs`：顶栏固有宽度、Token 省略、金额优先回归。
+
+## [1.52.25] - 2026-12-21
+
+### Fixed
+- **修复中文输入法组字时按回车变成换行 / 发送失败**：桌面端输入法组字期间按 Enter 只确认候选并阻止 textarea 默认换行；空格/鼠标选词或按键释放后立即重新按 Enter 可正常发送，不再被 100ms 组合宽限窗口吞掉或留下多余换行。
+- **修正桌面触屏 / 二合一设备被误判为手机端**：`isMobileEnvironment` 统一共享判定，Windows / macOS / Linux 桌面平台与 `userAgentData` 桌面信号优先于粗指针兜底，避免 Windows 触屏本或平板模式按 Enter 被当作手机换行；iPadOS 桌面 UA 与 Android 桌面版网站仍正确识别为移动端。
+
+### Changed
+- **新会话输入框上方工具条紧凑重排**：将执行器、工作区、复制其他引擎草稿 3 个独立胶囊合并为单一 26px 紧凑胶囊组（按钮高度 22px、间距 1px、总宽 161px → 108px，约 -33%）；其他执行器没有草稿时隐藏永远置灰的复制按钮，仅在可复制时出现。
+
+### Tests
+- 扩充 `components/ChatInput.test.mjs`：IME 组字按 Enter 阻止换行、组字后新按 Enter 正常发送回归。
+- 扩充 `lib/native-composer-enhancements.test.mjs`：Windows 触屏 / 二合一桌面优先、Android 桌面版网站、iPadOS 桌面 UA 判定回归。
+- 更新 `components/composer-engine-draft-copy.test.mjs`：紧凑工具条尺寸与禁用复制按钮隐藏断言。
+
+## [1.52.24] - 2026-12-21
+
+### Changed
+- **会话打开更快（整合上游 Pi Web v0.23.0 性能改进）**：
+  - 打开已缓存但落后于会话最新活动的会话时，先以 `force` 重读最新窗口并替换缓存，再切换并只渲染一次最新消息，避免先渲染旧窗口、再因强制读取结果二次渲染；重读沿用原有 200ms 等待上限，慢或失败时仍直接打开旧缓存。
+  - 启动或注册实时会话时立即释放同一会话文件的只读预览 SessionManager 缓存，避免只读预览与可写会话副本并存占用内存，同时保留其他会话缓存与在途读者快照。
+
+### Tests
+- 扩充 `lib/session-view-prefetch.test.mjs`：缓存过期判定、过期重读后一次切换、慢/失败回退、同 revision 保留窗口与并发重读测试。
+- 扩充 `lib/rpc-manager-lifecycle.test.mjs`：启动实时会话释放只读预览缓存且不驱逐其他会话的回归测试。
+
 ## [1.52.23] - 2026-12-21
 
 ### Fixed

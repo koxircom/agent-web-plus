@@ -2,26 +2,31 @@
    Agent Web Plus Native Composer Layout (Pure Static CSS - Single Source of Truth)
    ========================================================================== */
 
-/* 新会话底部输入框上方极简上下文胶囊（呼应 Antigravity 工作区提示行） */
+/* 新会话底部输入框上方极简上下文工具条（单一紧凑胶囊组） */
 .chat-new-session-context-bar {
-  display: flex;
-  flex-wrap: wrap;
+  display: inline-flex;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
+  gap: 1px;
+  height: 26px;
   max-width: 100%;
   margin: 0;
-  padding: 0;
+  padding: 1px;
+  border: 1px solid color-mix(in srgb, var(--ow-border, var(--border)) 72%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ow-card-subtle, var(--bg-panel)) 55%, transparent);
   box-sizing: border-box;
 }
 .chat-new-session-context-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 0;
+  height: 22px;
   max-width: 100%;
-  padding: 2px 9px;
+  padding: 0;
+  border: 0;
   border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--ow-border, var(--border)) 80%, transparent);
-  background: color-mix(in srgb, var(--ow-card-subtle, var(--bg-panel)) 72%, transparent);
+  background: transparent;
   color: var(--text-muted);
   font-size: 11px;
   line-height: 1.5;
@@ -46,20 +51,21 @@
 }
 .chat-new-session-context-chip.is-interactive .model-selector > button {
   --model-selector-label-flex: 0 1 auto;
-  --model-selector-height: 24px;
+  --model-selector-height: 22px;
   --model-selector-padding-block: 0px;
-  --model-selector-padding-start: 9px;
-  --model-selector-padding-end: 9px;
+  --model-selector-padding-start: 7px;
+  --model-selector-padding-end: 7px;
   --model-selector-radius: 999px;
-  height: 24px;
-  min-height: 24px;
-  padding: 0 9px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0 7px;
   border-radius: 999px;
   font-size: 11px;
   line-height: 1.5;
-  gap: 5px;
+  gap: 4px;
   color: var(--text-muted);
   box-sizing: border-box;
+  transition: background 0.12s, color 0.12s;
 }
 .chat-new-session-context-chip[data-pi-composer-engine-picker="true"] .model-selector > button {
   --model-selector-padding-block: 0px;
@@ -67,9 +73,10 @@
   --model-selector-padding-end: 0px;
   --model-selector-color: var(--pi-brand-fg, var(--text));
   --model-selector-radius: 999px;
-  width: 32px;
-  height: 24px;
-  min-height: 24px;
+  width: 26px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
   justify-content: center;
   gap: 0;
 }
@@ -84,9 +91,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 24px;
-  min-height: 24px;
+  width: 24px;
+  height: 22px;
+  min-height: 22px;
   padding: 0;
   margin: 0;
   border: none;
@@ -150,7 +157,7 @@
 }
 @media (max-width: 640px) {
   .chat-new-session-context-bar {
-    padding: 0;
+    gap: 1px;
   }
 }
 
@@ -1231,11 +1238,279 @@ html[data-theme="pine"] .chat-composer-resizer.chat-composer-resizing .chat-comp
   flex-shrink: 0;
 }
 
-/* 无状态时保留原有 36px 槽；实际标题由 React 的 shelf 独占。 */
+/* 无状态时保留原有 36px 槽；运行时状态与轻量通知复用同一底栏，零高度抖动。 */
 .chat-composer-footer .chat-composer-status-slot {
   height: 36px;
   flex-shrink: 0;
   display: block;
+}
+
+.chat-composer-footer .chat-composer-status-slot.has-runtime-status {
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.composer-status-bar-inner {
+  width: 100%;
+  max-width: var(--pi-composer-max-width, 820px);
+  height: 100%;
+  margin: 0 auto;
+  padding: 0 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.composer-runtime-status,
+.composer-status-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-muted);
+  animation: composer-status-enter 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.composer-runtime-status {
+  flex: 1 1 auto;
+}
+
+.composer-status-notice {
+  flex: 0 1 auto;
+  max-width: min(100%, 440px);
+  padding: 2px 4px 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-hover, var(--bg-panel)) 72%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+  color: var(--text);
+  transition: opacity 160ms ease, background 120ms ease, border-color 120ms ease;
+}
+
+.composer-status-notice.has-leading-status {
+  margin-left: auto;
+}
+
+.composer-status-notice.is-exiting {
+  opacity: 0;
+}
+
+.composer-status-notice.is-success {
+  border-color: color-mix(in srgb, #10b981 30%, var(--border));
+}
+
+.composer-status-notice.is-warning {
+  border-color: color-mix(in srgb, #d97706 34%, var(--border));
+}
+
+.composer-status-notice.is-info {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+}
+
+.composer-runtime-status.is-warning {
+  color: color-mix(in srgb, #d97706 78%, var(--text));
+}
+
+.composer-runtime-status.is-error {
+  color: color-mix(in srgb, #ef4444 82%, var(--text));
+}
+
+.composer-status-spinner {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1.75px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-top-color: currentColor;
+  animation: composer-status-spin 720ms linear infinite;
+}
+
+.composer-runtime-status.is-syncing .composer-status-spinner {
+  border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-top-color: var(--accent);
+}
+
+.composer-status-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.composer-runtime-status.is-running .composer-status-dot,
+.composer-status-notice.is-success .composer-status-dot {
+  background: #10b981;
+}
+
+.composer-runtime-status.is-warning .composer-status-dot,
+.composer-status-notice.is-warning .composer-status-dot {
+  background: #d97706;
+}
+
+.composer-runtime-status.is-error .composer-status-dot {
+  background: #ef4444;
+}
+
+.composer-runtime-status.is-pulsing .composer-status-dot {
+  animation: composer-status-pulse 1.6s ease-in-out infinite;
+}
+
+.composer-status-label,
+.composer-status-notice-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-status-label {
+  font-weight: 450;
+}
+
+.composer-status-detail {
+  flex-shrink: 1;
+  min-width: 0;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim, var(--text-muted));
+  font-variant-numeric: tabular-nums;
+}
+
+.composer-status-detail::before {
+  content: "·";
+  margin-right: 6px;
+  opacity: 0.6;
+}
+
+.composer-status-action {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.composer-status-action:hover {
+  background: var(--bg-hover);
+  border-color: color-mix(in srgb, var(--text) 24%, var(--border));
+}
+
+.composer-status-notice-count {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.composer-status-notice-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-dim, var(--text-muted));
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.composer-status-notice-dismiss:hover {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+  color: var(--text);
+}
+
+/* Integrated single-row layout when Pi extension status/widgets are also active */
+.extension-status-shelf.has-runtime-status {
+  align-items: center;
+}
+
+.extension-status-shelf.has-widgets.has-runtime-status .extension-widget-triggers {
+  flex: 0 0 auto;
+  max-width: 70%;
+  border-right: 1px solid var(--border);
+}
+
+.extension-status-shelf.has-runtime-status > .composer-runtime-status {
+  flex: 0 1 auto;
+  min-height: 35px;
+  padding: 0 12px;
+}
+
+.extension-status-shelf.has-runtime-status > .composer-status-notice {
+  margin: 4px 10px 4px auto;
+}
+
+@keyframes composer-status-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes composer-status-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.42; transform: scale(0.86); }
+}
+
+@keyframes composer-status-enter {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (max-width: 640px) {
+  .chat-composer-footer .chat-composer-status-slot.has-runtime-status {
+    padding: 0 10px;
+  }
+  .composer-status-bar-inner {
+    padding: 0 2px;
+    gap: 8px;
+  }
+  .composer-status-detail {
+    max-width: 110px;
+  }
+  .composer-status-notice {
+    max-width: min(100%, 260px);
+  }
+  .extension-status-shelf.has-runtime-status > .composer-runtime-status {
+    border-right: 0;
+    padding: 4px 10px;
+    min-height: 28px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-runtime-status,
+  .composer-status-notice,
+  .composer-status-spinner,
+  .composer-runtime-status.is-pulsing .composer-status-dot {
+    animation: none !important;
+    transition: none !important;
+  }
 }
 
 .chat-composer-footer > .extension-status-shelf.has-collapsed-title {

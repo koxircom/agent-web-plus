@@ -18,7 +18,12 @@ import { sessionsForProject } from "@/lib/project-groups";
 import { useI18n } from "@/hooks/useI18n";
 import { listSessionFamilies } from "@/lib/session-family";
 import { noteRunStarts, sortAndGroupRecentFamilies, startOfLocalDay, type RecentSection, type SidebarListMode } from "@/lib/session-recent-sort";
-import { updateUnreadIds } from "@/lib/session-read-actions";
+import {
+  clearOptimisticRead,
+  recordOptimisticRead,
+  updateUnreadIds,
+  type OptimisticReadGuardMap,
+} from "@/lib/session-read-actions";
 import { selectSessionBatch } from "@/lib/session-row-menu-actions";
 import type { SessionInfo } from "@/lib/types";
 import type { WorkgroupRecord } from "@/lib/enhancement-state-store.cjs";
@@ -71,6 +76,7 @@ export function useSessionSidebarListLayout(options: {
     unreadHydrated: boolean;
     sessionFamilies: ReturnType<typeof groupWorkgroupSidebarFamilies>;
   }>;
+  optimisticReadGuardRef?: MutableRefObject<OptimisticReadGuardMap>;
   retainedBatchMenuSessionId: string | null;
   setOpenMenuSessionId: Dispatch<SetStateAction<string | null>>;
   setOpenMenuAnchor: Dispatch<SetStateAction<SessionRowMenuAnchor | null>>;
@@ -105,6 +111,7 @@ export function useSessionSidebarListLayout(options: {
     setAllSessions,
     setUnreadSessionIds,
     sidebarBridgeStateRef,
+    optimisticReadGuardRef,
     retainedBatchMenuSessionId,
     setOpenMenuSessionId,
     setOpenMenuAnchor,
@@ -271,6 +278,10 @@ export function useSessionSidebarListLayout(options: {
 
   const handleCodexUnreadSync = useCallback((ids: string[], unread: boolean) => {
     const idSet = new Set(ids);
+    if (optimisticReadGuardRef?.current) {
+      if (unread) clearOptimisticRead(optimisticReadGuardRef.current, ids);
+      else recordOptimisticRead(optimisticReadGuardRef.current, ids);
+    }
     const next = updateUnreadIds(sidebarBridgeStateRef.current.unreadSessionIds, ids, unread);
     sidebarBridgeStateRef.current.unreadSessionIds = next;
     if (sidebarBridgeStateRef.current.unreadHydrated) {
@@ -278,7 +289,7 @@ export function useSessionSidebarListLayout(options: {
     }
     setUnreadSessionIds(next);
     setAllSessions((prev) => prev.map((session) => (idSet.has(session.id) ? { ...session, unread } : session)));
-  }, [setAllSessions, setUnreadSessionIds, sidebarBridgeStateRef]);
+  }, [optimisticReadGuardRef, setAllSessions, setUnreadSessionIds, sidebarBridgeStateRef]);
 
   sidebarBridgeStateRef.current.sessionFamilies = sessionFamilies;
 

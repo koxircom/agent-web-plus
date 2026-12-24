@@ -18,7 +18,7 @@ import { rememberProviderModels } from "../deferred-provider-models";
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { clampModelThinkingLevel, type ModelThinkingLevel } from "../model-thinking-level";
-import { getPromptReceipt, getUncommittedPromptSubmissions, validPromptRequestId, markPromptDeliveryUnconfirmed, commitPromptDelivery, persistPromptRecoveryBackup, withPromptQueueTransaction } from "../prompt-delivery";
+import { getPromptReceipt, getUncommittedPromptSubmissions, validPromptRequestId, markPromptDeliveryUnconfirmed, commitPromptDelivery, persistPromptRecoveryBackup, withPromptQueueTransaction, recallPromptDelivery } from "../prompt-delivery";
 import { ProjectStatusLedger } from "../project-status-ledger";
 import {
   getPiCompletionReviewSnapshot,
@@ -2076,6 +2076,194 @@ export class AgentSessionWrapper implements RpcCommandHost {
       try { fsyncSync(fd); } finally { closeSync(fd); }
     }
     invalidateSessionListCache();
+  }
+
+  /** @internal */ consumePromotedQueuedMessage(token: string, expectedRequestId?: string): void {
+    const queues = this.inner.agent as unknown as {
+      steeringQueue?: { messages: object[] };
+      followUpQueue?: { messages: object[] };
+    };
+    if (!queues.steeringQueue || !queues.followUpQueue) return;
+    const active = [...queues.steeringQueue.messages, ...queues.followUpQueue.messages];
+    const message = getQueuedMessageIdentity(this.inner, token);
+    if (!active.includes(message)) return;
+    const requestId = this.promptReceiptMessages.get(message) ?? null;
+    if (expectedRequestId && requestId !== expectedRequestId) {
+      throw new Error("Queue request identity changed before promotion");
+    }
+    // The Sidecar already accepted this turn under the same request ID and
+    // appended the user entry locally. Remove the stale SDK queue object
+    // without cancelling/recalling the receipt that is being committed.
+    deleteQueued(this.inner, token);
+    this.promptReceiptMessages.delete(message);
+    this.queuedDeliveries.delete(message);
+    this.publishQueueUpdate();
+  }
+
+  /**
+   * Undo a pending prompt by its exact durable request ID before it is loaded
+   * into the running turn. Only this session's wrapper owns the lookup.
+   * Native SDK queued items are recalled atomically; Sidecar submissions are
+   * aborted only while still queued (abortSubmission refuses placed/settled).
+   */
+  /** @internal */ async recallPendingPrompt(requestId: string): Promise<{
+    version: 2;
+    recalled: boolean;
+    status: "recalled" | "not_found" | "already_loaded" | "running" | "uncertain";
+    requestId: string;
+    reason?: string;
+    token?: string;
+    kind?: "steering" | "followUp";
+    text?: string;
+    images?: Array<{ data: string; mimeType: string }>;
+    clientAttemptId?: string;
+  }> {
+    if (!validPromptRequestId(requestId)) throw new Error("Invalid prompt request ID");
+    const releaseAdmission = await this.acquirePromptAdmission();
+    try {
+      const receipt = getPromptReceipt(this.sessionId, requestId);
+      const original = getUncommittedPromptSubmissions(this.sessionId).find((row) => row.requestId === requestId);
+      const payload = (text: string, kind: "steering" | "followUp", images?: Array<{ data: string; mimeType: string }>) => ({
+        version: 2 as const,
+        recalled: true,
+        status: "recalled" as const,
+        requestId,
+        token: requestId,
+        kind,
+        text,
+        images: images ?? [],
+        ...(original?.clientAttemptId ? { clientAttemptId: original.clientAttemptId } : {}),
+      });
+      const originalPayload = () => {
+        if (!original) return null;
+        return payload(
+          original.message,
+          original.streamingBehavior === "steer" ? "steering" : "followUp",
+          original.images ? original.images.map((img) => ({ data: img.data, mimeType: img.mimeType })) : [],
+        );
+      };
+
+      // 1. Native SDK queue: remove the exact object and recall its receipt.
+      const snap = snapshot(this.inner);
+      let queuedToken: string | null = null;
+      for (const item of [...snap.steering, ...snap.followUp]) {
+        try {
+          const identity = getQueuedMessageIdentity(this.inner, item.token);
+          if (this.promptReceiptMessages.get(identity) === requestId) {
+            queuedToken = item.token;
+            break;
+          }
+        } catch { /* stale token */ }
+      }
+      if (queuedToken) {
+        const result = this.mutatePromptQueue(() => recall(this.inner, queuedToken!), true);
+        return payload(
+          result.text,
+          result.kind === "steering" ? "steering" : "followUp",
+          result.images,
+        );
+      }
+
+      // 2. Durable Sidecar queue: only "queued" can be aborted safely.
+      // Terminal local receipts (committed/handoff) never require Sidecar confirmation,
+      // and non-Durable Pi sessions must not be blocked when the optional Sidecar worker is offline.
+      if (receipt.status === "committed" || receipt.status === "handoff") {
+        return {
+          version: 2, recalled: false, status: "already_loaded", requestId,
+          reason: "消息已加载或完成，无法撤销",
+        };
+      }
+      const manager = this.inner.sessionManager as unknown as DurableBridgeSessionManagerLike | undefined;
+      const hasDurableSync = Boolean(
+        manager && typeof manager.getBranch === "function" && readLatestDurableSync(manager),
+      );
+      const isDurableSubmissionOrSession =
+        this.activeSidecarRequestIds.has(requestId)
+        || this.durableRunActive
+        || this.durableBridge !== null
+        || this.activePiRunMode === "durable"
+        || this.pendingDurableMode === "durable"
+        || hasDurableSync;
+
+      const sidecar = getDurableWorkerClient();
+      if (sidecar.isEnabled()) {
+        const submission = await sidecar.getSubmissionStatus(requestId, this.sessionId).catch(() => null);
+        if (!submission || !submission.ok) {
+          if (isDurableSubmissionOrSession) {
+            return {
+              version: 2,
+              recalled: false,
+              status: "uncertain",
+              requestId,
+              reason: "无法确认 Sidecar 排队状态，未执行撤销",
+            };
+          }
+        } else if (submission.found) {
+          if (submission.sessionId && submission.sessionId !== this.sessionId) {
+            return { version: 2, recalled: false, status: "not_found", requestId, reason: "消息不属于当前会话" };
+          }
+          if (submission.status !== "queued") {
+            return {
+              version: 2, recalled: false, status: "running", requestId,
+              reason: "消息已加载或开始运行，无法撤销",
+            };
+          }
+          const pendingPayload = originalPayload();
+          if (!pendingPayload) {
+            return { version: 2, recalled: false, status: "uncertain", requestId, reason: "原文备份不可用，未执行撤销" };
+          }
+          const aborted = await sidecar.abort({
+            sessionId: this.sessionId,
+            submissionOnly: true,
+            ...(typeof submission.submissionId === "number" ? { submissionId: submission.submissionId } : {}),
+            ...(typeof submission.conversationId === "number" ? { conversationId: submission.conversationId } : {}),
+          }).catch(() => null);
+          if (!aborted?.ok) {
+            return {
+              version: 2, recalled: false, status: "uncertain", requestId,
+              reason: "Sidecar 撤销结果未确认，原文仍保留",
+            };
+          }
+          if (!aborted.aborted || (aborted.submissionResult && aborted.submissionResult !== "aborted")) {
+            return {
+              version: 2, recalled: false, status: "running", requestId,
+              reason: "消息已加载或开始运行，无法撤销",
+            };
+          }
+          try { recallPromptDelivery(this.sessionId, requestId); } catch {
+            return { version: 2, recalled: false, status: "uncertain", requestId, reason: "任务已停止，但本地回执尚未确认" };
+          }
+          return pendingPayload;
+        }
+      }
+
+      // 3. Already running/loading or terminal receipts are never recalled.
+      if (this.isPromptRequestActive(requestId)) {
+        return {
+          version: 2, recalled: false, status: "running", requestId,
+          reason: "消息已加载或开始运行，无法撤销",
+        };
+      }
+      if (receipt.status === "recalled") {
+        return originalPayload() ?? { version: 2, recalled: false, status: "not_found", requestId };
+      }
+      if (["pending", "accepted", "unconfirmed", "uncertain"].includes(receipt.status)) {
+        const pendingPayload = originalPayload();
+        if (!pendingPayload) {
+          return { version: 2, recalled: false, status: "not_found", requestId };
+        }
+        try { recallPromptDelivery(this.sessionId, requestId); } catch (error) {
+          return {
+            version: 2, recalled: false, status: "uncertain", requestId,
+            reason: error instanceof Error ? error.message : "本地回执尚未确认，未执行撤销",
+          };
+        }
+        return pendingPayload;
+      }
+      return { version: 2, recalled: false, status: "not_found", requestId };
+    } finally {
+      releaseAdmission();
+    }
   }
 
   /** Keep a stopped submission in the native transcript without starting a model. */

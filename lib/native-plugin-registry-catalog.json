@@ -541,6 +541,13 @@
       "category": "显示增强",
       "defaultEnabled": false,
       "alwaysOff": true
+    },
+    {
+      "id": "sidebar-phone-screen-shortcut",
+      "name": "底栏手机投屏快捷入口",
+      "desc": "检测到已接入手机投屏桥接后，在左下角账号与设置之间显示手机直接查看与控制按钮，无需运行会话即可打开。关闭后隐藏该入口。",
+      "category": "快捷操作",
+      "defaultEnabled": true
     }
   ],
   "pluginSettings": {

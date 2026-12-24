@@ -23,6 +23,8 @@ test("cwd-os detects Windows drive paths and remote ACP profiles accurately", ()
   assert.equal(isCwdCompatibleWithEngine("D:\\antigravity", "pi", { platform: "linux" }), false);
   assert.equal(isCwdCompatibleWithEngine("D:\\antigravity", "acp", { remoteAcp: true, platform: "linux" }), true);
   assert.equal(isCwdCompatibleWithEngine("D:\\antigravity", "acp", { remoteAcp: false, platform: "linux" }), false);
+  assert.equal(isCwdCompatibleWithEngine("D:\\antigravity", "pi", { platform: "win32" }), true);
+  assert.equal(isCwdCompatibleWithEngine("D:\\antigravity", "acp", { remoteAcp: false, platform: "win32" }), true);
 });
 
 test("useAppShellExecutionEngine isolates Pi and ACP cwds and clears stale props cleanly", () => {

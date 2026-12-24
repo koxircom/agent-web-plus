@@ -130,6 +130,7 @@ export function useAppShellExecutionEngine(params: {
     setInitialNavigation,
   } = params;
 
+  const windowsDrivePathsAllowed = bootstrap?.shellBoot?.openInExplorer?.platform === "win32";
   const [initialCwdStatus, setInitialCwdStatus] = useState<"idle" | "validating" | "ready" | "error">(
     () => initialNavigation.requestedCwd ? "validating" : "idle",
   );
@@ -197,7 +198,7 @@ export function useAppShellExecutionEngine(params: {
       if (detail?.profileChanged === true && executionEngineRef.current === "acp") {
         // Trigger clean per-profile cwd switch inside applyExecutionEngine.
         const saved = nextProfileId ? (lastAcpCwdByProfileRef.current[nextProfileId] ?? readStoredEngineCwd(`acp:${nextProfileId}`)) : null;
-        const nextCwd = saved && (nextRemote || !isWindowsDrivePath(saved)) ? saved : nextDefaultCwd;
+        const nextCwd = saved && (nextRemote || windowsDrivePathsAllowed || !isWindowsDrivePath(saved)) ? saved : nextDefaultCwd;
         activeCwdRef.current = nextCwd;
         applyExecutionEngineRef.current?.("acp", null, true, false);
       }
@@ -275,12 +276,12 @@ export function useAppShellExecutionEngine(params: {
     if (!activeCwd) return;
     const engine = executionEngineRef.current;
     const sid = selectedSessionIdRef.current ?? "";
-    if (engine === "pi" && !sid.startsWith("codex:") && !sid.startsWith("acp:") && !isWindowsDrivePath(activeCwd)) {
+    if (engine === "pi" && !sid.startsWith("codex:") && !sid.startsWith("acp:") && (windowsDrivePathsAllowed || !isWindowsDrivePath(activeCwd))) {
       lastPiCwdRef.current = activeCwd;
       writeStoredEngineCwd("pi", activeCwd);
     } else if (engine === "acp" && !sid.startsWith("codex:")) {
       const profileId = acpActiveProfileIdRef.current;
-      const validForProfile = acpRemoteRef.current || !isWindowsDrivePath(activeCwd);
+      const validForProfile = acpRemoteRef.current || windowsDrivePathsAllowed || !isWindowsDrivePath(activeCwd);
       if (validForProfile) {
         lastAcpCwdRef.current = activeCwd;
         writeStoredEngineCwd("acp", activeCwd);
@@ -407,10 +408,10 @@ export function useAppShellExecutionEngine(params: {
     const currentCwd = activeCwdRef.current ?? selectedSessionCwdRef.current ?? newSessionCwdRef.current ?? null;
     if (capturePiCwd && currentCwd) {
       const currentSid = selectedSessionIdRef.current ?? "";
-      if (previousEngine === "pi" && !currentSid.startsWith("codex:") && !currentSid.startsWith("acp:") && !isWindowsDrivePath(currentCwd)) {
+      if (previousEngine === "pi" && !currentSid.startsWith("codex:") && !currentSid.startsWith("acp:") && (windowsDrivePathsAllowed || !isWindowsDrivePath(currentCwd))) {
         lastPiCwdRef.current = currentCwd;
         writeStoredEngineCwd("pi", currentCwd);
-      } else if (previousEngine === "acp" && !currentSid.startsWith("codex:") && (acpRemoteRef.current || !isWindowsDrivePath(currentCwd))) {
+      } else if (previousEngine === "acp" && !currentSid.startsWith("codex:") && (acpRemoteRef.current || windowsDrivePathsAllowed || !isWindowsDrivePath(currentCwd))) {
         lastAcpCwdRef.current = currentCwd;
         writeStoredEngineCwd("acp", currentCwd);
         if (acpActiveProfileIdRef.current) {
@@ -424,7 +425,7 @@ export function useAppShellExecutionEngine(params: {
     setExecutionEngine(engine);
     setExecutionEngineReady(true);
     const effectiveCodexCwd = codexNativeModeRef.current
-      ? (lastPiCwdRef.current ?? (currentCwd && !isWindowsDrivePath(currentCwd) ? currentCwd : null) ?? codexCwd)
+      ? (lastPiCwdRef.current ?? (currentCwd && (windowsDrivePathsAllowed || !isWindowsDrivePath(currentCwd)) ? currentCwd : null) ?? codexCwd)
       : (codexProjectsRef.current.includes(activeCwdRef.current || "") ? activeCwdRef.current : codexCwd);
     if (engine === "codex") codexCwdRef.current = effectiveCodexCwd;
 
@@ -435,7 +436,7 @@ export function useAppShellExecutionEngine(params: {
       const candidate = previousEngine === "pi"
         ? (currentCwd ?? lastPiCwdRef.current ?? readStoredEngineCwd("pi"))
         : (lastPiCwdRef.current ?? readStoredEngineCwd("pi"));
-      cwd = candidate && !isWindowsDrivePath(candidate) ? candidate : null;
+      cwd = candidate && (windowsDrivePathsAllowed || !isWindowsDrivePath(candidate)) ? candidate : null;
       if (cwd) lastPiCwdRef.current = cwd;
     } else {
       const profileId = acpActiveProfileIdRef.current;
@@ -444,7 +445,7 @@ export function useAppShellExecutionEngine(params: {
       const candidate = previousEngine === "acp"
         ? (currentCwd ?? profileSaved ?? acpDefaultCwdRef.current ?? genericSaved)
         : (profileSaved ?? acpDefaultCwdRef.current ?? genericSaved);
-      const valid = candidate && (acpRemoteRef.current || !isWindowsDrivePath(candidate));
+      const valid = candidate && (acpRemoteRef.current || windowsDrivePathsAllowed || !isWindowsDrivePath(candidate));
       cwd = valid ? candidate : (acpDefaultCwdRef.current ?? null);
       if (cwd) {
         lastAcpCwdRef.current = cwd;

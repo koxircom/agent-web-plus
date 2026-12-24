@@ -16,6 +16,7 @@ import { retainExtensionUiRequests, removeExtensionUiRequest } from "@/lib/exten
 import { isStreamingPromptDispatchingForSession } from "@/lib/agent-client";
 import { requestProjectStatusRefresh, resolveAskUserToolResult } from "@/lib/project-status-store";
 import { wakeArchivedSessionOnPrompt } from "@/lib/sidebar-decorations-store";
+import { emitPhoneToolActive, extractPhoneTouchHint, isPhoneToolName } from "@/lib/phone-screen-events";
 import type { NativeTaskClock } from "@/lib/native-task-clock";
 import type { SessionUsageSnapshot } from "@/lib/session-usage";
 import type { ClientAssistantMessageEvent, streamReducer } from "@/lib/streaming-message";
@@ -603,6 +604,15 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
         if (isNestedToolExecutionEvent(event)) break;
         const id = event.toolCallId as string;
         const name = event.toolName as string;
+        if (isPhoneToolName(name)) {
+          const rawArgs = (event as { args?: Record<string, unknown> }).args;
+          emitPhoneToolActive({
+            sessionId: ctx.sessionIdRef.current ?? null,
+            toolName: name,
+            touchHint: extractPhoneTouchHint(name, rawArgs),
+            timestamp: Date.now(),
+          });
+        }
         ctx.setAgentPhase((prev) => {
           const tools = prev?.kind === "running_tools" ? [...prev.tools] : [];
           if (!tools.some((t) => t.id === id)) tools.push({ id, name });

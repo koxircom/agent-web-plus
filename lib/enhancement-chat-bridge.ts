@@ -20,6 +20,8 @@ export const HISTORY_LOAD_TAIL_MIN = 50;
 export const HISTORY_LOAD_TAIL_MAX = 500;
 export const HISTORY_LOAD_TAIL_DEFAULT = 250;
 
+export type EarlierHistoryLoadResult = "loaded" | "busy" | "no-more" | "error";
+
 export interface EnhancementHistoryState {
   sessionId: string | null;
   totalTurns: number;
@@ -45,6 +47,7 @@ export interface EnhancementWindowLike {
   __PI_ENH_IS_PLUGIN_ENABLED__?: (id: string) => boolean;
   __PI_ENH_GET_HISTORY_STATE__?: () => EnhancementHistoryState;
   __PI_ENH_LOAD_EARLIER__?: (tail?: unknown, source?: string) => Promise<boolean>;
+  __PI_ENH_LOAD_EARLIER_RESULT__?: (tail?: unknown) => Promise<EarlierHistoryLoadResult>;
   __PI_ENH_PREPARE_HISTORY_COMMIT__?: () => void;
   __PI_WEB_GET_RESIDENT_SESSION_DATA__?: (sessionId: string) => SessionData | null;
   __PI_WEB_RELOAD_SESSION__?: (
@@ -228,15 +231,16 @@ export interface EarlierHistoryLoaderDeps<
   onContextLoaded?: (context: TContext) => void;
 }
 
-export function createEarlierHistoryLoader<
+export function createEarlierHistoryLoaderDetailed<
   TContext extends { messages?: readonly unknown[]; entryIds?: readonly string[] },
->(deps: EarlierHistoryLoaderDeps<TContext>): (requestedTail?: unknown) => Promise<boolean> {
-  return async (requestedTail?: unknown): Promise<boolean> => {
-    if (deps.isLoading() || !deps.hasEarlierMessages()) return false;
+>(deps: EarlierHistoryLoaderDeps<TContext>): (requestedTail?: unknown) => Promise<EarlierHistoryLoadResult> {
+  return async (requestedTail?: unknown): Promise<EarlierHistoryLoadResult> => {
+    if (deps.isLoading()) return "busy";
+    if (!deps.hasEarlierMessages()) return "no-more";
     const oldestId = deps.getOldestEntryId();
-    if (!oldestId) return false;
+    if (!oldestId) return "busy";
     const sessionId = deps.getSessionId();
-    if (!sessionId) return false;
+    if (!sessionId) return "no-more";
     const leafId = deps.getActiveLeafId();
     const tail = clampHistoryLoadTail(requestedTail);
 
@@ -244,32 +248,43 @@ export function createEarlierHistoryLoader<
     deps.captureScrollAnchor?.();
     try {
       const context = await deps.loadContext(sessionId, leafId, oldestId, { tail });
+      if (!context) {
+        deps.clearScrollAnchor?.();
+        return "busy";
+      }
       if (
-        !context
-        || (deps.isMounted && !deps.isMounted())
+        (deps.isMounted && !deps.isMounted())
         || deps.getSessionId() !== sessionId
         || deps.getActiveLeafId() !== leafId
       ) {
         deps.clearScrollAnchor?.();
-        return false;
+        return "busy";
       }
       if (!Array.isArray(context.messages) || context.messages.length === 0) {
         deps.clearScrollAnchor?.();
       }
       deps.onContextLoaded?.(context);
-      return true;
+      return "loaded";
     } catch {
       deps.clearScrollAnchor?.();
-      return false;
+      return "error";
     } finally {
       deps.setLoading(false);
     }
   };
 }
 
+export function createEarlierHistoryLoader<
+  TContext extends { messages?: readonly unknown[]; entryIds?: readonly string[] },
+>(deps: EarlierHistoryLoaderDeps<TContext>): (requestedTail?: unknown) => Promise<boolean> {
+  const detailed = createEarlierHistoryLoaderDetailed(deps);
+  return async (requestedTail?: unknown): Promise<boolean> => (await detailed(requestedTail)) === "loaded";
+}
+
 let activeHistoryHandlers: {
   getHistoryState: () => EnhancementHistoryState;
   loadEarlier: (requestedTail?: unknown) => Promise<boolean>;
+  loadEarlierResult?: (requestedTail?: unknown) => Promise<EarlierHistoryLoadResult>;
   prepareHistoryCommit: () => void;
 } | null = null;
 
@@ -287,6 +302,22 @@ export async function loadEarlierNativeHistory(requestedTail?: unknown): Promise
   return Boolean(await loader(requestedTail));
 }
 
+export async function loadEarlierNativeHistoryResult(requestedTail?: unknown): Promise<EarlierHistoryLoadResult> {
+  const handlers = activeHistoryHandlers;
+  if (!handlers) return "busy";
+  try {
+    if (typeof handlers.loadEarlierResult === "function") {
+      return await handlers.loadEarlierResult(requestedTail);
+    }
+    if (typeof handlers.loadEarlier === "function") {
+      return (await handlers.loadEarlier(requestedTail)) ? "loaded" : "error";
+    }
+    return "busy";
+  } catch {
+    return "error";
+  }
+}
+
 export function prepareNativeHistoryCommit(): void {
   try {
     activeHistoryHandlers?.prepareHistoryCommit?.();
@@ -300,6 +331,7 @@ export function registerHistoryViewportBridges(
   handlers: {
     getHistoryState: () => EnhancementHistoryState;
     loadEarlier: (requestedTail?: unknown) => Promise<boolean>;
+    loadEarlierResult?: (requestedTail?: unknown) => Promise<EarlierHistoryLoadResult>;
     prepareHistoryCommit: () => void;
   },
 ): () => void {
@@ -309,9 +341,10 @@ export function registerHistoryViewportBridges(
       if (activeHistoryHandlers === handlers) activeHistoryHandlers = null;
     };
   }
-  const { getHistoryState, loadEarlier, prepareHistoryCommit } = handlers;
+  const { getHistoryState, loadEarlier, loadEarlierResult, prepareHistoryCommit } = handlers;
   win.__PI_ENH_GET_HISTORY_STATE__ = getHistoryState;
   win.__PI_ENH_LOAD_EARLIER__ = loadEarlier;
+  if (loadEarlierResult) win.__PI_ENH_LOAD_EARLIER_RESULT__ = loadEarlierResult;
   win.__PI_ENH_PREPARE_HISTORY_COMMIT__ = prepareHistoryCommit;
   return () => {
     if (activeHistoryHandlers === handlers) activeHistoryHandlers = null;
@@ -320,6 +353,9 @@ export function registerHistoryViewportBridges(
     }
     if (win.__PI_ENH_LOAD_EARLIER__ === loadEarlier) {
       delete win.__PI_ENH_LOAD_EARLIER__;
+    }
+    if (loadEarlierResult && win.__PI_ENH_LOAD_EARLIER_RESULT__ === loadEarlierResult) {
+      delete win.__PI_ENH_LOAD_EARLIER_RESULT__;
     }
     if (win.__PI_ENH_PREPARE_HISTORY_COMMIT__ === prepareHistoryCommit) {
       delete win.__PI_ENH_PREPARE_HISTORY_COMMIT__;

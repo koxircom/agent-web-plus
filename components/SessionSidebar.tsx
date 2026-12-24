@@ -61,7 +61,16 @@ import {
   useSessionSidebarNavigation,
 } from "./session-sidebar/SessionSidebarItemHelpers";
 import dynamic from "next/dynamic";
-import { restoreNativeUnread, acknowledgeExplicitRead, updateUnreadIds, recordUnreadCompletions } from "@/lib/session-read-actions";
+import {
+  restoreNativeUnread,
+  acknowledgeExplicitRead,
+  updateUnreadIds,
+  recordUnreadCompletions,
+  clearOptimisticRead,
+  reconcileServerUnreadWithOptimisticReads,
+  shouldClearOptimisticReadOnCatalogAdvance,
+  type OptimisticReadGuardMap,
+} from "@/lib/session-read-actions";
 import { recordSessionManualUnread } from "@/lib/native-sidebar-watermarks";
 
 import { beginConnectionAttempt } from "@/lib/connection-diagnostics-client";
@@ -105,6 +114,7 @@ import { setDraft } from "@/lib/draft-store";
 import { selectSessionBatch, sessionMenuCall, SESSION_OPTIMISTIC_DELETE_EVENT, useSessionBatchState } from "@/lib/session-row-menu-actions";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import { missingCwdFromBody } from "@/lib/missing-cwd";
+import { isWindowsDrivePath } from "@/lib/cwd-os";
 import { newSessionCwdOf } from "@/lib/new-session-context";
 import { getProjectActivity, type CodexProject } from "@/lib/project-groups";
 import { workspaceKeyOf } from "@/lib/workspace-memory";
@@ -168,7 +178,7 @@ declare global {
   }
 }
 
-export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorerVisible = false, executionEngine = "pi", connectionId, codexProjects = [], codexProjectCatalogGeneration = null, codexProjectCatalogStatus = "idle", codexEnabled = false, acpEnabled: acpEnabledProp = true, onExecutionEngineChange, initialCwd, selectedSessionId, onSelectSession, onInsertSessionReference, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onFileEntryMoved, onFileEntryDeleted, onOpenTerminal, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, onFocusComposer, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, onProjectsChange, onDiscardPendingSession, startNewSessionRef, localSessions = EMPTY_LOCAL_SESSIONS }: SessionSidebarProps) {
+export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorerVisible = false, executionEngine = "pi", connectionId, serverPlatform: serverPlatformProp = null, codexProjects = [], codexProjectCatalogGeneration = null, codexProjectCatalogStatus = "idle", codexEnabled = false, acpEnabled: acpEnabledProp = true, onExecutionEngineChange, initialCwd, selectedSessionId, onSelectSession, onInsertSessionReference, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onFileEntryMoved, onFileEntryDeleted, onOpenTerminal, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, onFocusComposer, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, onProjectsChange, onDiscardPendingSession, startNewSessionRef, localSessions = EMPTY_LOCAL_SESSIONS }: SessionSidebarProps) {
   const webUserCaps = useWebUserCapabilities();
   const compactSessionItems = useEnhancementPreference("session-item-compact");
   const workspaceHoverEnabled = useEnhancementPreference("workspace-picker-hover");
@@ -402,11 +412,13 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     setCustomPathValue(loadLastCustomCwd(executionEngine));
     setCustomPathError(null);
   }, [executionEngine]);
+  const serverPlatform = serverPlatformProp ?? bootstrap?.shellBoot?.openInExplorer?.platform ?? null;
   useEffect(() => {
-    if (executionEngine === "pi" && selectedCwd && /^[A-Za-z]:[\\/]/.test(selectedCwd.trim())) {
-      setSelectedCwd(null);
-    }
-  }, [executionEngine, selectedCwd]);
+    // Windows drives are valid cwds for a local Windows server (Pi standalone).
+    // Only strip stale cross-OS drive paths when the server runs on POSIX.
+    if (executionEngine !== "pi" || serverPlatform === "win32") return;
+    if (selectedCwd && isWindowsDrivePath(selectedCwd)) setSelectedCwd(null);
+  }, [executionEngine, selectedCwd, serverPlatform]);
   const [customPathError, setCustomPathError] = useState<string | null>(null);
   const [customPathValidating, setCustomPathValidating] = useState(false);
   const [validatedProject, setValidatedProject] = useState<ValidatedProject | null>(null);
@@ -478,6 +490,9 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   const runningPollAuthoritativeRef = useRef(false);
   const [runningStatusHealthy, setRunningStatusHealthy] = useState(false);
   const completedReceiptIdsRef = useRef(new Map<string, string | undefined>());
+  const inFlightCodexReadSyncRef = useRef<Set<string>>(new Set());
+  const optimisticReadGuardRef = useRef<OptimisticReadGuardMap>(new Map());
+  const lastCatalogObservedAtRef = useRef<number>(0);
   const detailsHydrationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const explorerRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileExplorerRef = useRef<FileExplorerHandle>(null);
@@ -551,6 +566,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
 
   const loadSessions = useCallback(async (showLoading = false, force = false, summary = false) => {
     const loadId = ++sessionLoadIdRef.current;
+    const fetchStartedAt = Date.now();
     sessionListLoadingRef.current = true;
     try {
       if (showLoading) setLoading(true);
@@ -615,6 +631,63 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
           if (result.status === "unknown") membershipNotice = "已打开会话的列表状态暂时无法核对，请稍后刷新。";
         }
       }
+      const previousObservedAt = typeof lastCatalogObservedAtRef !== "undefined" ? lastCatalogObservedAtRef.current : 0;
+      const previousSessions = Array.isArray(sidebarBridgeStateRef.current.allSessions)
+        ? sidebarBridgeStateRef.current.allSessions
+        : [];
+      const previousSessionsById = new Map(
+        previousSessions.map((session) => [session.id, session]),
+      );
+      if (
+        typeof optimisticReadGuardRef !== "undefined"
+        && optimisticReadGuardRef.current.size > 0
+        && typeof shouldClearOptimisticReadOnCatalogAdvance === "function"
+        && typeof clearOptimisticRead === "function"
+      ) {
+        const advancedSessionIds: string[] = [];
+        for (const session of catalogSessions) {
+          const guard = optimisticReadGuardRef.current.get(session.id);
+          if (!guard) continue;
+          const prev = previousSessionsById.get(session.id);
+          const shouldClear = shouldClearOptimisticReadOnCatalogAdvance({
+            guard,
+            fetchStartedAt,
+            inFlightSync: typeof inFlightCodexReadSyncRef !== "undefined" && inFlightCodexReadSyncRef.current.has(session.id),
+            previousObservedAt,
+            prevMsgCount: typeof prev?.messageCount === "number" ? prev.messageCount : null,
+            nextMsgCount: typeof session.messageCount === "number" ? session.messageCount : null,
+            prevUpdatedAt: Date.parse(prev?.nativeUpdatedAt ?? prev?.modified ?? ""),
+            nextUpdatedAt: Date.parse(session.nativeUpdatedAt ?? session.modified ?? ""),
+          });
+          if (shouldClear) advancedSessionIds.push(session.id);
+        }
+        if (advancedSessionIds.length > 0) {
+          clearOptimisticRead(optimisticReadGuardRef.current, advancedSessionIds);
+        }
+      }
+      if (typeof lastCatalogObservedAtRef !== "undefined") {
+        lastCatalogObservedAtRef.current = Math.max(lastCatalogObservedAtRef.current, fetchStartedAt);
+      }
+      const hasNativeUnreadField = executionEngine === "codex" && catalogSessions.some((session) => typeof session.unread === "boolean");
+      const nextNativeCatalogUnread = hasNativeUnreadField
+        ? reconcileServerUnreadWithOptimisticReads(
+            catalogSessions
+              .filter((session) => session.relation?.kind !== "subagent" && session.relation?.kind !== "swarm_worker" && session.unread === true)
+              .map((session) => session.id),
+            optimisticReadGuardRef.current,
+            {
+              inFlightReadIds: inFlightCodexReadSyncRef.current,
+              snapshotStartedAt: fetchStartedAt,
+            },
+          )
+        : null;
+      if (nextNativeCatalogUnread) {
+        catalogSessions = catalogSessions.map((session) =>
+          session.unread === true && !nextNativeCatalogUnread.has(session.id)
+            ? { ...session, unread: false }
+            : session,
+        );
+      }
       sessionListVersionRef.current = data.sessionListVersion;
       // Status effects can run before React commits this catalogue. Publish to
       // the existing bridge ref now so an already listed running chat is not
@@ -649,13 +722,8 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
           .filter((session) => session.relation?.kind !== "subagent" && session.relation?.kind !== "swarm_worker")
           .map((session) => session.id),
       );
-      const hasNativeUnreadField = executionEngine === "codex" && catalogSessions.some((session) => typeof session.unread === "boolean");
-      if (hasNativeUnreadField) {
-        const nextUnread = new Set(
-          catalogSessions
-            .filter((session) => session.relation?.kind !== "subagent" && session.relation?.kind !== "swarm_worker" && session.unread === true)
-            .map((session) => session.id),
-        );
+      if (nextNativeCatalogUnread) {
+        const nextUnread = nextNativeCatalogUnread;
         sidebarBridgeStateRef.current.unreadSessionIds = nextUnread;
         if (sidebarBridgeStateRef.current.unreadHydrated) {
           saveUnreadSessionIds(nextUnread, executionEngine);
@@ -748,10 +816,10 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     inFlightPinSessionIds,
     toggleNativeSessionPin,
     markSessionsRead,
-    inFlightCodexReadSyncRef,
   } = useSessionSidebarPinAndRead({
     executionEngine,
     selectedSessionId,
+    runningSessionIds,
     unreadSessionIds,
     unreadHydrated,
     setUnreadSessionIds,
@@ -760,6 +828,8 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     isMountedRef,
     mountGenerationRef,
     sidebarBridgeStateRef,
+    inFlightCodexReadSyncRef,
+    optimisticReadGuardRef,
   });
 
   useEffect(() => {
@@ -808,6 +878,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         const shouldBeUnread = Boolean(isUnread);
         if (!shouldBeUnread) { markSessionsRead([sessionId], explicit); return; }
         recordUnreadCompletions([sessionId]);
+        clearOptimisticRead(optimisticReadGuardRef.current, [sessionId]);
         recordSessionManualUnread(sessionId);
         const next = new Set(sidebarBridgeStateRef.current.unreadSessionIds);
         if (shouldBeUnread) next.add(sessionId);
@@ -935,7 +1006,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       statusSnapshot?: { epoch: string; revision: number; executions: { state: string; sessionId: string; terminalEntryId?: string }[] };
       collaborationWaitingSessions?: Record<string, { status: "waiting" | "handoff"; ownerNode: string; ownerTitle: string; addon: string }>;
       collaborationAuthorityAvailable?: boolean;
-    }, fromHttp = false, catalog?: SessionInfo[]) => {
+    }, fromHttp = false, catalog?: SessionInfo[], snapshotStartedAt?: number) => {
       if (stopped || !Array.isArray(data.runningSessionIds) || data.runningSessionIds.some(id => typeof id !== "string")) return false;
       const stamp = data.statusSnapshot;
       if (stamp) {
@@ -962,8 +1033,13 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       const nextIds = new Set<string>(data.runningSessionIds);
       setRunningSessionIds(prev => prev.size === nextIds.size && [...prev].every(id => nextIds.has(id)) ? prev : nextIds);
       if (executionEngine === "codex" && Array.isArray(data.nativeUnreadSessionIds)) {
-        const nextNativeUnread = new Set(
-          data.nativeUnreadSessionIds.filter((id): id is string => typeof id === "string" && !inFlightCodexReadSyncRef.current.has(id))
+        const nextNativeUnread = reconcileServerUnreadWithOptimisticReads(
+          data.nativeUnreadSessionIds,
+          optimisticReadGuardRef.current,
+          {
+            inFlightReadIds: inFlightCodexReadSyncRef.current,
+            snapshotStartedAt,
+          },
         );
         sidebarBridgeStateRef.current.unreadSessionIds = nextNativeUnread;
         if (sidebarBridgeStateRef.current.unreadHydrated) {
@@ -997,11 +1073,11 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       setRunningStatusHealthy(true);
       publish(data, catalog);
       armExpiry();
-      if (fromHttp) channel?.postMessage({ payload: data, at: Date.now(), catalog: sidebarBridgeStateRef.current.allSessions.filter(session => !session.submissionPending) });
+      if (fromHttp) channel?.postMessage({ payload: data, at: Date.now(), startedAt: snapshotStartedAt ?? Date.now(), catalog: sidebarBridgeStateRef.current.allSessions.filter(session => !session.submissionPending) });
       return true;
     };
     if (channel) channel.onmessage = event => {
-      if (event.data?.payload && Date.now() - event.data.at < 12000 && accept(event.data.payload, false, event.data.catalog)) {
+      if (event.data?.payload && Date.now() - event.data.at < 12000 && accept(event.data.payload, false, event.data.catalog, event.data.startedAt ?? event.data.at)) {
         // A fresh sibling snapshot makes another background request unnecessary.
         if (document.visibilityState !== "visible") schedule();
       }
@@ -1049,7 +1125,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
           diagnostic.fail(new Error("Status snapshot expired"), { status: responseStatus });
           return;
         }
-        if (accept(data, true)) diagnostic.success();
+        if (accept(data, true, undefined, pollStartedAt)) diagnostic.success();
         else diagnostic.fail(new SyntaxError("Status snapshot rejected"), { status: responseStatus });
         if ((catalogRetryNeededRef.current || data.sessionListVersion !== sessionListVersionRef.current) && !sessionListLoadingRef.current) {
           void loadSessions();
@@ -1164,6 +1240,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     completedReceiptIdsRef,
     sessionListLoadingRef,
     sidebarBridgeStateRef,
+    optimisticReadGuardRef,
     setUnreadSessionIds,
     setExplorerKey,
     initialHomeDir: initialShellHomeDir,
@@ -1422,6 +1499,25 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
   // open session after manually switching worktrees.
   const selectedProject = useMemo(() => projectFor(selectedCwd), [projectFor, selectedCwd]);
   const newSessionCwd = newSessionCwdOf(selectedCwd, missingCwd, selectedProject?.root);
+  const handleImmediateSelectRead = useCallback((session: SessionInfo) => {
+    const ids = new Set<string>([session.id]);
+    const family = sidebarBridgeStateRef.current.sessionFamilies.find((item) => item.root.id === session.id);
+    if (family) {
+      for (const sub of family.subagents) ids.add(sub.id);
+    }
+    // Cross-project Recents rows may not belong to the active project's sessionFamilies;
+    // scan all loaded sessions for subagents linked to this parent session too.
+    for (const candidate of sidebarBridgeStateRef.current.allSessions) {
+      if (
+        (candidate.relation?.kind === "subagent" || candidate.relation?.kind === "swarm_worker")
+        && candidate.relation.parentSessionId === session.id
+      ) {
+        ids.add(candidate.id);
+      }
+    }
+    markSessionsRead([...ids], true);
+  }, [markSessionsRead]);
+
   const {
     handleSelectSessionFromList,
     handlePrefetchSession,
@@ -1442,6 +1538,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     setAllSessions,
     setSelectedCwd,
     loadSessions,
+    onImmediateMarkRead: handleImmediateSelectRead,
     onSelectSession,
     onNewSession,
   });
@@ -1595,6 +1692,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     setAllSessions,
     setUnreadSessionIds,
     sidebarBridgeStateRef,
+    optimisticReadGuardRef,
     retainedBatchMenuSessionId,
     setOpenMenuSessionId,
     setOpenMenuAnchor,
@@ -2385,7 +2483,7 @@ const SessionItem = memo(function SessionItem({
             <div
               className="pi-native-session-title pi-enh-session-title"
               style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, fontSize: 12.5, lineHeight: "20px" }}
-              title={session.submissionPending && displayFirstMessage ? `${title} · ${displayFirstMessage}` : title}
+              title={session.submissionPending && displayFirstMessage && displayFirstMessage !== title ? `${title} · ${displayFirstMessage}` : title}
             >
               <span
                 id={batchTitleId}

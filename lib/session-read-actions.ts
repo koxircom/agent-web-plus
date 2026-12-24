@@ -199,3 +199,155 @@ export function restoreNativeUnread(
 export function persistNativeUnread(tab: Pick<Storage, "setItem">, engine: string, ids: ReadonlySet<string>): void {
   tab.setItem("awp-native-unread-v1:" + engine, JSON.stringify([...ids]));
 }
+
+export const OPTIMISTIC_READ_GUARD_TTL_MS = 8_000;
+export const OPTIMISTIC_READ_POST_SETTLE_GRACE_MS = 1_500;
+
+export interface OptimisticReadGuardEntry {
+  readAt: number;
+  settledAt?: number;
+}
+
+export type OptimisticReadGuardMap = Map<string, OptimisticReadGuardEntry>;
+
+export function recordOptimisticRead(
+  guard: OptimisticReadGuardMap,
+  ids: readonly string[],
+  now = Date.now(),
+): void {
+  for (const id of ids) {
+    if (typeof id === "string" && id.length > 0) {
+      const prev = guard.get(id);
+      guard.set(id, { readAt: Math.max(prev?.readAt ?? 0, now) });
+    }
+  }
+}
+
+export function settleOptimisticRead(
+  guard: OptimisticReadGuardMap,
+  ids: readonly string[],
+  settledAt = Date.now(),
+  expectedReadAt?: number,
+): void {
+  for (const id of ids) {
+    const prev = guard.get(id);
+    if (!prev) continue;
+    if (expectedReadAt !== undefined && prev.readAt !== expectedReadAt) continue;
+    guard.set(id, {
+      readAt: prev.readAt,
+      settledAt: Math.max(prev.settledAt ?? 0, settledAt),
+    });
+  }
+}
+
+export function shouldClearOptimisticReadOnCatalogAdvance(params: {
+  guard: OptimisticReadGuardEntry | undefined;
+  fetchStartedAt: number;
+  inFlightSync?: boolean;
+  previousObservedAt: number;
+  prevMsgCount: number | null;
+  nextMsgCount: number | null;
+  prevUpdatedAt: number;
+  nextUpdatedAt: number;
+}): boolean {
+  const {
+    guard,
+    fetchStartedAt,
+    inFlightSync = false,
+    previousObservedAt,
+    prevMsgCount,
+    nextMsgCount,
+    prevUpdatedAt,
+    nextUpdatedAt,
+  } = params;
+  if (!guard || inFlightSync) return false;
+  if (fetchStartedAt < guard.readAt) return false;
+  const updatedAfterRead =
+    Number.isFinite(nextUpdatedAt) &&
+    nextUpdatedAt > guard.readAt &&
+    (!Number.isFinite(prevUpdatedAt) || nextUpdatedAt > prevUpdatedAt);
+  const countAdvancedAfterRead =
+    previousObservedAt >= guard.readAt &&
+    prevMsgCount !== null &&
+    nextMsgCount !== null &&
+    nextMsgCount > prevMsgCount;
+  return updatedAfterRead || countAdvancedAfterRead;
+}
+
+export function clearOptimisticRead(
+  guard: OptimisticReadGuardMap,
+  ids: readonly string[],
+): void {
+  for (const id of ids) {
+    guard.delete(id);
+  }
+}
+
+/**
+ * Reconciles a server-reported unread set against recent/in-flight optimistic reads:
+ * - Suppresses any session currently syncing read (`inFlightReadIds.has(id)`).
+ * - Always suppresses stale snapshots started before the click (`snapshotStartedAt < readAt`).
+ * - Once backend read sync settles (`settledAt`), narrows suppression to a short cache-lag
+ *   window (`snapshotStartedAt < settledAt + postSettleGraceMs`, default 1500ms) so fast
+ *   1-2s subsequent background replies are never swallowed for 8s.
+ * - Releases the guard immediately once a post-read server snapshot confirms the session
+ *   is no longer unread (or once the applicable grace window elapses).
+ */
+export function reconcileServerUnreadWithOptimisticReads(
+  serverUnreadIds: Iterable<string>,
+  guard: OptimisticReadGuardMap,
+  options: {
+    inFlightReadIds?: ReadonlySet<string>;
+    snapshotStartedAt?: number;
+    now?: number;
+    ttlMs?: number;
+    postSettleGraceMs?: number;
+  } = {},
+): Set<string> {
+  const now = typeof options.now === "number" && Number.isFinite(options.now) ? options.now : Date.now();
+  const snapshotStartedAt =
+    typeof options.snapshotStartedAt === "number" && Number.isFinite(options.snapshotStartedAt)
+      ? options.snapshotStartedAt
+      : now;
+  const ttlMs = options.ttlMs ?? OPTIMISTIC_READ_GUARD_TTL_MS;
+  const postSettleGraceMs = options.postSettleGraceMs ?? OPTIMISTIC_READ_POST_SETTLE_GRACE_MS;
+  const inFlight = options.inFlightReadIds;
+
+  const rawSet = new Set<string>();
+  for (const id of serverUnreadIds) {
+    if (typeof id === "string" && id.length > 0) rawSet.add(id);
+  }
+
+  for (const [id, entry] of [...guard.entries()]) {
+    if (inFlight?.has(id)) continue;
+    if (snapshotStartedAt >= entry.readAt && !rawSet.has(id)) {
+      guard.delete(id);
+      continue;
+    }
+    if (entry.settledAt !== undefined) {
+      if (snapshotStartedAt >= entry.settledAt + postSettleGraceMs) {
+        guard.delete(id);
+      }
+      continue;
+    }
+    if (snapshotStartedAt >= entry.readAt && now - entry.readAt >= ttlMs) {
+      guard.delete(id);
+    }
+  }
+
+  const next = new Set<string>();
+  for (const id of rawSet) {
+    if (inFlight?.has(id)) continue;
+    const entry = guard.get(id);
+    if (entry !== undefined) {
+      if (snapshotStartedAt < entry.readAt) continue;
+      if (entry.settledAt !== undefined) {
+        if (snapshotStartedAt < entry.settledAt + postSettleGraceMs) continue;
+      } else if (now - entry.readAt < ttlMs) {
+        continue;
+      }
+    }
+    next.add(id);
+  }
+  return next;
+}

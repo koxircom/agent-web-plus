@@ -17,6 +17,7 @@ import { orderPanelTabs } from "@/lib/panel-tab-order";
 import {
   isWorkPanelTabId,
   nextActiveTabAfterClose,
+  PHONE_SCREEN_WORK_TAB_ID,
   SUBAGENTS_WORK_TAB_ID,
   SWARM_WORK_TAB_ID,
   workPanelKindOfTab,
@@ -37,6 +38,8 @@ export function useAppShellFileAndTrustOps(params: {
   piExecutionReady: boolean;
   initialSafetyPolicyMode?: ToolSafetyMode;
   activeExecutionEngine: "pi" | "codex" | "acp";
+  /** False for unrelated sessions with no associated subagents: prevents opening/preserving the subagent work tab. */
+  hasSubagentWorkScope?: boolean;
   selectedCodexConnectionId: string | null;
   selectedSession: SessionInfo | null;
   selectedSessionIdRef: React.MutableRefObject<string | null>;
@@ -66,6 +69,7 @@ export function useAppShellFileAndTrustOps(params: {
   advanceNavigationIntent: () => number;
   invalidateWorkspaceRestore: () => void;
   hydrateSelectedSessionRef: React.MutableRefObject<(sessionId: string, intent?: number, providedSession?: SessionInfo) => void>;
+  onPhoneWorkTabClosed?: () => void;
 }) {
   const {
     isMobile,
@@ -73,6 +77,7 @@ export function useAppShellFileAndTrustOps(params: {
     piExecutionReady,
     initialSafetyPolicyMode,
     activeExecutionEngine,
+    hasSubagentWorkScope,
     selectedCodexConnectionId,
     selectedSession,
     selectedSessionIdRef,
@@ -102,6 +107,7 @@ export function useAppShellFileAndTrustOps(params: {
     advanceNavigationIntent,
     invalidateWorkspaceRestore,
     hydrateSelectedSessionRef,
+    onPhoneWorkTabClosed,
   } = params;
 
   const projectTrustCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
@@ -139,10 +145,12 @@ export function useAppShellFileAndTrustOps(params: {
   const [swarmWorkTabInitialCreate, setSwarmWorkTabInitialCreate] = useState(false);
   const [swarmWorkTabCreateSeq, setSwarmWorkTabCreateSeq] = useState(0);
   const [subagentsWorkTabOpen, setSubagentsWorkTabOpen] = useState(false);
+  const [phoneWorkTabOpen, setPhoneWorkTabOpen] = useState(false);
   const workTabIds = useMemo(() => [
     ...(swarmWorkTabOpen ? [SWARM_WORK_TAB_ID] : []),
     ...(subagentsWorkTabOpen ? [SUBAGENTS_WORK_TAB_ID] : []),
-  ], [swarmWorkTabOpen, subagentsWorkTabOpen]);
+    ...(phoneWorkTabOpen ? [PHONE_SCREEN_WORK_TAB_ID] : []),
+  ], [swarmWorkTabOpen, subagentsWorkTabOpen, phoneWorkTabOpen]);
 
   // Scope right-side file viewer panel tabs & open state per sessionId so switching
   // sessions never leaks Session A's stale open files into Session B.
@@ -166,9 +174,13 @@ export function useAppShellFileAndTrustOps(params: {
     const prevKey = prevPanelScopeKeyRef.current;
     if (prevKey === currentPanelScopeKey) return;
     const prevActiveId = latestFilePanelStateRef.current.activeFileTabId;
+    // 手机投屏严格手动：切换会话时不保留、不复用、不自动重开手机面板。
+    if (phoneWorkTabOpen || prevActiveId === PHONE_SCREEN_WORK_TAB_ID) {
+      setPhoneWorkTabOpen(false);
+    }
     const preserveWorkTab = isWorkPanelTabId(prevActiveId)
       && ((prevActiveId === SWARM_WORK_TAB_ID && swarmWorkTabOpen)
-        || (prevActiveId === SUBAGENTS_WORK_TAB_ID && subagentsWorkTabOpen));
+        || (prevActiveId === SUBAGENTS_WORK_TAB_ID && subagentsWorkTabOpen && hasSubagentWorkScope !== false));
     sessionFilePanelMapRef.current[prevKey] = {
       fileTabs: latestFilePanelStateRef.current.fileTabs,
       activeFileTabId: isWorkPanelTabId(prevActiveId) ? null : prevActiveId,
@@ -184,8 +196,9 @@ export function useAppShellFileAndTrustOps(params: {
         setActiveFileTabId(prevActiveId);
         setRightPanelOpen(true);
       } else {
-        setActiveFileTabId(saved.activeFileTabId);
-        setRightPanelOpen(saved.rightPanelOpen);
+        const savedActive = saved.activeFileTabId === PHONE_SCREEN_WORK_TAB_ID ? null : saved.activeFileTabId;
+        setActiveFileTabId(savedActive);
+        setRightPanelOpen(Boolean(saved.rightPanelOpen && savedActive));
       }
     } else {
       setFileTabs([]);
@@ -198,7 +211,14 @@ export function useAppShellFileAndTrustOps(params: {
         setRightPanelOpen(false);
       }
     }
-  }, [currentPanelScopeKey, setRightPanelOpen, swarmWorkTabOpen, subagentsWorkTabOpen]);
+  }, [currentPanelScopeKey, hasSubagentWorkScope, phoneWorkTabOpen, setRightPanelOpen, swarmWorkTabOpen, subagentsWorkTabOpen]);
+
+  // 隐藏右侧面板即收起手机工作标签，避免残留 open 状态在下次切换会话时自动重开。
+  useEffect(() => {
+    if (rightPanelOpen || !phoneWorkTabOpen) return;
+    setPhoneWorkTabOpen(false);
+    setActiveFileTabId((cur) => (cur === PHONE_SCREEN_WORK_TAB_ID ? null : cur));
+  }, [rightPanelOpen, phoneWorkTabOpen]);
 
   useEffect(() => {
     try {
@@ -258,7 +278,10 @@ export function useAppShellFileAndTrustOps(params: {
     ...(subagentsWorkTabOpen
       ? [{ id: SUBAGENTS_WORK_TAB_ID, label: zhLabel ? "子代理" : "Subagents", filePath: "", kind: "subagents" as const }]
       : []),
-  ], [swarmWorkTabOpen, subagentsWorkTabOpen, zhLabel]);
+    ...(phoneWorkTabOpen
+      ? [{ id: PHONE_SCREEN_WORK_TAB_ID, label: zhLabel ? "手机" : "Phone", filePath: "", kind: "phone" as const }]
+      : []),
+  ], [swarmWorkTabOpen, subagentsWorkTabOpen, phoneWorkTabOpen, zhLabel]);
   const panelTabs: Tab[] = orderPanelTabs([...fileTabs, ...((piExecutionReady || activeExecutionEngine === "acp") ? terminalTabs.map((tab) => ({
     id: tab.id,
     label: getFileName(tab.cwd) || tab.cwd,
@@ -408,8 +431,21 @@ export function useAppShellFileAndTrustOps(params: {
   }, [isMobile, setActiveTopPanel, setMobileNavigationOpen, setMobileToolbarMoreOpen, setRightPanelOpen, setSidebarOpen]);
 
   const openSubagentsWorkTab = useCallback(() => {
+    if (hasSubagentWorkScope === false) return;
     setSubagentsWorkTabOpen(true);
     setActiveFileTabId(SUBAGENTS_WORK_TAB_ID);
+    setRightPanelOpen(true);
+    setActiveTopPanel(null);
+    setMobileToolbarMoreOpen(false);
+    if (isMobile) {
+      setSidebarOpen(false);
+      setMobileNavigationOpen(false);
+    }
+  }, [hasSubagentWorkScope, isMobile, setActiveTopPanel, setMobileNavigationOpen, setMobileToolbarMoreOpen, setRightPanelOpen, setSidebarOpen]);
+
+  const openPhoneWorkTab = useCallback(() => {
+    setPhoneWorkTabOpen(true);
+    setActiveFileTabId(PHONE_SCREEN_WORK_TAB_ID);
     setRightPanelOpen(true);
     setActiveTopPanel(null);
     setMobileToolbarMoreOpen(false);
@@ -420,11 +456,18 @@ export function useAppShellFileAndTrustOps(params: {
   }, [isMobile, setActiveTopPanel, setMobileNavigationOpen, setMobileToolbarMoreOpen, setRightPanelOpen, setSidebarOpen]);
 
   const closeWorkTab = useCallback((kind: WorkPanelKind) => {
-    const closingId = kind === "swarm" ? SWARM_WORK_TAB_ID : SUBAGENTS_WORK_TAB_ID;
+    const closingId = kind === "swarm"
+      ? SWARM_WORK_TAB_ID
+      : kind === "phone"
+        ? PHONE_SCREEN_WORK_TAB_ID
+        : SUBAGENTS_WORK_TAB_ID;
     if (kind === "swarm") {
       setSwarmWorkTabOpen(false);
       setSwarmWorkTabInitialId(null);
       setSwarmWorkTabInitialCreate(false);
+    } else if (kind === "phone") {
+      setPhoneWorkTabOpen(false);
+      onPhoneWorkTabClosed?.();
     } else {
       setSubagentsWorkTabOpen(false);
     }
@@ -797,12 +840,14 @@ export function useAppShellFileAndTrustOps(params: {
     handleCloseFileTab,
     openSwarmWorkTab,
     openSubagentsWorkTab,
+    openPhoneWorkTab,
     closeWorkTab,
     swarmWorkTabOpen,
     swarmWorkTabInitialId,
     swarmWorkTabInitialCreate,
     swarmWorkTabCreateSeq,
     subagentsWorkTabOpen,
+    phoneWorkTabOpen,
     workTabIds,
     ensureActiveSessionForSwarm,
     handleTrustProject,

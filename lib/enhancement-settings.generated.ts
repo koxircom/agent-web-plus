@@ -553,6 +553,13 @@ export const ENHANCEMENT_METADATA: EnhancementPluginMetadataMap = {
     "alwaysOff": true,
     "moduleId": "session-sidebar",
     "moduleDefaultEnabled": true
+  },
+  "sidebar-phone-screen-shortcut": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": null,
+    "moduleDefaultEnabled": true
   }
 };
 
