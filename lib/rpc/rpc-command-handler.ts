@@ -1455,16 +1455,24 @@ export async function executeRpcCommand(
           info = null;
         }
         if (info && info.kind === "followUp") {
+          let queuedIdentity: ReturnType<typeof getQueuedMessageIdentity> | null = null;
+          let queuedRequestId: string | undefined;
+          try {
+            queuedIdentity = getQueuedMessageIdentity(host.inner, token);
+            queuedRequestId = queuedIdentity ? host.promptReceiptMessages.get(queuedIdentity) : undefined;
+          } catch { /* stale queue token */ }
           const outcome = await host.dispatchGuardedActiveSidecarTurn({
             promptText: String(info.text ?? ""),
             images: info.images?.length
               ? info.images.map((img) => ({ type: "image" as const, data: img.data, mimeType: img.mimeType }))
               : undefined,
+            ...(queuedRequestId ? { requestId: queuedRequestId } : {}),
             whenBusy: "steer",
           });
           if (outcome.kind !== "not_sent") {
             try {
-              deleteQueued(host.inner, token);
+              if (host.consumePromotedQueuedMessage) host.consumePromotedQueuedMessage(token, queuedRequestId);
+              else deleteQueued(host.inner, token);
             } catch { /* already drained */ }
             const snap = snapshot(host.inner);
             return {
@@ -1541,6 +1549,10 @@ export async function executeRpcCommand(
 
     case "recall_queued_message": {
       return host.withQueueAdmission(() => host.mutatePromptQueue(() => recall(host.inner, command.token as string), true));
+    }
+
+    case "recall_pending_prompt": {
+      return host.recallPendingPrompt(command.requestId as string);
     }
 
     case "delete_queued_message": {

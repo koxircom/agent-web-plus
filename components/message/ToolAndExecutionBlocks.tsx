@@ -18,9 +18,11 @@ import { isEnhancementPluginEnabled } from "@/lib/enhancement-chat-bridge";
 import { parsePeerMailDisplay, formatPeerMailTime, getReadablePeerMailText, PEER_MAIL_NOTICE } from "@/lib/pi-mail-display";
 import { isEditToolName } from "@/lib/tool-names";
 import { isToolCallExpanded, setToolCallExpanded } from "@/lib/tool-call-expansion";
+import { useProcessGroupCompact } from "../chat-window/ProcessDetailsGroup";
+import { summarizeToolRow } from "./tool-row-summary";
 import { isThinkingExpandedByDefault, THINKING_EXPANDED_EVENT } from "@/lib/thinking-expansion-preference";
 import { loadToolResultContent } from "@/lib/tool-result-content";
-import { getToolPublicCategoryKey, getToolPublicStatus } from "@/lib/tool-public-status";
+import { getToolPublicStatus } from "@/lib/tool-public-status";
 import type { WebCardTool } from "@/lib/web-card-shell";
 import type { SubagentToolDetails } from "@/lib/subagent-extension";
 import type {
@@ -195,8 +197,29 @@ function isSubagentToolDetails(value: unknown): value is SubagentToolDetails {
   return details.kind === "pi-web-subagent" && typeof details.sessionId === "string";
 }
 
+function ToolRowStatusIcon({ status }: { status: "running" | "success" | "failure" }) {
+  if (status === "running") {
+    return <span className="pi-tool-row-spinner" data-pi-tool-row-icon-state="running" />;
+  }
+  if (status === "failure") {
+    return (
+      <svg className="pi-tool-row-status-failure" data-pi-tool-row-icon-state="failure" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="7" cy="7" r="5.2" />
+        <path d="M4.9 4.9 9.1 9.1M9.1 4.9 4.9 9.1" />
+      </svg>
+    );
+  }
+  return (
+    <svg className="pi-tool-row-status-success" data-pi-tool-row-icon-state="success" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="7" cy="7" r="5.2" />
+      <polyline points="4.4 7.2 6.2 9 9.7 5" />
+    </svg>
+  );
+}
+
 export const ToolCallBlock = memo(function ToolCallBlock({ block, result: initialResult, duration, onOpenSession, sessionId, settled = false }: { block: ToolCallContent; result?: ToolResultMessage; duration?: number; onOpenSession?: (sessionId: string) => void; sessionId?: string; settled?: boolean }) {
   const { t } = useI18n();
+  const inProcessGroup = useProcessGroupCompact();
   // A web plugin's card (ADR 0008) takes the body's place; the header stays this card's.
   const webCard = useWebCardForCall(block.toolName, block.toolCallId);
   const [webCardFailed, setWebCardFailed] = useState(false);
@@ -243,7 +266,6 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result: initia
   const isStreamingInput = block.rawInput !== undefined;
   const isEditTool = isEditToolName(block.toolName);
   const status = getToolPublicStatus(block, result, { settled });
-  const category = t(getToolPublicCategoryKey(block.toolName));
   const statusLabel = status === "running"
     ? t("chat.toolStatus.running")
     : status === "success"
@@ -261,6 +283,8 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result: initia
   const resultImages = getMessageImages(result?.content ?? []);
   const resultIsEmpty = resultText === null ? false : (resultText.trim() === "(no output)" || resultText.trim() === "");
   const subagent = isSubagentToolDetails(result?.details) ? result.details : null;
+  const rowSummary = useMemo(() => summarizeToolRow(block, result, t), [block, result, t]);
+  const rowSummaryText = rowSummary.target ? `${rowSummary.action} ${rowSummary.target}` : rowSummary.action;
   const webCardStatus: WebCardTool["status"] = result ? (result.isError ? "error" : "done") : settled ? "error" : "running";
   const webCardTool = useMemo<WebCardTool>(() => ({
     toolCallId: block.toolCallId,
@@ -275,47 +299,121 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result: initia
     <div
       data-pi-native-tool-status={status}
       data-pi-native-owner="true"
+      data-pi-native-tool-row={inProcessGroup ? "process" : "standalone"}
       style={{
         borderRadius: 7,
         overflow: "hidden",
         fontSize: 12,
-        border: isError ? "1px solid rgba(248,113,113,0.45)" : "1px solid var(--border)",
-        background: isError ? "rgba(248,113,113,0.05)" : "var(--bg-subtle)",
+        border: isError
+          ? "1px solid rgba(248,113,113,0.45)"
+          : inProcessGroup
+            ? "1px solid transparent"
+            : "1px solid var(--border)",
+        background: isError
+          ? "rgba(248,113,113,0.05)"
+          : inProcessGroup
+            ? "transparent"
+            : "var(--bg-subtle)",
       }}
     >
-      {/* ── Tool call header ── */}
+      {/* ── Compact Antigravity-style tool row ── */}
       <div style={{ display: "flex", alignItems: "stretch", minWidth: 0 }}>
         <button
           type="button"
+          className="pi-tool-row-toggle"
+          data-pi-tool-row-toggle="true"
           onClick={toggleExpanded}
           aria-expanded={expanded}
           aria-label={t(expanded ? "chat.toolDetails.hide" : "chat.toolDetails.show")}
-          title={t(expanded ? "chat.toolDetails.hide" : "chat.toolDetails.show")}
+          title={`${rowSummaryText} · ${t(expanded ? "chat.toolDetails.hide" : "chat.toolDetails.show")}`}
           style={{
             display: "flex",
             alignItems: "center",
-            gap: 8,
+            gap: 6,
             flex: 1,
             minWidth: 0,
-            padding: "6px 10px",
+            minHeight: 30,
+            padding: "4px 8px",
             background: "none",
             border: "none",
-            color: "var(--text-muted)",
+            color: "var(--text)",
             cursor: "pointer",
             fontSize: 12,
+            lineHeight: 1.4,
             textAlign: "left",
           }}
         >
-          <span style={{ fontWeight: 500, flexShrink: 0 }}>{category}</span>
-          <span aria-hidden="true" style={{ color: "var(--text-dim)" }}>·</span>
-          <span style={{ color: isError ? "#f87171" : "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", flex: 1, minWidth: 0 }}>
+          <span
+            data-pi-tool-row-icon="true"
+            style={{
+              width: 14,
+              height: 14,
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+              color: isError ? "#f87171" : status === "running" ? "var(--accent)" : "#22c55e",
+            }}
+            aria-hidden="true"
+          >
+            <ToolRowStatusIcon status={status} />
+          </span>
+          <span
+            data-pi-tool-row-summary="true"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+              color: isError ? "#f87171" : "var(--text)",
+              fontWeight: 450,
+            }}
+          >
+            {rowSummaryText}
+          </span>
+          {rowSummary.stats && (
+            <span
+              data-pi-tool-row-stats="true"
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 4,
+                flexShrink: 0,
+                fontSize: 10,
+                fontFamily: "var(--font-mono)",
+                fontVariantNumeric: "tabular-nums",
+              }}
+            >
+              {rowSummary.stats.additions > 0 && (
+                <span className="pi-tool-row-stat-add">+{rowSummary.stats.additions}</span>
+              )}
+              {rowSummary.stats.deletions > 0 && (
+                <span className="pi-tool-row-stat-del">-{rowSummary.stats.deletions}</span>
+              )}
+            </span>
+          )}
+          <span
+            data-pi-tool-row-status-label="true"
+            style={{
+              flexShrink: 0,
+              fontSize: 10,
+              fontWeight: 500,
+              color: isError ? "#f87171" : status === "running" ? "var(--accent)" : "var(--text-dim)",
+              whiteSpace: "nowrap",
+            }}
+          >
             {statusLabel}
           </span>
-          {expanded && duration !== undefined && (
-            <span style={{ fontSize: 11, color: "var(--text-dim)", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{duration}s</span>
+          {duration !== undefined && (
+            <span
+              data-pi-tool-row-duration="true"
+              style={{ fontSize: 10, color: "var(--text-dim)", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}
+            >
+              {duration}s
+            </span>
           )}
-          <span style={{ color: "var(--text-dim)", fontSize: 11, flexShrink: 0 }}>{t(expanded ? "chat.toolDetails.hide" : "chat.toolDetails.show")}</span>
-          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, transform: expanded ? "rotate(180deg)" : "none", transition: "transform 0.15s" }}>
+          <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="var(--text-dim)" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, transform: expanded ? "rotate(180deg)" : "none", transition: "transform 0.15s" }}>
             <polyline points="2 3.5 5 6.5 8 3.5" />
           </svg>
         </button>
@@ -325,12 +423,15 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result: initia
             onClick={() => onOpenSession(subagent.sessionId)}
             title={t("subagent.open")}
             aria-label={t("subagent.open")}
-            style={{ width: 32, display: "grid", placeItems: "center", border: "none", borderLeft: "1px solid var(--border)", background: "none", color: "var(--text-muted)", cursor: "pointer", flexShrink: 0 }}
+            style={{ width: 28, display: "grid", placeItems: "center", border: "none", borderLeft: "1px solid var(--border)", background: "none", color: "var(--text-muted)", cursor: "pointer", flexShrink: 0 }}
           >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M15 3h6v6" /><path d="M10 14 21 3" /><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" /></svg>
           </button>
         )}
       </div>
+
+      {/* ── Result images — always visible, independent of collapsed details ── */}
+      {resultImages.length > 0 && <ResultImages images={resultImages} isError={isError} />}
 
       {/* ── A web plugin's card: shown expanded, and always while it waits on an answer ── */}
       {showWebCard && (expanded || webCard.requestId !== null) && (
@@ -347,56 +448,68 @@ export const ToolCallBlock = memo(function ToolCallBlock({ block, result: initia
         </div>
       )}
 
-      {!showWebCard && (<>
-      {/* ── Expanded: input args (only when no richer view exists) ── */}
-      {expanded && (isStreamingInput || !isEditTool) && !patchFiles && (
-        <ChunkedPreBlock
-          text={inputStr ?? ""}
-          kindLabel="长参数"
-          borderTop={isError ? "1px solid rgba(248,113,113,0.25)" : "1px solid rgba(34,197,94,0.2)"}
-          background="var(--bg-subtle)"
-          color="var(--text-muted)"
-        />
-      )}
+      {!showWebCard && expanded && (
+        <div
+          data-pi-tool-details="true"
+          data-pi-tool-details-scroll="true"
+          className="pi-tool-row-details-scroll"
+          style={{
+            maxHeight: "min(30vh, 320px)",
+            overflowY: "auto",
+            overflowX: "hidden",
+            overscrollBehavior: "contain",
+            WebkitOverflowScrolling: "touch",
+            background: "var(--bg)",
+          }}
+        >
+          {/* ── Technical input args (only when no richer view exists) ── */}
+          {(isStreamingInput || !isEditTool) && !patchFiles && (
+            <ChunkedPreBlock
+              text={inputStr ?? ""}
+              kindLabel="长参数"
+              borderTop={isError ? "1px solid rgba(248,113,113,0.25)" : "1px solid rgba(34,197,94,0.2)"}
+              background="var(--bg-subtle)"
+              color="var(--text-muted)"
+              maxHeight={320}
+            />
+          )}
 
-      {/* ── Result images — always visible, independent of the collapsed details ── */}
-      {resultImages.length > 0 && <ResultImages images={resultImages} isError={isError} />}
+          {awaitingBody && (
+            <div role="status" style={{ padding: "8px 10px", color: loadError ? "#f87171" : "var(--text-muted)", borderTop: "1px solid var(--border)" }}>
+              {loadError ?? "正在读取工具结果…"}
+            </div>
+          )}
 
-      {expanded && awaitingBody && (
-        <div role="status" style={{ padding: "8px 10px", color: loadError ? "#f87171" : "var(--text-muted)", borderTop: "1px solid var(--border)" }}>
-          {loadError ?? "正在读取工具结果…"}
+          {/* ── Applied-patch split diff ── */}
+          {patchFiles && (
+            <div style={{ borderTop: "1px solid rgba(34,197,94,0.15)", background: "var(--bg)" }}>
+              <SplitFilesView files={patchFiles} />
+            </div>
+          )}
+
+          {/* ── Paired result ── */}
+          {result && patchFiles && isError && (
+            <PairedResult
+              text={resultText ?? ""}
+              isEmpty={resultIsEmpty}
+              isError={isError}
+            />
+          )}
+          {result && !awaitingBody && !patchFiles && (
+            resultDiff ? (
+              <PairedDiffResult
+                diff={resultDiff}
+              />
+            ) : (!resultIsEmpty || resultImages.length === 0) && (
+              <PairedResult
+                text={resultText ?? ""}
+                isEmpty={resultIsEmpty}
+                isError={isError}
+              />
+            )
+          )}
         </div>
       )}
-
-      {/* ── Expanded: applied-patch split diff ── */}
-      {expanded && patchFiles && (
-        <div style={{ borderTop: "1px solid rgba(34,197,94,0.15)", background: "var(--bg)" }}>
-          <SplitFilesView files={patchFiles} />
-        </div>
-      )}
-
-      {/* ── Paired result — only shown when expanded ── */}
-      {expanded && result && patchFiles && isError && (
-        <PairedResult
-          text={resultText ?? ""}
-          isEmpty={resultIsEmpty}
-          isError={isError}
-        />
-      )}
-      {expanded && result && !awaitingBody && !patchFiles && (
-        resultDiff ? (
-          <PairedDiffResult
-            diff={resultDiff}
-          />
-        ) : (!resultIsEmpty || resultImages.length === 0) && (
-          <PairedResult
-            text={resultText ?? ""}
-            isEmpty={resultIsEmpty}
-            isError={isError}
-          />
-        )
-      )}
-      </>)}
     </div>
   );
 });

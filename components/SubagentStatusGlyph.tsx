@@ -12,8 +12,8 @@ export interface SubagentStatusGlyphProps {
 
 const DEFAULT_LABELS: Record<SubagentIndicatorState, string> = {
   running: "运行中",
-  paused: "已暂停",
-  failed: "失败",
+  paused: "已中断",
+  failed: "已失败",
   completed: "已完成",
 };
 

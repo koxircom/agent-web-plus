@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import type { DurableVersionStatus } from "@/lib/api-types";
 import { getDurableUpdateStatus } from "@/lib/durable-update";
 import { isApiRequestAllowed } from "@/lib/request-security";
-import { inspectAwpRuntimeLayout, upgradePiSdkOrDurable } from "@/lib/runtime-self-updater";
+import { getRuntimeUpgradeProgress, inspectAwpRuntimeLayout, startRuntimePackageUpgrade } from "@/lib/runtime-self-updater";
 import { resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
@@ -23,6 +23,7 @@ export async function GET(request: Request) {
       canUpgrade: layout.sdkCanUpgrade,
       upgradeBlockedReason: layout.sdkUpgradeBlockedReason,
       canManage,
+      upgradeProgress: getRuntimeUpgradeProgress("durable"),
     } satisfies DurableVersionStatus,
     { headers: { "Cache-Control": "no-store" } },
   );
@@ -37,8 +38,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "仅管理员可升级 Pi Durable 核心" }, { status: 403, headers: { "Cache-Control": "no-store" } });
   }
   try {
-    const result = await upgradePiSdkOrDurable("durable");
-    return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
+    const progress = startRuntimePackageUpgrade("durable");
+    return NextResponse.json({ started: true, upgradeProgress: progress }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const status = error && typeof error === "object" && "status" in error
       ? Number((error as { status?: unknown }).status)

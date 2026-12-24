@@ -3,7 +3,7 @@ import type { PiAgentUpdateResponse } from "@/lib/api-types";
 import { getLatestPiAgentRelease } from "@/lib/pi-update";
 import { isNewerReleaseVersion } from "@/lib/release-version";
 import { isApiRequestAllowed } from "@/lib/request-security";
-import { inspectAwpRuntimeLayout, readInstalledPiAgentVersion, upgradePiSdkOrDurable } from "@/lib/runtime-self-updater";
+import { getRuntimeUpgradeProgress, inspectAwpRuntimeLayout, readInstalledPiAgentVersion, startRuntimePackageUpgrade } from "@/lib/runtime-self-updater";
 import { resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
@@ -35,6 +35,7 @@ export async function GET(request: Request) {
       canUpgrade: layout.sdkCanUpgrade,
       upgradeBlockedReason: layout.sdkUpgradeBlockedReason,
       canManage,
+      upgradeProgress: getRuntimeUpgradeProgress("pi"),
     } satisfies PiAgentUpdateResponse,
     { headers: { "Cache-Control": "no-store" } },
   );
@@ -49,8 +50,8 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "仅管理员可升级 Pi Agent 核心" }, { status: 403, headers: { "Cache-Control": "no-store" } });
   }
   try {
-    const result = await upgradePiSdkOrDurable("pi");
-    return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
+    const progress = startRuntimePackageUpgrade("pi");
+    return NextResponse.json({ started: true, upgradeProgress: progress }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     const status = error && typeof error === "object" && "status" in error
       ? Number((error as { status?: unknown }).status)

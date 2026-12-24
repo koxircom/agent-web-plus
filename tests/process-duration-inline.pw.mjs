@@ -104,7 +104,8 @@ test("ProcessDurationBadge inline layout & styling in 390px and 1124px viewports
     await completedBadge.waitFor({ state: "visible" });
 
     const badgeText = (await completedBadge.textContent())?.trim();
-    assert.match(badgeText || "", /⏱️\s*≈\s*4秒/, "Badge text must contain ⏱️, ≈ and Chinese 4秒");
+    assert.match(badgeText || "", /≈\s*4秒/, "Badge text must contain ≈ and Chinese 4秒");
+    assert.equal(await completedBadge.locator('[data-pi-stopwatch-icon="true"]').count(), 1, "Badge must render monochrome SVG stopwatch icon");
 
     const badgeTitle = await completedBadge.getAttribute("title");
     assert.equal(
@@ -222,7 +223,8 @@ test("ProcessDurationBadge inline layout & styling in 390px and 1124px viewports
     );
     await runningBadge.waitFor({ state: "visible" });
     const runningText = (await runningBadge.textContent())?.trim();
-    assert.match(runningText || "", /⏱️\s*≈/, "Running badge must contain ⏱️ and ≈");
+    assert.match(runningText || "", /≈/, "Running badge must contain ≈");
+    assert.equal(await runningBadge.locator('[data-pi-stopwatch-icon="true"]').count(), 1, "Running badge must render monochrome SVG stopwatch icon");
 
     // 7. Zero page errors and zero console errors
     assert.equal(pageErrors.length, 0, `Page errors: ${pageErrors.join(", ")}`);

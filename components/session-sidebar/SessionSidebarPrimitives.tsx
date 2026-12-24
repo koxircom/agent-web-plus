@@ -8,8 +8,8 @@ import { restoreNativeUnread, persistNativeUnread, recordNativeUnreadDelta } fro
 import { type EnhancementProjectActivity } from "@/lib/project-status-store";
 import { useI18n } from "@/hooks/useI18n";
 
-export const SESSION_LIST_ITEM_HEIGHT = 36;
-export const SESSION_TAG_ROW_EXTRA = 24;
+export const SESSION_LIST_ITEM_HEIGHT = 32;
+export const SESSION_TAG_ROW_EXTRA = 21;
 export const SESSION_SEARCH_PREFERENCES_EVENT = "pi:session-search-preferences-change";
 export const ENHANCEMENT_SETTINGS_STORAGE_KEY = "pi-enh-settings-v1";
 export const SESSION_SEARCH_SHORTCUT_STORAGE_KEY = "pi-enh-plugin-session-search-shortcut";
@@ -475,6 +475,8 @@ export interface SessionSidebarProps {
   bootstrap?: SidebarBootstrap;
   executionEngine?: "pi" | "codex" | "acp";
   connectionId?: string | null;
+  /** Local server OS platform (process.platform), used to guard cross-OS cwd values. */
+  serverPlatform?: string | null;
   codexProjects?: readonly CodexProject[];
   codexProjectCatalogGeneration?: number | null;
   codexProjectCatalogStatus?: "idle" | "loading" | "ready" | "failed";

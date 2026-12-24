@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { upsertModelSpeedBadge } from "../native-chat-view-engine.ts";
 import { formatCompactTokens } from "../format-tokens.ts";
+import { setStopwatchBadgeContent } from "../stopwatch-icon.ts";
 
 export const MAX_KNOWN_STEP_SPEEDS = 500;
 export const MAX_LIVE_STEP_SPEEDS = 50;
@@ -67,11 +68,11 @@ export function insertDurationBadge(
   badge.setAttribute("data-tools", JSON.stringify(toolCounts || {}));
   if (uTime) badge.setAttribute("data-u-time", String(uTime));
   if (aTime) badge.setAttribute("data-a-time", String(aTime));
-  let badgeText = `⏱️ ${fmt(totalSec)}`;
+  let badgeText = `${fmt(totalSec)}`;
   if (pausedSec > 3) {
-    badgeText = `⏱️ ${fmt(realActiveSec)} (含中断${fmt(pausedSec)})`;
+    badgeText = `${fmt(realActiveSec)} (含中断${fmt(pausedSec)})`;
   }
-  if (badge.textContent !== badgeText) badge.textContent = badgeText;
+  setStopwatchBadgeContent(doc, badge, badgeText, 14);
 }
 
 export function syncAllDurationBadges(deps: {

@@ -19,5 +19,10 @@ test("NativeReadonlyImageGallery exposes a copy-image action beside download", a
   assert.match(source, /复制中…/);
   assert.match(css, /\.textButton\s*\{[^}]*min-width:\s*74px;/);
   assert.match(css, /\.message\[data-tone="success"\]\s*\{[^}]*color:\s*#4ade80;/);
+  assert.match(source, /aria-label="编辑图片"/);
+  assert.match(source, /NativeImageAnnotationEditor/);
+  assert.match(source, /handleEditorSave/);
+  assert.match(source, /已编辑/);
+  assert.match(css, /\.dialogEditing\s*\{[^}]*width:\s*100vw;/);
   assert.match(source, /data-tone=\{message === "已复制图片到剪贴板。" \? "success" : undefined\}/);
 });

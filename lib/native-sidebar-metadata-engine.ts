@@ -188,8 +188,8 @@ const SESSION_ODOO_ADDONS_MIN_REFRESH_GAP_MS = 3000;
 
 const SESSION_PINNED_HEADER_HEIGHT = 28;
 const SESSION_RECENTS_HEADER_HEIGHT = 34;
-const SESSION_NORMAL_ITEM_HEIGHT = 36;
-const SESSION_TAG_ROW_EXTRA = 24;
+const SESSION_NORMAL_ITEM_HEIGHT = 32;
+const SESSION_TAG_ROW_EXTRA = 21;
 
 const activeModelsConfigAbortControllers = new Set<AbortController>();
 let activeSessionTagsSyncPromise: Promise<void> | null = null;

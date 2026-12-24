@@ -28,6 +28,26 @@ const sessions = [
     relation: { kind: "subagent", parentSessionId: "root", profile: "worker", description: "修复顶栏 Token 金额遮挡", status: "running" },
   },
   {
+    path: "/tmp/sub-int.jsonl",
+    id: "sub-int",
+    cwd: "/workspace",
+    created: "2026-12-01T00:00:00Z",
+    modified: "2026-12-01T00:00:45Z",
+    messageCount: 2,
+    firstMessage: "int",
+    relation: { kind: "subagent", parentSessionId: "root", profile: "worker", description: "中断任务", status: "aborted" },
+  },
+  {
+    path: "/tmp/sub-fail.jsonl",
+    id: "sub-fail",
+    cwd: "/workspace",
+    created: "2026-12-01T00:00:00Z",
+    modified: "2026-12-01T00:00:40Z",
+    messageCount: 2,
+    firstMessage: "fail",
+    relation: { kind: "subagent", parentSessionId: "root", profile: "worker", description: "失败任务", status: "failed" },
+  },
+  {
     path: "/tmp/sub-done.jsonl",
     id: "sub-done",
     cwd: "/workspace",
@@ -39,7 +59,7 @@ const sessions = [
   },
 ];
 
-test("SubagentWorkPanel renders normal-chat entry cards instead of raw tool payloads", () => {
+test("SubagentWorkPanel renders normal-chat entry cards with unified status wording", () => {
   const html = renderToStaticMarkup(React.createElement(SubagentWorkPanel, {
     subagents: sessions,
     runningSessionIds: new Set(["sub-run"]),
@@ -57,6 +77,11 @@ test("SubagentWorkPanel renders normal-chat entry cards instead of raw tool payl
   assert.match(html, /data-status-glyph="completed"/);
   assert.match(html, /ag-status-glyph is-running/);
   assert.match(html, /ag-status-glyph is-completed/);
+  assert.match(html, />运行中</);
+  assert.match(html, />已中断</);
+  assert.match(html, />已失败</);
+  assert.match(html, />已完成</);
+  assert.doesNotMatch(html, />已暂停</);
   assert.doesNotMatch(html, /data-subagent-work-entry/);
   assert.doesNotMatch(html, /data-subagent-work-detail/);
 });
@@ -71,4 +96,5 @@ test("SubagentWorkPanel source owns no raw payload fetching, polling, or tool ou
   assert.doesNotMatch(source, /MarkdownBody/);
   assert.match(source, /onClick=\{\(\) => onOpenSession\?\.\(session\.id\)\}/);
   assert.match(source, /SubagentStatusGlyph/);
+  assert.match(source, /formatSubagentStatusLabel/);
 });

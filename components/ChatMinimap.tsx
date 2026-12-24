@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, type RefObject } from "react";
 import { isMessageGroupAnchor } from "@/lib/message-display";
 import type { AgentMessage, TextContent, UserMessage } from "@/lib/types";
-import { getNativeHistoryState, loadEarlierNativeHistory } from "@/lib/enhancement-chat-bridge";
+import { getNativeHistoryState, loadEarlierNativeHistory, loadEarlierNativeHistoryResult } from "@/lib/enhancement-chat-bridge";
 import { useNavigationIndex, type NavigationIndex } from "@/hooks/useNavigationIndex";
 import { useMinimapBookmarks } from "@/hooks/useMinimapBookmarks";
 import { useMobileHorizontalSwipe } from "@/hooks/useMobileHorizontalSwipe";
@@ -371,6 +371,12 @@ export function ChatMinimap({
     setLoadError(false);
     pendingNavigationOrdinalRef.current = null;
   }, [sessionId]);
+
+  useEffect(() => {
+    if (!historyState.hasEarlierMessages && loadError) {
+      setLoadError(false);
+    }
+  }, [historyState.hasEarlierMessages, loadError]);
 
   const railMetrics = useMemo(
     () => overlay
@@ -769,7 +775,8 @@ export function ChatMinimap({
     if (isLoadingEarlierRef.current) return false;
 
     const loader = typeof loadEarlierNativeHistory === "function" ? loadEarlierNativeHistory : null;
-    if (!loader) return false;
+    const detailedLoader = typeof loadEarlierNativeHistoryResult === "function" ? loadEarlierNativeHistoryResult : null;
+    if (!loader && !detailedLoader) return false;
 
     preservePreviewScroll();
     isLoadingEarlierRef.current = true;
@@ -781,6 +788,8 @@ export function ChatMinimap({
     (async () => {
       let pageCount = 0;
       let consecutiveNoUser = 0;
+      let busyRetries = 0;
+      let errorRetries = 0;
 
       try {
         while (true) {
@@ -810,21 +819,41 @@ export function ChatMinimap({
           const msgCountBefore = messagesBefore.length;
           const oldestEntryIdBefore = history.oldestEntryId || (messagesBefore[0] as any)?.entryId || null;
 
-          pageCount++;
-          let res: any;
+          let result: "loaded" | "busy" | "no-more" | "error";
           try {
-            res = await loader(fetchTail);
-          } catch (e) {
-            if (sessionGenerationRef.current !== generation) return;
-            setLoadError(true);
-            break;
+            if (detailedLoader) {
+              result = await detailedLoader(fetchTail);
+            } else {
+              result = (await loader!(fetchTail)) ? "loaded" : "busy";
+            }
+          } catch {
+            result = "error";
           }
 
           if (sessionGenerationRef.current !== generation) return;
-          if (res === false) {
+          if (result === "no-more") {
+            break;
+          }
+          if (result === "busy") {
+            busyRetries += 1;
+            if (busyRetries > 3) break;
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            continue;
+          }
+          if (result === "error") {
+            errorRetries += 1;
+            if (errorRetries <= 1) {
+              await new Promise((resolve) => setTimeout(resolve, 300));
+              continue;
+            }
+            const latestLoadedUsers = allMessagesRef.current.filter((message) => message.role === "user").length;
+            if (!readMinimapHistoryState(latestLoadedUsers).hasEarlierMessages) {
+              break;
+            }
             setLoadError(true);
             break;
           }
+          pageCount++;
 
           // 4. 等待两帧，确保 React commit 并更新 DOM/refs
           await waitForCommitFrames();
@@ -847,9 +876,9 @@ export function ChatMinimap({
           const cursorProgress = msgCountAfter > msgCountBefore ||
             oldestEntryIdAfter !== oldestEntryIdBefore;
 
-          // 若既无 user 进展，也无 cursor/消息集合进展，判定为无进展错误，停止重试
+          // 若既无 user 进展，也无 cursor/消息集合进展，停止本次加载但不显示失败，
+          // 保持“点击加载更多”可重试（避免压缩/空页/服务端边界被误报为加载失败）。
           if (!userProgress && !cursorProgress) {
-            setLoadError(true);
             break;
           }
 
@@ -913,30 +942,6 @@ export function ChatMinimap({
     targetTurnsRef.current = loadedCount;
     setTargetTurns(loadedCount);
   }, [preservePreviewScroll]);
-
-  useEffect(() => {
-    if (!visible && !overlay && !minimapHovered) return;
-    // An available title directory replaces eager transcript pagination. While
-    // capability discovery is pending/failed, never fall through to body reads.
-    if (navigation.value !== null) return;
-    const initial = getMinimapHistorySettings().initialTurns;
-    if (targetTurnsRef.current < initial) {
-      targetTurnsRef.current = initial;
-      setTargetTurns(initial);
-    }
-    const loadedCount = allMessagesRef.current.filter(message => message.role === "user").length;
-    const history = readMinimapHistoryState(loadedCount);
-    // ChatWindow installs the authoritative bridge before this passive effect.
-    // A visible rail starts with at least five user turns. Unsupported title
-    // directories use bounded native pagination; hidden rails remain idle.
-    if (!sessionId || history.sessionId !== sessionId || !history.hasEarlierMessages || loadedCount >= initial) return;
-    const attemptKey = `${sessionGenerationRef.current}:${initial}`;
-    if (initialLoadAttemptRef.current === attemptKey) return;
-    if (runContinuousLoad(initial, "initial")) {
-      // Network/budget failures require an explicit retry, never an effect loop.
-      initialLoadAttemptRef.current = attemptKey;
-    }
-  }, [allNodes.length, messages.length, minimapHovered, navigation.value, overlay, runContinuousLoad, sessionId, targetTurns, visible]);
 
   useEffect(() => {
     return () => {
@@ -1686,10 +1691,10 @@ export function ChatMinimap({
         const hiddenCount = Math.max(0, allNodes.length - visibleTurnsCount);
         const totalTurnsCount = historyState.totalTurns || allNodes.length;
 
-        let loadEarlierLabel = "加载更早轮次";
+        let loadEarlierLabel = "点击加载更多";
         let loadEarlierDisabled = false;
-        let loadEarlierTitle = "向上滚轮或点击加载更早对话";
-        let loadEarlierAriaLabel = "加载更早对话";
+        let loadEarlierTitle = "点击加载更早的对话轮次";
+        let loadEarlierAriaLabel = "点击加载更多更早对话";
 
         if (navigation.value === undefined && !navigation.error) {
           loadEarlierLabel = "正在读取轮次...";
@@ -1711,6 +1716,12 @@ export function ChatMinimap({
           loadEarlierDisabled = false;
           loadEarlierTitle = `展开本地未显示的 ${hiddenCount} 轮对话`;
           loadEarlierAriaLabel = `展开更早 ${hiddenCount} 轮对话`;
+        } else if (historyState.hasEarlierMessages) {
+          const remainingTurns = Math.max(0, totalTurnsCount - visibleTurnsCount);
+          loadEarlierLabel = remainingTurns > 0 ? `点击加载更多（还有 ${remainingTurns} 轮）` : "点击加载更多更早对话";
+          loadEarlierDisabled = false;
+          loadEarlierTitle = "点击加载更早的对话轮次";
+          loadEarlierAriaLabel = "点击加载更多更早对话";
         }
         const allTurnsLoaded = navigation.value !== undefined && !isLoadingEarlier && !loadError && !navigation.error && hiddenCount === 0 && (!historyState.hasEarlierMessages || Boolean(navigation.value && allNodes[0]?.targetTurn.userTurnNumber === 1));
 

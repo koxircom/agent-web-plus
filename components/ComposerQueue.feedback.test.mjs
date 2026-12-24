@@ -23,7 +23,9 @@ test("real errors keep a single nonempty alert outside queue layout flow", () =>
 test("two-click deletion confirmation remains independent from removed feedback", () => {
   assert.match(source, /confirmation\?\.signature === signature && confirmation\.index === originalIdx/);
   assert.match(source, /confirmTimer\.current = setTimeout\(\(\) => setConfirmation\(null\), 4500\)/);
-  assert.match(source, /confirming \? "再次点击确认删除" : "删除此排队消息"/);
+  assert.match(source, /const deleteTip = confirming \? undefined : action\.label;/);
+  assert.match(source, /再次点击确认删除第/);
+  assert.match(source, /pi-enh-queue-delete-confirm-text/);
 });
 
 test("queue recall avoids delayed rAF blink and vertical translate jump (v1.51.61)", () => {

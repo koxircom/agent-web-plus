@@ -27,6 +27,9 @@ import { getActiveQuickReplySnapshot, getNativeComposerSubmissionState, parseNat
 import { getNativeAnnotationCount, prepareNativeAnnotationSubmission } from "@/lib/native-quote-annotations-store";
 import { hasInlineQuoteTokens, parseInlineQuoteSegments } from "@/lib/inline-quote-token";
 import { applyQueueEditReinsert } from "@/lib/composer-queue-client";
+import { isDeliveredTextReconciled, selectVisibleRetainedSubmissions } from "@/lib/composer-queue-identity";
+import { isOptimisticSteerReconciled } from "@/lib/optimistic-steer-store";
+import type { ComposerQueueImageAttachment } from "./ComposerQueue";
 import { ComposerUndoStack, isMobileEnvironment } from "@/lib/native-composer-enhancements";
 import { useIsMobile, focusEditable } from "@/hooks/useIsMobile";
 import { useI18n } from "@/hooks/useI18n";
@@ -115,11 +118,11 @@ export {
 };
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
-  onSend, onAbort, onSteer, onFollowUp, isStreaming, isStopping = false, awaitingContinuation = false, executionEngine = "pi", connectionId, model, isAutoModelSelection, modelNames, modelList, modelError, modelsLoading, onModelChange, modelSwitching,
+  onSend, onAbort, onSteer, onFollowUp, isStreaming, isToolBusy = false, isStopping = false, awaitingContinuation = false, executionEngine = "pi", connectionId, model, isAutoModelSelection, modelNames, modelList, modelError, modelsLoading, onModelChange, modelSwitching,
   durableModeEnabled = false, onDurableModeChange, durableSessionId = null, isCompacting = false, compactError, compactResult, inlineSuggestion, hasConversation = false, isLoading = false,
   thinkingDefaultEngine, thinkingLevel, isAutoThinkingSelection = false, onThinkingLevelChange, onThinkingLevelSelect, availableThinkingLevels, thinkingLevelMap,
   engineModeId, availableEngineModes, onEngineModeChange, serviceTier = "default", onServiceTierChange,
-  retryInfo, queuedMessages, queueSyncStatus = "ready", inputHistory = [], retainedSubmissions = [], recoverableSubmissions = [], currentPromptSessionId, quickReplyEntryId, onConfirmSavedPrompt, onDiscardSavedPrompt, deliveredRequestIds = [], onRecallQueue, onRestoreRecall, onQueuePreviewChange,
+  retryInfo, queuedMessages, queueSyncStatus = "ready", inputHistory = [], retainedSubmissions = [], recoverableSubmissions = [], currentPromptSessionId, quickReplyEntryId, onConfirmSavedPrompt, onDiscardSavedPrompt, deliveredRequestIds = [], deliveredUserMessages, onSendNow, onRecallQueue, onRestoreRecall, onQueuePreviewChange,
   slashCommands, slashCommandsLoading, onLoadSlashCommands, onGetArgumentCompletions,
   onBuiltinCommand,
  onAudioUnlock,
@@ -182,6 +185,50 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   useEffect(() => { setCompactErrorDismissed(false); }, [compactError]);
   const [builtinCommandPending, setBuiltinCommandPending] = useState(false);
   const builtinCommandPendingRef = useRef(false);
+  const nativeQueueRequestIds = useMemo(
+    () => [
+      ...(queuedMessages?.steering ?? []).map((_, i) => queuedMessages?.requestIds?.steering?.[i] ?? null),
+      ...(queuedMessages?.followUp ?? []).map((_, i) => queuedMessages?.requestIds?.followUp?.[i] ?? null),
+    ],
+    [queuedMessages?.steering, queuedMessages?.followUp, queuedMessages?.requestIds],
+  );
+  const hasVisibleRetainedSubmissions = useMemo(
+    () => selectVisibleRetainedSubmissions({
+      sessionId: draftKey ?? "",
+      retainedSubmissions,
+      nativeRequestIds: nativeQueueRequestIds,
+      deliveredRequestIds,
+      deliveredUserMessages,
+      optimistic: [],
+      isRecalled: (token, requestId) => isQueueIdentityRecalled(draftKey ?? "", token, requestId),
+      isReconciled: (requestId) =>
+        isOptimisticSteerReconciled(draftKey ?? "", requestId) ||
+        isDeliveredTextReconciled(draftKey ?? "", requestId),
+    }).length > 0,
+    [draftKey, retainedSubmissions, nativeQueueRequestIds, deliveredRequestIds, deliveredUserMessages],
+  );
+  const queueSendNowInFlightRef = useRef(false);
+  const handleQueueSendNow = useCallback(async (text: string, images?: ComposerQueueImageAttachment[]) => {
+    if (queueSendNowInFlightRef.current) return;
+    queueSendNowInFlightRef.current = true;
+    try {
+      if (onSendNow) {
+        await onSendNow(text, images);
+        return;
+      }
+      const attached: AttachedImage[] | undefined = images && images.length > 0
+        ? images.map((img) => ({
+            data: img.data,
+            mimeType: img.mimeType,
+            previewUrl: img.previewUrl || `data:${img.mimeType};base64,${img.data}`,
+          }))
+        : undefined;
+      if (!text.trim() && (!attached || attached.length === 0)) return;
+      await Promise.resolve(onSend(text, attached));
+    } finally {
+      queueSendNowInFlightRef.current = false;
+    }
+  }, [onSend, onSendNow]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const quoteMirrorRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -1453,11 +1500,26 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       {((queuedMessages?.steering ?? []).some((_, i) => !isQueueIdentityRecalled(draftKey ?? "", queuedMessages?.queueTokens?.steering?.[i], queuedMessages?.requestIds?.steering?.[i])) ||
         (queuedMessages?.followUp ?? []).some((_, i) => !isQueueIdentityRecalled(draftKey ?? "", queuedMessages?.queueTokens?.followUp?.[i], queuedMessages?.requestIds?.followUp?.[i])) ||
         (queuedPreviewVisible && queuedSubmissionPreview !== null) ||
-        retainedSubmissions.some(
-          (row) => row.sessionId === (draftKey ?? "") && Boolean(row.streamingBehavior) && row.status !== "recalled" && row.status !== "staged" && !isQueueIdentityRecalled(draftKey ?? "", null, row.requestId),
-        ) ||
+        hasVisibleRetainedSubmissions ||
         (isCodexActive && modesEnabled && goalVisible)) && (
-        <LazyComposerQueue sessionId={draftKey ?? ""} executionEngine={executionEngine ?? "pi"} queuedMessages={queuedMessages} syncStatus={queueSyncStatus} onRecallQueue={onRecallQueue} onRestoreRecall={onRestoreRecall} pending={queuedPreviewVisible ? queuedSubmissionPreview : null} retainedSubmissions={retainedSubmissions} deliveredRequestIds={deliveredRequestIds} goalVisible={isCodexActive && modesEnabled && goalVisible} onGoalHostChange={setGoalHost} />
+        <LazyComposerQueue
+          sessionId={draftKey ?? ""}
+          executionEngine={executionEngine ?? "pi"}
+          queuedMessages={queuedMessages}
+          syncStatus={queueSyncStatus}
+          isStreaming={isStreaming}
+          isToolBusy={isToolBusy}
+          onRecallQueue={onRecallQueue}
+          onRestoreRecall={onRestoreRecall}
+          onStop={onAbort}
+          onSendNow={handleQueueSendNow}
+          pending={queuedPreviewVisible ? queuedSubmissionPreview : null}
+          retainedSubmissions={retainedSubmissions}
+          deliveredRequestIds={deliveredRequestIds}
+          deliveredUserMessages={deliveredUserMessages}
+          goalVisible={isCodexActive && modesEnabled && goalVisible}
+          onGoalHostChange={setGoalHost}
+        />
       )}
       <WorkgroupHandoffReviews sessionId={currentPromptSessionId} isStreaming={isStreaming} queueCount={queuedCount} />
       {extensionPanel}
@@ -1614,7 +1676,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               border: "none",
               outline: "none",
               resize: "none",
-              color: hasInlineQuoteMirror && !suggestionComposing ? "transparent" : "var(--text)",
+              color: hasInlineQuoteMirror ? "transparent" : "var(--text)",
               caretColor: "var(--text)",
               position: "relative",
               zIndex: 1,

@@ -1207,6 +1207,13 @@ var ENHANCEMENT_METADATA = {
     "alwaysOff": true,
     "moduleId": "session-sidebar",
     "moduleDefaultEnabled": true
+  },
+  "sidebar-phone-screen-shortcut": {
+    "defaultEnabled": true,
+    "alwaysOn": false,
+    "alwaysOff": false,
+    "moduleId": null,
+    "moduleDefaultEnabled": true
   }
 };
 function createFastPluginReader(storageGetter, metadata = ENHANCEMENT_METADATA) {

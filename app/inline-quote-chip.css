@@ -246,8 +246,12 @@ html:not(.dark):not([data-theme="dark"]):not([data-theme="black"]) .awp-inline-q
 .chat-input-quote-mirror {
   position: absolute;
   inset: 0;
-  z-index: 0;
+  /* Above the textarea so IME composition highlights and selections in the
+     transparent textarea never cover the colored mirror text. */
+  z-index: 2;
   pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
   overflow-y: auto;
   overflow-x: hidden;
   scrollbar-width: none;
@@ -275,14 +279,6 @@ html:not(.dark):not([data-theme="dark"]):not([data-theme="black"]) .awp-inline-q
 .chat-input-editor-field > textarea.chat-input-textarea {
   position: relative;
   z-index: 1;
-}
-
-.chat-input-editor-field[data-composing="true"] > textarea.chat-input-textarea--mirrored {
-  color: var(--text) !important;
-}
-
-.chat-input-editor-field[data-composing="true"] .chat-input-quote-mirror {
-  visibility: hidden;
 }
 
 .chat-input-editor-field > textarea.chat-input-textarea--mirrored::placeholder {

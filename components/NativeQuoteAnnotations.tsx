@@ -457,7 +457,9 @@ function insertInlineQuoteTokenIntoComposer(quote: string): boolean {
   const after = current.slice(end);
   let insert = token;
   if (before && !/[\s\n]$/.test(before)) insert = " " + insert;
-  if (after && !/^[\s\n]/.test(after)) insert = insert + " ";
+  // Always leave one space after an inserted quote (including at the end of
+  // the draft), so text typed next does not stick to the quote token.
+  if (!/^[\s\n]/.test(after)) insert = insert + " ";
   const next = before + insert + after;
   const caret = before.length + insert.length;
   composerSelectionMemory = { start: caret, end: caret, value: next };

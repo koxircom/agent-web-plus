@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import { PwaRegistration } from "@/components/PwaRegistration";
+import { ChunkLoadRecoveryListener } from "@/components/ChunkLoadRecoveryListener";
 import { THEME_INIT_SCRIPT } from "@/lib/theme";
 import { BRAND_NAME } from "@/lib/branding";
 import "./globals.css";
@@ -102,6 +103,7 @@ export default function RootLayout({
       <body translate="no" className="notranslate" tabIndex={-1} suppressHydrationWarning>
         {children}
         <PwaRegistration />
+        <ChunkLoadRecoveryListener />
       </body>
     </html>
   );

@@ -20,6 +20,16 @@
   backdrop-filter: blur(5px);
 }
 
+.dialogEditing {
+  inset: 0;
+  width: 100vw;
+  max-width: none;
+  height: 100dvh;
+  max-height: none;
+  margin: 0;
+  background: rgb(0 0 0 / 94%);
+}
+
 .shell {
   box-sizing: border-box;
   display: grid;

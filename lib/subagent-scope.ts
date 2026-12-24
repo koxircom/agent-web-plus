@@ -31,8 +31,12 @@ export function isSubagentVisibleInSession(
 
 /**
  * Data-layer visibility boundary for the subagent work panel and topbar
- * status indicator. Only subagents belonging to the active session family and
- * associated with the currently selected session are returned.
+ * status indicator. Whenever any member of the active session family (its
+ * root or one of its subagents) is selected, all legitimate subagents under
+ * that family's root are returned so the work panel keeps the full list open
+ * while the selected card is marked as the current chat. Entries whose
+ * ancestry cannot be traced back to the family root (forged cross-family
+ * entries) are filtered out.
  */
 export function scopedSubagentsForSession(
   family: SessionFamily | null | undefined,
@@ -40,10 +44,18 @@ export function scopedSubagentsForSession(
   sessionsById?: ReadonlyMap<string, SessionInfo>,
 ): SessionInfo[] {
   if (!family || !selectedSessionId) return [];
-  const familyIds = new Set([family.root.id, ...family.subagents.map((session) => session.id)]);
+  const rootId = family.root.id;
+  const familyIds = new Set([rootId, ...family.subagents.map((session) => session.id)]);
   if (!familyIds.has(selectedSessionId)) return [];
+  const selectedBelongsToRoot = selectedSessionId === rootId
+    || family.subagents.some((session) => (
+      session.id === selectedSessionId
+      && session.relation?.kind === "subagent"
+      && isSubagentVisibleInSession(session, rootId, sessionsById)
+    ));
+  if (!selectedBelongsToRoot) return [];
   return family.subagents.filter((subagent) => (
     subagent.relation?.kind === "subagent"
-    && isSubagentVisibleInSession(subagent, selectedSessionId, sessionsById)
+    && isSubagentVisibleInSession(subagent, rootId, sessionsById)
   ));
 }

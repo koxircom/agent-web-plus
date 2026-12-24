@@ -1,7 +1,7 @@
 import * as acp from "@agentclientprotocol/sdk";
 import { execFile, spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -741,13 +741,58 @@ export async function readAcpLocalCliStatus(): Promise<AcpLocalCliStatus> {
   };
 }
 
+const ACP_CLI_VERSION_CACHE_TTL_MS = 5 * 60_000;
+const ACP_CLI_VERSION_CACHE_KEY = "__pi_awp_acp_cli_version_cache_v1__";
+
+interface AcpCliVersionCacheEntry {
+  statKey: string;
+  version: string;
+  expiresAt: number;
+}
+
+function acpCliVersionCache(): Map<string, AcpCliVersionCacheEntry> {
+  const g = globalThis as Record<string, unknown>;
+  if (!(g[ACP_CLI_VERSION_CACHE_KEY] instanceof Map)) {
+    g[ACP_CLI_VERSION_CACHE_KEY] = new Map<string, AcpCliVersionCacheEntry>();
+  }
+  return g[ACP_CLI_VERSION_CACHE_KEY] as Map<string, AcpCliVersionCacheEntry>;
+}
+
+function acpBinaryStatKey(binaryPath: string): string | null {
+  try {
+    const info = statSync(binaryPath);
+    return `${info.mtimeMs}:${info.size}`;
+  } catch {
+    return null;
+  }
+}
+
+export function invalidateAcpCliVersionCache(binaryPath?: string): void {
+  if (!binaryPath) {
+    acpCliVersionCache().clear();
+    return;
+  }
+  acpCliVersionCache().delete(binaryPath);
+}
+
 export async function readInstalledAcpCliVersion(binaryPath: string): Promise<string | null> {
   try {
-    if ((binaryPath.includes("/") || binaryPath.includes("\\")) && !existsSync(binaryPath)) {
-      return null;
+    const isPath = binaryPath.includes("/") || binaryPath.includes("\\");
+    let statKey: string | null = null;
+    if (isPath) {
+      if (!existsSync(binaryPath)) return null;
+      statKey = acpBinaryStatKey(binaryPath);
+    }
+    const cache = acpCliVersionCache();
+    const cached = statKey ? cache.get(binaryPath) : undefined;
+    if (cached && statKey && cached.statKey === statKey && cached.expiresAt > Date.now()) {
+      return cached.version;
     }
     const { stdout } = await execFileAsync(binaryPath, ["--version"], { timeout: 5_000 });
     const trimmed = String(stdout || "").trim().split(/\s+/)[0];
+    if (trimmed && statKey) {
+      cache.set(binaryPath, { statKey, version: trimmed, expiresAt: Date.now() + ACP_CLI_VERSION_CACHE_TTL_MS });
+    }
     return trimmed || null;
   } catch {
     return null;
@@ -843,13 +888,39 @@ interface AcpCachedCatalog {
 }
 
 const ACP_CATALOG_CACHE_TTL_MS = 5 * 60_000;
+const ACP_ENV_CACHE_TTL_AUTHENTICATED_MS = 5 * 60_000;
+const ACP_ENV_CACHE_TTL_UNAUTHENTICATED_MS = 60_000;
+const ACP_ENV_CACHE_TTL_ERROR_MS = 15_000;
+
+interface AcpEnvironmentCacheIdentity {
+  settingsKey: string;
+  binarySig: string;
+}
+
+interface AcpEnvironmentCacheEntry extends AcpEnvironmentCacheIdentity {
+  at: number;
+  status: AcpEnvironmentStatus;
+}
 
 interface AcpDiscoveryGlobalState {
   cachedCatalog: AcpCachedCatalog | null;
+  cachedEnvironment: AcpEnvironmentCacheEntry | null;
   cachedSessionList: { at: number; unauthenticated?: boolean; sessions: SessionInfo[] } | null;
   inFlightProbe: Promise<AcpEnvironmentStatus> | null;
+  inFlightProbeIdentity: AcpEnvironmentCacheIdentity | null;
   inFlightSessionList: Promise<SessionInfo[]> | null;
   inFlightForceSessionList: Promise<SessionInfo[]> | null;
+}
+
+function acpEnvironmentCacheIdentity(settings: AcpSettings, binaryPath: string): AcpEnvironmentCacheIdentity {
+  const binarySig = acpBinaryStatKey(binaryPath) ?? (existsSync(binaryPath) ? "unreadable" : "missing");
+  return { settingsKey: JSON.stringify(settings), binarySig };
+}
+
+function acpEnvironmentCacheTtlMs(status: AcpEnvironmentStatus): number {
+  if (!status.installed) return ACP_ENV_CACHE_TTL_ERROR_MS;
+  if (status.error) return ACP_ENV_CACHE_TTL_ERROR_MS;
+  return status.authenticated ? ACP_ENV_CACHE_TTL_AUTHENTICATED_MS : ACP_ENV_CACHE_TTL_UNAUTHENTICATED_MS;
 }
 
 const ACP_DISCOVERY_STATE_KEY = "__pi_awp_acp_discovery_state_v1__";
@@ -859,13 +930,17 @@ function acpDiscoveryState(): AcpDiscoveryGlobalState {
   if (!g[ACP_DISCOVERY_STATE_KEY]) {
     g[ACP_DISCOVERY_STATE_KEY] = {
       cachedCatalog: null,
+      cachedEnvironment: null,
       cachedSessionList: null,
       inFlightProbe: null,
+      inFlightProbeIdentity: null,
       inFlightSessionList: null,
       inFlightForceSessionList: null,
     } satisfies AcpDiscoveryGlobalState;
   }
   const state = g[ACP_DISCOVERY_STATE_KEY] as AcpDiscoveryGlobalState;
+  if (state.cachedEnvironment === undefined) state.cachedEnvironment = null;
+  if (state.inFlightProbeIdentity === undefined) state.inFlightProbeIdentity = null;
   if (state.inFlightSessionList === undefined) state.inFlightSessionList = null;
   if (state.inFlightForceSessionList === undefined) state.inFlightForceSessionList = null;
   return state;
@@ -882,10 +957,13 @@ function findReusableAcpRuntime(settings: AcpSettings, opts?: { idleOnly?: boole
   return null;
 }
 
-async function runProbeAcpEnvironment(force = false, preferredCwd?: string): Promise<AcpEnvironmentStatus> {
-  const discovery = acpDiscoveryState();
-  const settings = await readAcpSettings();
-  const binaryPath = resolveAcpBinaryPath(settings);
+async function computeProbeAcpEnvironment(
+  force: boolean,
+  preferredCwd: string | undefined,
+  settings: AcpSettings,
+  binaryPath: string,
+  discovery: AcpDiscoveryGlobalState,
+): Promise<AcpEnvironmentStatus> {
   const version = await readInstalledAcpCliVersion(binaryPath);
   const pubSettings = toPublicAcpSettings(settings);
   if (!version) {
@@ -1059,25 +1137,76 @@ async function runProbeAcpEnvironment(force = false, preferredCwd?: string): Pro
   }
 }
 
-export async function probeAcpEnvironment(force = false, preferredCwd?: string): Promise<AcpEnvironmentStatus> {
+async function executeAcpProbeAndCache(
+  force: boolean,
+  preferredCwd: string | undefined,
+  settings: AcpSettings,
+  binaryPath: string,
+  identity: AcpEnvironmentCacheIdentity,
+): Promise<AcpEnvironmentStatus> {
   const discovery = acpDiscoveryState();
-  if (!force && discovery.inFlightProbe) {
+  const status = await computeProbeAcpEnvironment(force, preferredCwd, settings, binaryPath, discovery);
+  discovery.cachedEnvironment = { at: Date.now(), ...identity, status };
+  return status;
+}
+
+async function runProbeAcpEnvironment(force = false, preferredCwd?: string): Promise<AcpEnvironmentStatus> {
+  const discovery = acpDiscoveryState();
+  const settings = await readAcpSettings();
+  const binaryPath = resolveAcpBinaryPath(settings);
+  const identity = acpEnvironmentCacheIdentity(settings, binaryPath);
+  const sameIdentity = (candidate: AcpEnvironmentCacheIdentity | null) => Boolean(
+    candidate && candidate.settingsKey === identity.settingsKey && candidate.binarySig === identity.binarySig,
+  );
+  const cached = discovery.cachedEnvironment;
+  if (!force && cached && sameIdentity(cached)) {
+    if (Date.now() - cached.at < acpEnvironmentCacheTtlMs(cached.status)) {
+      return cached.status;
+    }
+    // Stale-while-revalidate: serve the last known status immediately and refresh once in the background.
+    if (!discovery.inFlightProbe || !sameIdentity(discovery.inFlightProbeIdentity)) {
+      const refresh = executeAcpProbeAndCache(true, preferredCwd, settings, binaryPath, identity).finally(() => {
+        if (discovery.inFlightProbe === refresh) {
+          discovery.inFlightProbe = null;
+          discovery.inFlightProbeIdentity = null;
+        }
+      });
+      discovery.inFlightProbe = refresh;
+      discovery.inFlightProbeIdentity = identity;
+      void refresh.catch(() => {});
+    }
+    return cached.status;
+  }
+  if (!force && discovery.inFlightProbe && sameIdentity(discovery.inFlightProbeIdentity)) {
     return await discovery.inFlightProbe;
   }
-  const run = runProbeAcpEnvironment(force, preferredCwd).finally(() => {
-    if (discovery.inFlightProbe === run) discovery.inFlightProbe = null;
+  const run = executeAcpProbeAndCache(force, preferredCwd, settings, binaryPath, identity).finally(() => {
+    if (discovery.inFlightProbe === run) {
+      discovery.inFlightProbe = null;
+      discovery.inFlightProbeIdentity = null;
+    }
   });
-  if (!force) discovery.inFlightProbe = run;
+  if (!force) {
+    discovery.inFlightProbe = run;
+    discovery.inFlightProbeIdentity = identity;
+  }
   return await run;
+}
+
+export async function probeAcpEnvironment(force = false, preferredCwd?: string): Promise<AcpEnvironmentStatus> {
+  return await runProbeAcpEnvironment(force, preferredCwd);
 }
 
 export function resetAcpDiscoveryCaches(): void {
   const discovery = acpDiscoveryState();
   discovery.cachedCatalog = null;
+  discovery.cachedEnvironment = null;
   discovery.cachedSessionList = null;
   discovery.inFlightProbe = null;
+  discovery.inFlightProbeIdentity = null;
   discovery.inFlightSessionList = null;
   discovery.inFlightForceSessionList = null;
+  invalidateAcpCliVersionCache();
 }
 
 export function invalidateAcpSessionListCache(): void {

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { NoticeItem } from "@/hooks/useAgentSession";
 import { classifyNotice } from "@/lib/notice-classifier";
+import { isInlineStatusBarNotice } from "@/lib/composer-status-bar";
 import { noticeRecoveryHelp } from "@/lib/notice-recovery";
 import { copyText } from "@/lib/clipboard";
 
@@ -135,7 +136,7 @@ function NoticeRecoveryActions({ notice, sessionId, onRefresh, onOpenConnectionS
 const NOTICE_MAX_HEIGHT_PX = 220;
 const NOTICE_TEXT_MAX_HEIGHT_PX = NOTICE_MAX_HEIGHT_PX - 18;
 
-export function NoticeShelf({ notices, floating = false, onPauseChange, onDismiss, onRefresh, onOpenConnectionSettings, sessionId }: {
+export function NoticeShelf({ notices, floating = false, onPauseChange, onDismiss, onRefresh, onOpenConnectionSettings, sessionId, inlineStatusBarHandled = false }: {
   notices: NoticeItem[];
   floating?: boolean;
   onPauseChange?: (id: string | null) => void;
@@ -143,6 +144,7 @@ export function NoticeShelf({ notices, floating = false, onPauseChange, onDismis
   onRefresh?: () => void;
   onOpenConnectionSettings?: () => void;
   sessionId?: string;
+  inlineStatusBarHandled?: boolean;
 }) {
   const loggedInternalIdsRef = useRef<Set<string>>(new Set());
   const classifiedNotices = notices.map((notice) => ({
@@ -150,7 +152,10 @@ export function NoticeShelf({ notices, floating = false, onPauseChange, onDismis
     classification: classifyNotice(notice),
   }));
   const suppressedNotices = classifiedNotices.filter((entry) => entry.classification.suppressShelf);
-  const visibleNotices = classifiedNotices.filter((entry) => !entry.classification.suppressShelf);
+  const visibleNotices = classifiedNotices.filter((entry) => (
+    !entry.classification.suppressShelf
+    && (!inlineStatusBarHandled || !isInlineStatusBarNotice(entry.notice, entry.classification))
+  ));
 
   useEffect(() => {
     if (suppressedNotices.length === 0) return;

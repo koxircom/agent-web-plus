@@ -16,12 +16,12 @@ import { formatCompactTokens } from "@/lib/format-tokens";
 import { formatPostCompactionEstimateNote } from "@/lib/post-compaction-context";
 import { scopedSubagentsForSession } from "@/lib/subagent-scope";
 import {
-  subagentIndicatorStateForSession,
-  summarizeSubagentIndicatorStates,
-  unifiedSubagentStatusToIndicatorState,
-  type SubagentIndicatorState,
+  subagentDetailStatusForSession,
+  summarizeSubagentStatuses,
+  unifiedSubagentStatusToDetailStatus,
+  type SubagentDetailStatus,
 } from "@/lib/subagent-status-indicator";
-import { SUBAGENTS_WORK_TAB_ID, SWARM_WORK_TAB_ID } from "@/lib/live-work-tabs";
+import { PHONE_SCREEN_WORK_TAB_ID, SUBAGENTS_WORK_TAB_ID, SWARM_WORK_TAB_ID } from "@/lib/live-work-tabs";
 import { TopbarLiveWorkIndicators } from "./TopbarLiveWorkIndicators";
 import { getEngineCapabilities } from "@/lib/execution-engine-capabilities";
 import {
@@ -84,8 +84,13 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
     openSwarmPanel,
     openSwarmWorkTab,
     openSubagentsWorkTab,
+    openPhoneWorkTab,
     swarmWorkTabOpen,
     subagentsWorkTabOpen,
+    phoneWorkTabOpen,
+    phoneBridgeAvailable,
+    phoneActive,
+    closeWorkTab,
     activeFileTabId,
     overflowMenuRect,
     overflowMenuRef,
@@ -193,10 +198,10 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
   }, [activeSessionFamily, selectedSession?.id, sessionsWithSelection]);
 
   const subagentIndicator = useMemo(() => {
-    const states: SubagentIndicatorState[] = [];
+    const detailStatuses: SubagentDetailStatus[] = [];
     for (const session of scopedSubagentSessions) {
-      const state = subagentIndicatorStateForSession(session, runningSessionIds);
-      if (state) states.push(state);
+      const status = subagentDetailStatusForSession(session, runningSessionIds);
+      if (status) detailStatuses.push(status);
     }
     // Codex/ACP subagents are loaded per selected parent session; include them
     // only when the active engine owns that scoped subagent list.
@@ -204,18 +209,89 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
       const items = Array.isArray(tasksSnapshot?.allItems) ? tasksSnapshot.allItems : [];
       for (const item of items as Array<{ kind?: string; status?: string }>) {
         if (item.kind === "codex_subagent" || item.kind === "acp_subagent") {
-          states.push(unifiedSubagentStatusToIndicatorState(item.status));
+          detailStatuses.push(unifiedSubagentStatusToDetailStatus(item.status));
         }
       }
     }
-    return summarizeSubagentIndicatorStates(states);
+    return summarizeSubagentStatuses(detailStatuses);
   }, [activeExecutionEngine, runningSessionIds, scopedSubagentSessions, selectedSession, tasksSnapshot]);
 
-  const liveSubagentCount = subagentIndicator?.count ?? 0;
   const liveSubagentState = subagentIndicator?.state ?? "completed";
+  const liveSubagentCount = subagentIndicator?.count ?? 0;
 
   const swarmCurrent = Boolean(swarmWorkTabOpen && rightPanelOpen && activeFileTabId === SWARM_WORK_TAB_ID);
   const subagentsCurrent = Boolean(subagentsWorkTabOpen && rightPanelOpen && activeFileTabId === SUBAGENTS_WORK_TAB_ID);
+  const phoneCurrent = Boolean(phoneWorkTabOpen && rightPanelOpen && activeFileTabId === PHONE_SCREEN_WORK_TAB_ID);
+  const handleToggleSwarmWorkTab = () => {
+    if (swarmCurrent) {
+      closeWorkTab?.("swarm");
+    } else if (typeof openSwarmWorkTab === "function") {
+      openSwarmWorkTab(null);
+    } else {
+      openSwarmPanel?.(null);
+    }
+  };
+  const handleToggleSubagentsWorkTab = () => {
+    if (subagentsCurrent) {
+      closeWorkTab?.("subagents");
+    } else if (typeof openSubagentsWorkTab === "function") {
+      openSubagentsWorkTab();
+    } else {
+      openCodexSubagentsPanel?.(null);
+    }
+  };
+  const phoneButton = phoneBridgeAvailable ? (
+    <button
+      type="button"
+      data-topbar-phone-screen="true"
+      aria-pressed={phoneCurrent}
+      aria-label={locale?.toLowerCase().startsWith("en") ? "Phone live screen" : "手机实时画面"}
+      title={locale?.toLowerCase().startsWith("en") ? "Phone live screen" : "手机实时画面"}
+      className={isMobile ? undefined : "ow-topbar-btn"}
+      onClick={() => {
+        if (phoneCurrent) {
+          closeWorkTab?.("phone");
+        } else {
+          openPhoneWorkTab?.();
+        }
+      }}
+      style={{
+        position: "relative",
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: isMobile ? TOP_BAR_ICON_BUTTON_SIZE : 28,
+        height: isMobile ? TOP_BAR_ICON_BUTTON_SIZE : 28,
+        padding: 0,
+        border: "none",
+        borderRadius: isMobile ? 0 : 8,
+        background: phoneCurrent ? "color-mix(in srgb, var(--accent) 14%, transparent)" : "transparent",
+        color: phoneCurrent ? "var(--accent)" : "var(--text-muted)",
+        cursor: "pointer",
+        flexShrink: 0,
+        transition: "color 0.14s, background-color 0.14s",
+      }}
+    >
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="6" y="2" width="12" height="20" rx="2.5" />
+        <line x1="12" y1="18" x2="12.01" y2="18" />
+      </svg>
+      {phoneActive && (
+        <span
+          aria-hidden="true"
+          style={{
+            position: "absolute",
+            top: 4,
+            right: 4,
+            width: 6,
+            height: 6,
+            borderRadius: "50%",
+            background: "#10b981",
+          }}
+        />
+      )}
+    </button>
+  ) : null;
 
   const closeOverflow = useCallback(() => {
     setMobileToolbarMoreOpen?.(false);
@@ -313,18 +389,14 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                 swarmCount={liveSwarmCount}
                 subagentCount={liveSubagentCount}
                 subagentState={liveSubagentState}
+                subagentSummary={subagentIndicator}
                 locale={locale}
                 swarmCurrent={swarmCurrent}
                 subagentsCurrent={subagentsCurrent}
-                onOpenSwarm={() => {
-                  if (typeof openSwarmWorkTab === "function") openSwarmWorkTab(null);
-                  else openSwarmPanel?.(null);
-                }}
-                onOpenSubagents={() => {
-                  if (typeof openSubagentsWorkTab === "function") openSubagentsWorkTab();
-                  else openCodexSubagentsPanel?.(null);
-                }}
+                onOpenSwarm={handleToggleSwarmWorkTab}
+                onOpenSubagents={handleToggleSubagentsWorkTab}
               />
+              {phoneButton}
               {tasksBadgeCount > 0 && typeof renderTasksButton === "function" && renderTasksButton(true)}
               <TopbarOverflowButton
                 buttonRef={resolvedOverflowTriggerRef}
@@ -379,18 +451,14 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                 swarmCount={liveSwarmCount}
                 subagentCount={liveSubagentCount}
                 subagentState={liveSubagentState}
+                subagentSummary={subagentIndicator}
                 locale={locale}
                 swarmCurrent={swarmCurrent}
                 subagentsCurrent={subagentsCurrent}
-                onOpenSwarm={() => {
-                  if (typeof openSwarmWorkTab === "function") openSwarmWorkTab(null);
-                  else openSwarmPanel?.(null);
-                }}
-                onOpenSubagents={() => {
-                  if (typeof openSubagentsWorkTab === "function") openSubagentsWorkTab();
-                  else openCodexSubagentsPanel?.(null);
-                }}
+                onOpenSwarm={handleToggleSwarmWorkTab}
+                onOpenSubagents={handleToggleSubagentsWorkTab}
               />
+              {phoneButton}
               {renderSafetyModeButton(false)}
               {renderSessionStatsButton(false)}
               {overflowItems.length > 0 && (

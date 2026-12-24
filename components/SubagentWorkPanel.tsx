@@ -3,7 +3,7 @@
 import { useMemo } from "react";
 import { SubagentStatusGlyph } from "./SubagentStatusGlyph";
 import { reconcileSubagentStatus } from "@/lib/subagent-session-snapshot";
-import { subagentStatusToIndicatorState } from "@/lib/subagent-status-indicator";
+import { formatSubagentStatusLabel, subagentStatusToIndicatorState } from "@/lib/subagent-status-indicator";
 import type { SessionInfo, SubagentSessionStatus } from "@/lib/types";
 
 export interface SubagentWorkPanelProps {
@@ -15,22 +15,22 @@ export interface SubagentWorkPanelProps {
   locale?: string;
 }
 
-function statusColor(status: SubagentSessionStatus): string {
+function statusColor(status: SubagentSessionStatus | string): string {
   if (status === "running" || status === "starting") return "var(--accent)";
   if (status === "completed") return "#16a34a";
   if (status === "failed") return "#dc2626";
-  if (status === "aborted") return "#d97706";
+  if (
+    status === "aborted" ||
+    status === "interrupted" ||
+    status === "queued" ||
+    status === "waiting" ||
+    status === "waiting_decision" ||
+    status === "needs_review" ||
+    status === "paused"
+  ) {
+    return "#d97706";
+  }
   return "var(--text-dim)";
-}
-
-function statusLabel(status: SubagentSessionStatus, en: boolean): string {
-  if (status === "running") return en ? "Running" : "运行中";
-  if (status === "starting") return en ? "Starting" : "启动中";
-  if (status === "queued") return en ? "Queued" : "排队中";
-  if (status === "completed") return en ? "Completed" : "已完成";
-  if (status === "failed") return en ? "Failed" : "失败";
-  if (status === "aborted") return en ? "Interrupted" : "已中断";
-  return en ? "Interrupted" : "已中断";
 }
 
 function isActiveStatus(status: SubagentSessionStatus): boolean {
@@ -142,7 +142,8 @@ export function SubagentWorkPanel({
           const { session, status, title, profile } = item;
           const time = relativeTime(session.modified, locale);
           const isSelected = selectedSessionId === session.id;
-          const label = `${title} · ${profile} · ${statusLabel(status, en)}${isSelected ? (en ? " · current chat" : " · 当前会话") : ""}`;
+          const statusText = formatSubagentStatusLabel(status, locale);
+          const label = `${title} · ${profile} · ${statusText}${isSelected ? (en ? " · current chat" : " · 当前会话") : ""}`;
           return (
             <section
               key={session.id}
@@ -186,7 +187,7 @@ export function SubagentWorkPanel({
                       variant="dot"
                       size={6}
                       decorative={false}
-                      title={`${title} · ${statusLabel(status, en)}`}
+                      title={`${title} · ${statusText}`}
                     />
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M12 8V4H8" />
@@ -203,7 +204,7 @@ export function SubagentWorkPanel({
                     {title}
                   </span>
                   <span style={{ display: "block", marginTop: 2, fontSize: 11, color: "var(--text-dim)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {profile} · <span style={{ color: statusColor(status) }}>{statusLabel(status, en)}</span>{time ? ` · ${time}` : ""}
+                    {profile} · <span style={{ color: statusColor(status) }}>{statusText}</span>{time ? ` · ${time}` : ""}
                   </span>
                 </span>
                 <span

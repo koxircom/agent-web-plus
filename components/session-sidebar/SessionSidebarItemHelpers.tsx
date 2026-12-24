@@ -722,6 +722,7 @@ export function useSessionSidebarNavigation(options: {
   setAllSessions: Dispatch<SetStateAction<SessionInfo[]>>;
   setSelectedCwd: Dispatch<SetStateAction<string | null>>;
   loadSessions: (showLoading?: boolean, force?: boolean, summary?: boolean) => Promise<void>;
+  onImmediateMarkRead?: (session: SessionInfo) => void;
   onSelectSession: (session: SessionInfo, isRestore?: boolean, entryId?: string, blockIndex?: number) => void;
   onNewSession?: (sessionId: string, cwd: string, engine: "pi" | "codex" | "acp") => void;
 }) {
@@ -740,12 +741,15 @@ export function useSessionSidebarNavigation(options: {
     setAllSessions,
     setSelectedCwd,
     loadSessions,
+    onImmediateMarkRead,
     onSelectSession,
     onNewSession,
   } = options;
 
   const handleSelectSessionFromList = useCallback((s: SessionInfo, entryId?: string, blockIndex?: number) => {
     if (s.submissionPending && s.id.startsWith("new:")) return;
+    // Optimistically clear unread dot on click before prefetch/view sync completes.
+    onImmediateMarkRead?.(s);
     const select = () => {
       restoredRef.current = true;
       selectedGenerationRef.current += 1;
@@ -757,7 +761,7 @@ export function useSessionSidebarNavigation(options: {
     };
     if (isCodexEngine || s.submissionPending || s.id === selectedSessionIdRef.current) select();
     else selectWhenSessionViewReady(s.id, select, SELECT_WAIT_MS, Date.parse(s.modified));
-  }, [isCodexEngine, onSelectSession, restoredRef, selectedCatalogCandidateRef, selectedGenerationRef, selectedSessionIdRef, setAllSessions, setInitialRestoreError, setSelectedCwd]);
+  }, [isCodexEngine, onImmediateMarkRead, onSelectSession, restoredRef, selectedCatalogCandidateRef, selectedGenerationRef, selectedSessionIdRef, setAllSessions, setInitialRestoreError, setSelectedCwd]);
 
   const handlePrefetchSession = useCallback((session: SessionInfo, immediate: boolean) => {
     if (isCodexEngine || session.submissionPending || session.id === selectedSessionIdRef.current) return;

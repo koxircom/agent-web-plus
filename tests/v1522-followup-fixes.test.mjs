@@ -91,8 +91,9 @@ test("Task 2: queueBackupPresentation and ComposerQueue surface runtime_exit rec
   assert.equal(queueBackupPresentation("recalled", "runtime_exit").label, "重启未发出");
   assert.equal(queueBackupPresentation("recalled").label, "已撤回");
   const cq = fs.readFileSync(path.resolve("components/ComposerQueue.tsx"), "utf8");
-  assert.match(cq, /isUnconfirmedOrLost/);
-  assert.match(cq, /<span>回填草稿<\/span>/);
+  assert.match(cq, /isRecoverableBackupRow/);
+  assert.match(cq, /queueBackupPresentation\(entry\.backup\.status,\s*entry\.backup\.recoveryReason\)/);
+  assert.match(cq, /className="pi-enh-queue-undo"/);
 });
 
 test("Task 4: MessageView routes model logo through QuotaAwareModelLogo for exhausted gray state", () => {

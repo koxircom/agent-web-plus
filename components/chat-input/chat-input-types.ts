@@ -5,6 +5,8 @@ import type { InlineSuggestion } from "@/lib/inline-suggestion";
 import type { PendingPromptSubmission, PromptSubmissionPreviewIdentity } from "@/lib/prompt-submissions";
 import type { RecalledPromptRestoration } from "@/lib/queue-recall-client";
 import type { ToolPreset } from "@/lib/tool-presets";
+import type { DeliveredUserMessage } from "@/lib/composer-queue-identity";
+import type { ComposerQueueImageAttachment } from "@/components/ComposerQueue";
 import type { UserMessage } from "@/lib/types";
 
 export interface PendingImageItem {
@@ -35,6 +37,7 @@ export interface Props {
   onFollowUp?: (message: string, images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void, recovery?: ComposerFileRecovery) => void | boolean | Promise<void | boolean>;
   onPromptWithStreamingBehavior?: (message: string, behavior: "steer" | "followUp", images?: AttachedImage[], onRegistered?: (identity: PromptSubmissionPreviewIdentity) => void, recovery?: ComposerFileRecovery) => void | boolean | Promise<void | boolean>;
   isStreaming: boolean;
+  isToolBusy?: boolean;
   isStopping?: boolean;
   awaitingContinuation?: boolean;
   executionEngine?: "pi" | "codex" | "acp";
@@ -100,6 +103,8 @@ export interface Props {
   onConfirmSavedPrompt?: (submission: PendingPromptSubmission) => Promise<void>;
   onDiscardSavedPrompt?: (submission: PendingPromptSubmission) => void;
   deliveredRequestIds?: readonly string[];
+  deliveredUserMessages?: ReadonlyArray<DeliveredUserMessage>;
+  onSendNow?: (text: string, images?: ComposerQueueImageAttachment[]) => void | Promise<void>;
   onRecallQueue?: () => void;
   onRestoreRecall?: (payload: RecalledPromptRestoration) => Promise<boolean>;
   onQueuePreviewChange?: (identity: PromptSubmissionPreviewIdentity | null) => void;

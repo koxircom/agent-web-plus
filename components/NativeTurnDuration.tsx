@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { createPortal } from "react-dom";
 import { useEnhancementPreference } from "@/hooks/useEnhancementPreference";
 import type { NativeTurnDuration as NativeTurnDurationMetric } from "@/lib/native-turn-duration";
+import { StopwatchIcon } from "./StopwatchIcon";
 
 const TRIGGER_STYLE: CSSProperties = {
   display: "inline-flex",
@@ -260,7 +261,8 @@ export function NativeTurnDuration({ metric }: { metric: NativeTurnDurationMetri
         }}
         style={coarsePointer ? { ...TRIGGER_STYLE, minHeight: 32, height: "auto" } : TRIGGER_STYLE}
       >
-        ⏱️ {metric.approximate ? "约" : ""}{totalText.replace(/^约/, "")}
+        <StopwatchIcon size={14} />
+        <span>{metric.approximate ? "约" : ""}{totalText.replace(/^约/, "")}</span>
       </button>
       {open && typeof document !== "undefined" && createPortal(
         <div

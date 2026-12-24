@@ -11,6 +11,9 @@ import {
   sanitizeError,
 } from "./lock-handoff-dispatcher.ts";
 import {
+  DEFAULT_HANDOFF_TTL_MS,
+  DEFAULT_LEASE_TTL_MS,
+  effectiveLeaseExpiryMs,
   getCollaborationStore,
   type CollaborationStore,
   type LockHandoff,
@@ -65,14 +68,20 @@ export function getCollaborationSessionConsumers(stateFile: string): Map<string,
 }
 
 function hasExpiredLeasesInState(
-  resources: Record<string, { status?: string; owner?: { expiresAt?: string }; handoff?: { expiresAt?: string } }>,
+  resources: Record<string, {
+    status?: string;
+    owner?: { expiresAt?: string; acquiredAt?: string };
+    handoff?: { expiresAt?: string; createdAt?: string };
+  }>,
   nowMs: number,
 ): boolean {
   for (const res of Object.values(resources)) {
-    const expiresAt = res.status === "held" ? res.owner?.expiresAt : res.status === "handoff" ? res.handoff?.expiresAt : undefined;
-    if (!expiresAt) continue;
-    const expMs = Date.parse(expiresAt);
-    if (Number.isFinite(expMs) && expMs <= nowMs) {
+    const expMs = res.status === "held"
+      ? effectiveLeaseExpiryMs(res.owner, res.owner?.acquiredAt, DEFAULT_LEASE_TTL_MS)
+      : res.status === "handoff"
+        ? effectiveLeaseExpiryMs(res.handoff, res.handoff?.createdAt, DEFAULT_HANDOFF_TTL_MS)
+        : null;
+    if (expMs !== null && expMs <= nowMs) {
       return true;
     }
   }
@@ -120,11 +129,9 @@ export function readCollaborationWakeCandidates(options: { stateFile: string; pi
   for (const res of Object.values(state.resources)) {
     if (res.status === "handoff" && res.handoff) {
       const h: LockHandoff = res.handoff;
-      if (h.expiresAt) {
-        const expMs = Date.parse(h.expiresAt);
-        if (Number.isFinite(expMs) && expMs <= nowMs) {
-          continue;
-        }
+      const expMs = effectiveLeaseExpiryMs(h, h.createdAt, DEFAULT_HANDOFF_TTL_MS);
+      if (expMs !== null && expMs <= nowMs) {
+        continue;
       }
       // Auto resume only if:
       // 1. Has explicit resumeTask
@@ -239,15 +246,13 @@ export function registerCollaborationConsumer(
         return;
       }
 
-      if (matchingHandoff.expiresAt) {
-        const expMs = Date.parse(matchingHandoff.expiresAt);
-        if (Number.isFinite(expMs) && expMs <= Date.now()) {
-          try {
-            const reaped = store.reapExpiredSync();
-            notifyCollaborationHandoffs(stateFile, reaped.handoffs);
-          } catch {}
-          return;
-        }
+      const handoffExpMs = effectiveLeaseExpiryMs(matchingHandoff, matchingHandoff.createdAt, DEFAULT_HANDOFF_TTL_MS);
+      if (handoffExpMs !== null && handoffExpMs <= Date.now()) {
+        try {
+          const reaped = store.reapExpiredSync();
+          notifyCollaborationHandoffs(stateFile, reaped.handoffs);
+        } catch {}
+        return;
       }
 
       // Cancellation fence: if this handoff generation was cancelled, skip it

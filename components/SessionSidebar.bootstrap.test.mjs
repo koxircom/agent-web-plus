@@ -15,7 +15,7 @@ test('initial directory and tag are in server HTML before client fetch or enhanc
  assert.match(html,/\/workspace\/work/);
  assert.match(html,/完成任务/);
  assert.match(html,/pi-enh-session-tags-row/);
- assert.match(html,/height:60px/);
+ assert.match(html,/height:53px/);
  assert.doesNotMatch(html,/正在加载/);
 });
 test('initial decoration snapshot respects plugin disable state cleanly without window bridges',()=>{
@@ -92,12 +92,12 @@ test('sidebar tagged row height matches CSS and virtualizer without overlap (v1.
  const html = renderToString(React.createElement(I18nProvider, null, React.createElement(SessionSidebar, { bootstrap: mixedBootstrap, initialSessionId: 'untagged', onSelectSession(){}, onNewSession(){} })));
  const tops = [...html.matchAll(/style="position:absolute;top:(\d+)(?:px)?;left:0;right:0"/g)].map((m) => Number(m[1]));
  const heights = [...html.matchAll(/class="[^"]*pi-native-session-row[^"]*"[^>]*style="height:(\d+)px;/g)].map((m) => Number(m[1]));
- assert.deepEqual(heights, [36, 60, 60, 36]);
- assert.deepEqual(tops, [0, 36, 96, 156]);
+ assert.deepEqual(heights, [32, 53, 53, 32]);
+ assert.deepEqual(tops, [0, 32, 85, 138]);
  for (let i = 0; i < heights.length - 1; i++) {
   assert.ok(tops[i] + heights[i] <= tops[i + 1], `row ${i} overlaps row ${i + 1}`);
  }
  const css = await readFile(new URL('../app/enhancements.css', import.meta.url), 'utf8');
  assert.doesNotMatch(css, /\[data-pi-enh-has-tags="true"\][^{]*\{[^}]*height:\s*72px/);
- assert.match(css, /\.pi-enh-session-row-host\[data-pi-enh-has-tags="true"\]:not\(\[data-pi-enh-has-odoo-addons="true"\]\)\s*\{[^}]*height:\s*60px\s*!important;/);
+ assert.match(css, /\.pi-enh-session-row-host\[data-pi-enh-has-tags="true"\]:not\(\[data-pi-enh-has-odoo-addons="true"\]\)\s*\{[^}]*height:\s*53px\s*!important;/);
 });

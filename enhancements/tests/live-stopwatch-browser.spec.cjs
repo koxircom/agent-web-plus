@@ -268,7 +268,7 @@ test("live-stopwatch in real Chromium: native metrics host anchoring, user-host 
     assert.equal(step1.isRunning, true, "Session must be detected as live running");
     assert.equal(step1.u1MarkedUser, true, "Native user message u1 must retain data-message-role='user'");
     assert.equal(step1.timerCount, 1, "Must render exactly 1 live stopwatch timer");
-    assert.match(step1.timerText || "", /^⏱️ 运行中 [\d.]+s$/, "Live timer text must match '⏱️ 运行中 Xs'");
+    assert.match(step1.timerText || "", /^运行中 [\d.]+s$/, "Live timer text must match '运行中 Xs'");
     assert.equal(step1.timerInActiveMsg, true, "Live timer must be anchored inside the active assistant message");
     assert.equal(step1.timerInHostA2, true, "Live timer must mount directly inside #metrics-host-a2");
     assert.equal(step1.timerInsideBlocksColumn, false, "Live timer must never mis-attach to the flex-direction:column blocks container");
@@ -295,7 +295,7 @@ test("live-stopwatch in real Chromium: native metrics host anchoring, user-host 
     assert.ok(turnBoundary.newStart > turnBoundary.oldStart && turnBoundary.now - turnBoundary.newStart < 2000,
       "agent_start must reset the running clock to this new run");
     assert.equal(turnBoundary.afterSteering, turnBoundary.newStart, "Steering within one run must preserve its start time");
-    await page.waitForFunction(() => /^⏱️ 运行中 [\d.]+s$/.test(document.querySelector(".pi-enh-live-timer")?.textContent || ""), undefined, { timeout: 1800 });
+    await page.waitForFunction(() => /^运行中 [\d.]+s$/.test(document.querySelector(".pi-enh-live-timer")?.textContent || ""), undefined, { timeout: 1800 });
     const historicalTimerCount = await page.evaluate(() => document.getElementById("msg-a1")?.querySelectorAll(".pi-enh-live-timer").length);
     assert.equal(historicalTimerCount, 0, "New turn must not attach its stopwatch to historical assistant messages");
 

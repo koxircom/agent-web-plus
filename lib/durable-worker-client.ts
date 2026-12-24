@@ -433,6 +433,7 @@ export interface AbortDurableTaskInput {
   conversationId?: number;
   submissionId?: number;
   taskId?: number;
+  submissionOnly?: boolean;
   includeBackground?: boolean;
 }
 
@@ -440,6 +441,8 @@ export interface AbortDurableTaskResult {
   ok: boolean;
   aborted: boolean;
   workerRunning: boolean;
+  submissionResult?: string | null;
+  conversationAborted?: boolean;
   reason?: string;
 }
 
@@ -1679,7 +1682,13 @@ export function createDurableWorkerClient(
       return { ok: true, aborted: false, workerRunning: false };
     }
     try {
-      const res = await requestWorkerJson<{ ok?: boolean; aborted?: boolean; error?: string }>(
+      const res = await requestWorkerJson<{
+        ok?: boolean;
+        aborted?: boolean;
+        submissionResult?: string | null;
+        conversationAborted?: boolean;
+        error?: string;
+      }>(
         target,
         "POST",
         "/abort",
@@ -1687,7 +1696,13 @@ export function createDurableWorkerClient(
         requestTimeoutMs,
       );
       if (res.statusCode >= 200 && res.statusCode < 300 && res.data?.ok) {
-        return { ok: true, aborted: Boolean(res.data.aborted), workerRunning: true };
+        return {
+          ok: true,
+          aborted: Boolean(res.data.aborted),
+          workerRunning: true,
+          submissionResult: typeof res.data.submissionResult === "string" ? res.data.submissionResult : null,
+          conversationAborted: Boolean(res.data.conversationAborted),
+        };
       }
       return {
         ok: false,

@@ -808,6 +808,33 @@ export interface ProjectTrustUnreadableResponse extends ProjectMcpListing {
 
 export type AwpInstallMode = "packaged" | "git-source" | "local-source";
 
+export interface RuntimeUpgradeProgress {
+  target: "app" | "pi" | "durable";
+  state:
+    | "idle"
+    | "preparing"
+    | "resolving"
+    | "downloading"
+    | "installing"
+    | "verifying"
+    | "building"
+    | "restarting"
+    | "completed"
+    | "error";
+  message: string;
+  targetVersion: string | null;
+  startedAt: number;
+  updatedAt: number;
+  percent: number | null;
+  completedUnits: number;
+  totalUnits: number | null;
+  speed: string | null;
+  detail: string | null;
+  logs: string[];
+  error: string | null;
+  result: Record<string, unknown> | null;
+}
+
 export interface RuntimeUpgradeCapabilities {
   installMode?: AwpInstallMode;
   canUpgrade?: boolean;
@@ -818,6 +845,7 @@ export interface RuntimeUpgradeCapabilities {
   restarting?: boolean;
   restartRequired?: boolean;
   updateError?: string | null;
+  upgradeProgress?: RuntimeUpgradeProgress | null;
 }
 
 export interface AppUpdateResponse extends RuntimeUpgradeCapabilities {

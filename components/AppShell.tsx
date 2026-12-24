@@ -1,6 +1,7 @@
 "use client";
 
 import { useBrowserTabTitle } from "@/hooks/useBrowserTabTitle";
+import { isUsableSessionPreview } from "./session-catalog-helpers";
 import { hydrateBrowserTabTitleSnapshot } from "@/hooks/useBrowserTabTitle";
 import { useTabFavicon } from "@/hooks/useTabFavicon";
 import { shouldShowBrowserNotification } from "@/lib/browser-notifications";
@@ -51,7 +52,7 @@ import {
   engineOfNewSessionDraftKey,
   parkedNewSessionDraftKey,
 } from "./app-shell/app-shell-helpers";
-import { TerminalPanel, DurableStatusBanner, SwarmPanel, CodexSubagentsPanel, SubagentWorkPanel } from "./app-shell/AppShellDynamicPanels";
+import { TerminalPanel, DurableStatusBanner, SwarmPanel, CodexSubagentsPanel, SubagentWorkPanel, PhoneScreenPanel } from "./app-shell/AppShellDynamicPanels";
 import { useAppShellToolbarRenderers } from "./app-shell/AppShellToolbar";
 import { AppShellStyles } from "./app-shell/AppShellStyles";
 import { AppShellSidebar } from "./app-shell/AppShellSidebar";
@@ -65,11 +66,14 @@ import { useAppShellSessionLists, deriveAppShellCatalogScope } from "./app-shell
 import { useAppShellExecutionEngine } from "./app-shell/useAppShellExecutionEngine";
 import { useAppShellFileAndTrustOps } from "./app-shell/useAppShellFileAndTrustOps";
 import {
+  PHONE_SCREEN_WORK_TAB_ID,
   SUBAGENTS_WORK_TAB_ID,
   SWARM_WORK_TAB_ID,
   workPanelKindOfTab,
   type WorkPanelKind,
 } from "@/lib/live-work-tabs";
+import { isPhoneOperatorSubagent } from "@/lib/phone-screen-events";
+import { useEnhancementPreference } from "@/hooks/useEnhancementPreference";
 import { scopedSubagentsForSession } from "@/lib/subagent-scope";
 
 function FileViewerLoading() {
@@ -362,20 +366,81 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     activeFileTab, activeDiffFiles, handleFileViewerStateChange, handleAtMention,
     handleAtMentions, handleFileLineMention, handleFileEntryMoved, handleFileEntryDeleted,
     handleOpenLinkedFile, handleOpenTerminal, handleTerminalClosed, handleCloseFileTab,
-    openSwarmWorkTab, openSubagentsWorkTab, closeWorkTab,
+    openSwarmWorkTab, openSubagentsWorkTab, openPhoneWorkTab, closeWorkTab,
     swarmWorkTabOpen, swarmWorkTabInitialId, swarmWorkTabInitialCreate, swarmWorkTabCreateSeq,
-    subagentsWorkTabOpen, workTabIds,
+    subagentsWorkTabOpen, phoneWorkTabOpen, workTabIds,
     ensureActiveSessionForSwarm, handleTrustProject, openProjectTrustDialog,
     handleProjectTrustChanged, toolSafetyMode, toolSafetyUpdating, handleSelectToolSafetyMode, handleCycleToolSafetyMode,
   } = fileOps;
 
+  const [phoneBridgeAvailable, setPhoneBridgeAvailable] = useState(false);
+  const sidebarPhoneShortcutEnabled = useEnhancementPreference("sidebar-phone-screen-shortcut");
+  const [phoneControlsOpen, setPhoneControlsOpen] = useState(false);
+  const [phoneScreenStatus, setPhoneScreenStatus] = useState<{
+    connState: "connecting" | "live" | "paused" | "error";
+    fps: number;
+    appLabel: string;
+  }>({ connState: "connecting", fps: 0, appLabel: "" });
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const saved = window.localStorage.getItem("awp-phone-controls-open");
+      if (saved === "1" || saved === "true") {
+        setPhoneControlsOpen(true);
+      }
+    } catch {
+      // Ignore storage access errors in private/restricted browsers
+    }
+  }, []);
+  const handlePhoneControlsOpenChange = useCallback((next: boolean) => {
+    setPhoneControlsOpen(next);
+    if (typeof window === "undefined") return;
+    try {
+      window.localStorage.setItem("awp-phone-controls-open", next ? "1" : "0");
+    } catch {
+      // Ignore storage access errors in private/restricted browsers
+    }
+  }, []);
+  const handleTogglePhoneControls = useCallback(() => {
+    setPhoneControlsOpen((prev) => {
+      const next = !prev;
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem("awp-phone-controls-open", next ? "1" : "0");
+        } catch {
+          // Ignore storage access errors in private/restricted browsers
+        }
+      }
+      return next;
+    });
+  }, []);
+  const probePhoneBridge = useCallback(async () => {
+    try {
+      const res = await fetch("/api/phone-screen/status", { cache: "no-store" });
+      if (!res.ok) return false;
+      const data = (await res.json()) as { available?: boolean };
+      const ok = Boolean(data.available);
+      setPhoneBridgeAvailable(ok);
+      return ok;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  // Probe unconditionally so users can open and control the phone screen even without an active session
+  useEffect(() => {
+    void probePhoneBridge();
+  }, [probePhoneBridge]);
+
   const openLiveWorkPanel = useCallback((kind: WorkPanelKind, options?: { swarmId?: string | null; openCreate?: boolean; agentId?: string | null }) => {
     if (kind === "swarm") {
       openSwarmWorkTab(options?.swarmId ?? null, { openCreate: Boolean(options?.openCreate) });
+    } else if (kind === "phone") {
+      openPhoneWorkTab();
     } else {
       openSubagentsWorkTab();
     }
-  }, [openSubagentsWorkTab, openSwarmWorkTab]);
+  }, [openPhoneWorkTab, openSubagentsWorkTab, openSwarmWorkTab]);
   openLiveWorkPanelRef.current = openLiveWorkPanel;
 
   const handleRightPanelToggle = useCallback(() => {
@@ -742,11 +807,18 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
   ) => {
     const apply = (full: SessionInfo) => {
       if (intent !== navigationIntentRef.current) return;
-      setSelectedSession((prev) => (
-        prev?.id === sessionId
-          ? { ...prev, ...full, transient: full.transient ?? false }
-          : prev
-      ));
+      setSelectedSession((prev) => {
+        if (prev?.id !== sessionId) return prev;
+        const preserveFirstMessage =
+          !isUsableSessionPreview(full.firstMessage)
+          && isUsableSessionPreview(prev.firstMessage);
+        return {
+          ...prev,
+          ...full,
+          firstMessage: preserveFirstMessage ? prev.firstMessage : full.firstMessage,
+          transient: full.transient ?? false,
+        };
+      });
     };
 
     if (providedSession?.submissionPending && !providedSession.path) return;
@@ -805,7 +877,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
 
   // Called by ChatWindow when a new session gets its real id from pi
   const handleSessionCreated = useCallback((session: SessionInfo, sourceDraftKey: string) => {
-    handleSessionSubmissionChange(sourceDraftKey, { ...session, name: session.name ?? (session.firstMessage ? undefined : "新会话") });
+    handleSessionSubmissionChange(sourceDraftKey, { ...session, name: session.name ?? (isUsableSessionPreview(session.firstMessage) ? undefined : "新会话") });
     if (activeNewSessionDraftKeyRef.current !== sourceDraftKey) {
       setRefreshKey((k) => k + 1);
       return;
@@ -1217,6 +1289,8 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     selectedSession, setAccountModalOpen, setSettingsSection, setSidebarOpen,
     shortcutsHostRef, sidebarCodexProjects, sidebarNewSessionRef, sidebarOpen,
     sidebarResizer, switchExecutionEngine, translate,
+    phoneBridgeAvailable, phoneWorkTabOpen, activeFileTabId, rightPanelOpen,
+    sidebarPhoneShortcutEnabled, openPhoneWorkTab, closeWorkTab, locale,
   }), [
     bootstrap, catalogConnectionId, catalogEngine, codexEnabled, acpEnabled, connectionRestoreError,
     executionEngine, executionEngineReady, explorerRefreshKey, explorerVisible,
@@ -1230,6 +1304,8 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     refreshKey, rightPanelFullWidth, scopedCodexProjectCatalog, scopedLocalSessions,
     selectedSession, setSidebarOpen, shortcutsHostRef, sidebarCodexProjects,
     sidebarNewSessionRef, sidebarOpen, sidebarResizer, switchExecutionEngine, translate,
+    phoneBridgeAvailable, phoneWorkTabOpen, activeFileTabId, rightPanelOpen,
+    sidebarPhoneShortcutEnabled, openPhoneWorkTab, closeWorkTab, locale,
   ]);
 
   const sessionsById = useMemo(
@@ -1259,12 +1335,23 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     closeWorkTab("subagents");
   }, [closeWorkTab, showCodexSubagentPanel, subagentsWorkTabOpen, workPanelSubagents.length]);
 
+  const activePhoneSubagent = useMemo(() => {
+    for (const sub of workPanelSubagents) {
+      if (isPhoneOperatorSubagent(sub) && runningSessionIds.has(sub.id)) {
+        return sub;
+      }
+    }
+    return null;
+  }, [runningSessionIds, workPanelSubagents]);
+  // Phone screen drawer is strictly manual-open only (never auto-pops on session open or tool/subagent activity).
+
   const topBarCtx = useMemo(() => ({
     activeCwd, activeExecutionEngine, activeSessionFamily, activeSwarmCount, chatConnectionId,
     checkpointModal, codexInitialAgentId, ensureActiveSessionForSwarm, explorerRefreshKey,
     handleExplorerRefresh, handleOpenSession, hydrateSelectedSession, openCodexSubagentsPanel,
     openGitDiffModal, openSwarmPanel, parentSession: parentSessionForSubagent,
-    openSwarmWorkTab, openSubagentsWorkTab, swarmWorkTabOpen, subagentsWorkTabOpen,
+    openSwarmWorkTab, openSubagentsWorkTab, openPhoneWorkTab, swarmWorkTabOpen, subagentsWorkTabOpen, phoneWorkTabOpen,
+    phoneBridgeAvailable, phoneActive: Boolean(activePhoneSubagent),
     activeFileTabId, closeWorkTab,
     refreshTasksNow: unifiedTasksSync.refreshNow, setActiveSwarmCount, setCheckpointBusy,
     setCheckpointModal, setCodexInitialAgentId, setExplorerRefreshKey, setRefreshKey,
@@ -1289,8 +1376,8 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     activeCwd, activeExecutionEngine, activeSessionFamily, activeSwarmCount, chatConnectionId,
     checkpointModal, codexInitialAgentId, ensureActiveSessionForSwarm, explorerRefreshKey,
     handleExplorerRefresh, handleOpenSession, hydrateSelectedSession, openCodexSubagentsPanel,
-    openGitDiffModal, openSwarmPanel, parentSessionForSubagent, openSwarmWorkTab, openSubagentsWorkTab,
-    swarmWorkTabOpen, subagentsWorkTabOpen, activeFileTabId, closeWorkTab, unifiedTasksSync.refreshNow,
+    openGitDiffModal, openSwarmPanel, parentSessionForSubagent, openSwarmWorkTab, openSubagentsWorkTab, openPhoneWorkTab,
+    swarmWorkTabOpen, subagentsWorkTabOpen, phoneWorkTabOpen, phoneBridgeAvailable, activePhoneSubagent, activeFileTabId, closeWorkTab, unifiedTasksSync.refreshNow,
     setActiveSwarmCount, setCheckpointBusy, setCheckpointModal, setCodexInitialAgentId,
     setExplorerRefreshKey, setRefreshKey, setSessionRefreshKey,
     unifiedTasksSync.setSwarmBoardsFromPanel, setSwarmInitialCreate, setSwarmInitialId,
@@ -1595,7 +1682,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
           background: "var(--ag-canvas-bg, var(--bg))",
         } as React.CSSProperties}
       >
-        <AppShellRightPanelTabs ctx={{ piExecutionReady, terminalTabs, fileTabs, panelTabs, setPanelTabOrder, rightPanelOpen, activeCwd, activeExecutionEngine, selectedSession, activeFileTabId, setActiveFileTabId, handleCloseFileTab, setRightPanelOpen, setFileTabs, setTerminalTabs, rightPanelFullWidth, handleRightPanelExpandToggle, translate, setSessionKey }} />
+        <AppShellRightPanelTabs ctx={{ piExecutionReady, terminalTabs, fileTabs, panelTabs, setPanelTabOrder, rightPanelOpen, activeCwd, activeExecutionEngine, selectedSession, activeFileTabId, setActiveFileTabId, handleCloseFileTab, setRightPanelOpen, setFileTabs, setTerminalTabs, rightPanelFullWidth, handleRightPanelExpandToggle, translate, setSessionKey, locale, isPhoneTabActive: activeFileTabId === PHONE_SCREEN_WORK_TAB_ID, phoneControlsOpen, onTogglePhoneControls: handleTogglePhoneControls, phoneScreenStatus }} />
         {/* Keep up to 3 recent file viewers mounted (hidden when inactive) so switching
             tabs is instant and preserves iframe state; inactive tabs disable file watches. */}
         <div style={{ flex: 1, minHeight: 0, overflow: "hidden", paddingBottom: "env(safe-area-inset-bottom)" }}>
@@ -1692,6 +1779,18 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
                 } : undefined}
                 onOpenGitDiffReview={activeCwd ? () => openGitDiffModal() : undefined}
                 onClose={() => closeWorkTab("swarm")}
+              />
+            </div>
+          )}
+          {activeFileTabId === PHONE_SCREEN_WORK_TAB_ID && (
+            <div data-right-work-panel="phone" style={{ width: "100%", height: "100%", minHeight: 0, display: "flex" }}>
+              <PhoneScreenPanel
+                active={Boolean(rightPanelOpen && activeFileTabId === PHONE_SCREEN_WORK_TAB_ID)}
+                locale={locale}
+                controlsOpen={phoneControlsOpen}
+                onControlsOpenChange={handlePhoneControlsOpenChange}
+                onStatusChange={setPhoneScreenStatus}
+                hideInlineToggle
               />
             </div>
           )}

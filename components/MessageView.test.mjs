@@ -301,11 +301,11 @@ test("renders subagents as standard tool calls with only an extra session button
   });
 
   assert.match(html, /data-pi-native-tool-status="success"/);
-  assert.match(html, />子任务</);
+  assert.match(html, /data-pi-tool-row-summary="true"[^>]*>执行子任务 Find parser</);
   assert.match(html, />成功</);
   assert.match(html, /aria-label="打开子代理会话"/);
   assert.doesNotMatch(html, />completed</);
-  assert.doesNotMatch(html, />Find parser</);
+  assert.doesNotMatch(html, /secret prompt/);
 
   const ordinaryHtml = renderMessage({
     role: "assistant",
@@ -833,6 +833,14 @@ test("process group technical step hides repeated model header and intermediate 
     ),
   );
   assert.match(html, /data-pi-process-compact="true"/);
+  assert.match(html, /data-pi-process-scroll="true"/);
+  assert.match(html, /class="pi-process-compact-scroll"/);
+  assert.match(html, /max-height:min\(44vh, ?460px\)/);
+  assert.match(html, /overflow-y:auto/);
+  assert.match(html, /overscroll-behavior:contain/);
+  assert.match(html, /data-pi-native-tool-row="process"/);
+  assert.match(html, /data-pi-tool-row-summary="true"[^>]*>读取 next\.config\.ts</);
+  assert.doesNotMatch(html, /data-pi-tool-details-scroll/);
   assert.match(html, /data-pi-native-progress-message="true"/);
   assert.doesNotMatch(html, /claude-test/);
   assert.doesNotMatch(html, /data-pi-native-turn-usage="true"/);
@@ -981,4 +989,98 @@ test("suppresses no-reply notices when rendered inside ProcessDetailsGroup with 
   assert.match(html, /用户要求优化门户登录后的询价单列表页面操作列/);
   assert.doesNotMatch(html, /data-pi-no-reply-notice/);
   assert.doesNotMatch(html, /模型仅输出了思考过程/);
+});
+
+test("compact tool rows collapse technical details by default and scroll expanded details internally", () => {
+  const block = {
+    type: "toolCall",
+    toolCallId: "call-row-scroll",
+    toolName: "bash",
+    input: { command: "npm test", unusedSecret: "never-print-this" },
+  };
+  const result = {
+    role: "toolResult",
+    toolCallId: block.toolCallId,
+    toolName: "bash",
+    content: [{ type: "text", text: Array.from({ length: 40 }, (_, i) => `output line ${i}`).join("\n") }],
+    isError: false,
+  };
+  const message = {
+    role: "assistant",
+    provider: "anthropic",
+    model: "claude-test",
+    content: [block],
+  };
+  const props = { toolResults: new Map([[block.toolCallId, result]]) };
+
+  clearExpandedToolCalls();
+  const collapsed = renderMessage(message, props);
+  assert.match(collapsed, /data-pi-native-tool-row="standalone"/);
+  assert.match(collapsed, /data-pi-tool-row-summary="true"[^>]*>运行命令 npm test</);
+  assert.match(collapsed, /aria-expanded="false"/);
+  assert.doesNotMatch(collapsed, /data-pi-tool-details-scroll/);
+  assert.doesNotMatch(collapsed, /output line 0/);
+  assert.doesNotMatch(collapsed, /never-print-this/);
+
+  setToolCallExpanded(block.toolCallId, true);
+  try {
+    const expanded = renderMessage(message, props);
+    assert.match(expanded, /data-pi-tool-details-scroll="true"/);
+    assert.match(expanded, /class="pi-tool-row-details-scroll"/);
+    assert.match(expanded, /max-height:min\(30vh, ?320px\)/);
+    assert.match(expanded, /overflow-y:auto/);
+    assert.match(expanded, /overscroll-behavior:contain/);
+    assert.match(expanded, /output line 0/);
+  } finally {
+    clearExpandedToolCalls();
+  }
+});
+
+test("compact tool rows show edit stats and clear failure state without dumping output", () => {
+  const editCall = {
+    type: "toolCall",
+    toolCallId: "call-edit-row",
+    toolName: "edit",
+    input: { filePath: "/repo/screen-state.ts" },
+  };
+  const editResult = {
+    role: "toolResult",
+    toolCallId: editCall.toolCallId,
+    toolName: "edit",
+    content: [{ type: "text", text: "Edited /repo/screen-state.ts" }],
+    details: { diff: "--- a/screen-state.ts\n+++ b/screen-state.ts\n@@ -1 +1,2 @@\n-old\n+new\n+extra" },
+    isError: false,
+  };
+  const edited = renderMessage(
+    { role: "assistant", provider: "openai", model: "gpt-test", content: [editCall] },
+    { toolResults: new Map([[editCall.toolCallId, editResult]]) },
+  );
+  assert.match(edited, /data-pi-tool-row-summary="true"[^>]*>编辑 screen-state\.ts</);
+  assert.match(edited, /class="pi-tool-row-stat-add">\+2</);
+  assert.match(edited, /class="pi-tool-row-stat-del">-1</);
+  assert.match(edited, />成功</);
+  assert.doesNotMatch(edited, /data-pi-tool-details-scroll/);
+
+  const failedCall = {
+    type: "toolCall",
+    toolCallId: "call-fail-row",
+    toolName: "bash",
+    input: { command: "npm test" },
+  };
+  const failedResult = {
+    role: "toolResult",
+    toolCallId: failedCall.toolCallId,
+    toolName: "bash",
+    content: [{ type: "text", text: "fatal error output body" }],
+    isError: true,
+  };
+  const failed = renderMessage(
+    { role: "assistant", provider: "openai", model: "gpt-test", content: [failedCall] },
+    { toolResults: new Map([[failedCall.toolCallId, failedResult]]) },
+  );
+  assert.match(failed, /data-pi-native-tool-status="failure"/);
+  assert.match(failed, /border:1px solid rgba\(248,113,113,0\.45\)/);
+  assert.match(failed, />失败</);
+  assert.match(failed, /data-pi-tool-row-summary="true"[^>]*>运行命令 npm test</);
+  assert.doesNotMatch(failed, /fatal error output body/);
 });

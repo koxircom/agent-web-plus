@@ -127,6 +127,19 @@ export interface RpcCommandHost {
   queueHandoffCandidates(): QueueHandoffCandidatesSnapshot;
   parkQueuedForHandoff(token: unknown, expectedRequestId: unknown): unknown;
   retainStoppedPrompt(command: Record<string, unknown>): { stopped: true; entryId: string };
+  consumePromotedQueuedMessage?(token: string, expectedRequestId?: string): void;
+  recallPendingPrompt(requestId: string): Promise<{
+    version: 2;
+    recalled: boolean;
+    status: "recalled" | "not_found" | "already_loaded" | "running" | "uncertain";
+    requestId: string;
+    reason?: string;
+    token?: string;
+    kind?: "steering" | "followUp";
+    text?: string;
+    images?: Array<{ data: string; mimeType: string }>;
+    clientAttemptId?: string;
+  }>;
   notifyAgentRunCompleteIfIdle(): Promise<void>;
 
   // Session replacement, tree navigation & compaction

@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { insertDurationBadge } from "./chat-metrics-runtime.ts";
 import { isRestrictedMemberClient } from "../web-user-client.ts";
+import { setStopwatchBadgeContent } from "../stopwatch-icon.ts";
 
 export const PI_AGENT_UPDATE_STORAGE_KEY = "pi_enh_agent_update_cache_v2";
 export const PI_AGENT_UPDATE_CACHE_TTL = 6 * 3600 * 1000;
@@ -452,9 +453,9 @@ export function createLiveStopwatchController(deps: {
             ? "4px"
             : "0px";
         if (liveBadge.style.marginTop !== liveMarginTop) liveBadge.style.marginTop = liveMarginTop;
-        const liveText = `⏱️ 运行中 ${timeStr}`;
+        const liveText = `运行中 ${timeStr}`;
         hasLiveStopwatchDom = true;
-        if (liveBadge.textContent !== liveText) liveBadge.textContent = liveText;
+        setStopwatchBadgeContent(doc, liveBadge, liveText, 14);
         for (const timer of doc.querySelectorAll('[data-pi-enh-message-metrics-host="true"] .pi-enh-live-timer')) {
           if (timer !== liveBadge) timer.remove();
         }

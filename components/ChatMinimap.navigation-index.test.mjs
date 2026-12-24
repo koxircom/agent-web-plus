@@ -6,10 +6,9 @@ import ts from "typescript";
 const source=readFileSync(new URL("./ChatMinimap.tsx",import.meta.url),"utf8");
 const ast=ts.createSourceFile("m.tsx",source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
 const js=code=>ts.transpileModule(code,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
-const functions=new Map(); let effect,scroll,trigger,indexVisibility;
+const functions=new Map(); let scroll,trigger,indexVisibility;
 function visit(node){
  if(ts.isFunctionDeclaration(node))functions.set(node.name?.text,node.getText(ast).replace("export ",""));
- if(ts.isCallExpression(node)&&node.expression.getText(ast)==="useEffect"&&node.getText(ast).includes("const initial = getMinimapHistorySettings().initialTurns"))effect=node.getText(ast);
  if(ts.isVariableDeclaration(node)&&node.name.getText(ast)==="scrollToNode")scroll="const "+node.getText(ast);
  if(ts.isVariableDeclaration(node)&&node.name.getText(ast)==="triggerLoadEarlier")trigger="const "+node.getText(ast);
  if(ts.isCallExpression(node)&&node.expression.getText(ast)==="useNavigationIndex")indexVisibility=node.arguments[1].getText(ast);
@@ -21,8 +20,11 @@ test("index previews preserve repeated text as separate global turns and never r
  const index={totalTurns:100,turns:[{number:98,preview:"same"},{number:99,preview:"same"},{number:100,preview:"preview"}]};
  const result=c.merge(loaded,index);assert.equal(result.length,3);assert.equal(result[2],loaded[0]);assert.equal(result[0].indexed,true);assert.equal(result[0].scrollTop,null);assert.notEqual(result[0].entryId,result[1].entryId);assert.equal(c.merge(loaded,null),loaded);
 });
-for(const value of [undefined,{totalTurns:104,turns:[]}])test(`available/pending directory does not fetch old bodies (${value?'available':'pending'})`,()=>{
- let reads=0;vm.runInNewContext(js(effect),{useEffect:fn=>fn(),visible:true,overlay:true,minimapHovered:false,navigation:{value},allNodes:[],messages:[],sessionId:"codex:fixture",targetTurns:5,runContinuousLoad:()=>reads++});assert.equal(reads,0);
+test("navigation button defaults to click-to-load-more and does not treat busy as failure",()=>{
+ assert.equal(source.includes("点击加载更多"),true);
+ assert.equal(source.includes("initialLoadAttemptRef.current = attemptKey"),false);
+ assert.equal(source.includes('result === "busy"'),true);
+ assert.equal(source.includes('result === "no-more"'),true);
 });
 test("a visible rail requests its title index before hover or opening the preview",()=>{
  assert.ok(indexVisibility);
@@ -46,7 +48,7 @@ let hookEffect;
 function findEffect(node){if(ts.isCallExpression(node)&&node.expression.getText(hookAst)==="useEffect")hookEffect=node.getText(hookAst);ts.forEachChild(node,findEffect)}findEffect(hookAst);
 for(const reason of ["closed","switched"])test(`late index response discarded when ${reason}`,async()=>{
  let finish,cleanup,commits=0;const id={current:"one"};
- const c={sessionId:"one",visible:true,value:undefined,totalTurns:100,attempt:0,currentId:id,AbortController,setError(){},setSnapshot(){commits++},parseNavigationIndex:d=>d,fetch:()=>new Promise(resolve=>finish=resolve),useEffect:fn=>cleanup=fn()};
+ const c={sessionId:"one",visible:true,value:undefined,totalTurns:100,attempt:0,currentId:id,supportsIndex:true,AbortController,setError(){},setSnapshot(){commits++},parseNavigationIndex:d=>d,fetch:()=>new Promise(resolve=>finish=resolve),useEffect:fn=>cleanup=fn()};
  vm.runInNewContext(js(hookEffect),c);
  if(reason==="closed")cleanup();else id.current="two";
  finish({ok:true,status:200,json:async()=>({totalTurns:100,turns:[]})});

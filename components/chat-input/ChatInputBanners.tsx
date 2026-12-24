@@ -253,8 +253,8 @@ export function ChatInputBanners({ ctx }: { ctx: any }) {
             />
           );
         })()}
-        {/* Retry banner */}
-        {retryInfo && (
+        {/* Retry banner (full composer renders retry status in the unified bottom status bar) */}
+        {compact && retryInfo && (
           <div style={{
             marginBottom: 8, padding: "5px 10px",
             background: "rgba(234,179,8,0.08)", border: "1px solid rgba(234,179,8,0.25)",
