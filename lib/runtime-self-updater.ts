@@ -534,8 +534,15 @@ export function inspectAwpRuntimeLayout(
     }
   } else {
     installMode = "local-source";
-    appCanUpgrade = false;
-    appUpgradeBlockedReason = "当前为无 Git 仓库的本地源码部署，为保护本地定制改动，请通过源码同步/构建流程升级";
+    // 无 Git 的本地源码/容器部署（如 30141/30142）同样运行 .next 构建产物；
+    // 只要构建产物存在且目录可写，即可用官方发行包覆盖运行产物完成升级，
+    // 源码目录中的 app/components 等不会被删除，升级失败自动回滚。
+    appCanUpgrade = packageWritable && hasNextBuild;
+    if (!hasNextBuild) {
+      appUpgradeBlockedReason = "当前本地源码部署缺少 .next 构建产物，无法应用官方发行包升级";
+    } else if (!packageWritable) {
+      appUpgradeBlockedReason = "源码目录无写入权限，无法自动更新";
+    }
   }
 
   // 打包发行版（如 Windows npm 全局安装）同样带有 node_modules 中的 Pi 核心依赖，
@@ -752,7 +759,7 @@ export async function upgradeAwpApplication(deps: SelfUpgradeDeps = {}): Promise
     const cwd = resolve(deps.cwd ?? process.cwd());
     const fetchImpl = deps.fetchImpl ?? fetch;
     const execImpl = deps.execImpl ?? defaultExec;
-    const layout = inspectAwpRuntimeLayout(cwd);
+    const layout = inspectAwpRuntimeLayout(cwd, deps.layoutOverrides);
     const currentVersion = readInstalledAppVersion(cwd);
 
     const { latestVersion, releaseUrl } = await fetchLatestAppReleaseInfo(fetchImpl);
@@ -873,9 +880,17 @@ export async function upgradeAwpApplication(deps: SelfUpgradeDeps = {}): Promise
       }
 
       const nextVersion = readInstalledAppVersion(cwd);
-      const shouldRestart = layout.isDocker || Boolean(deps.scheduleRestart);
-      if (shouldRestart) {
+      const platform = deps.platform ?? process.platform;
+      const isWindows = platform === "win32";
+      let willRestart = false;
+      if (isWindows) {
+        // Windows 本地 packaged 安装：由独立 helper 等待旧进程退出并重新拉起，
+        // 避免一键升级后仍停留在“请手动重启服务生效”。
+        (deps.scheduleWindowsRestart ?? defaultScheduleWindowsRestart)(cwd);
+        willRestart = true;
+      } else if (layout.isDocker || Boolean(deps.scheduleRestart)) {
         (deps.scheduleRestart ?? defaultScheduleRestart)();
+        willRestart = true;
       }
       return {
         currentVersion: nextVersion,
@@ -885,8 +900,8 @@ export async function upgradeAwpApplication(deps: SelfUpgradeDeps = {}): Promise
         installMode: layout.installMode,
         canUpgrade: layout.appCanUpgrade,
         upgraded: true,
-        restarting: layout.isDocker,
-        restartRequired: !layout.isDocker,
+        restarting: willRestart,
+        restartRequired: !willRestart,
         canManage: true,
       };
     } finally {

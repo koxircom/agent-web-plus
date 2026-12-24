@@ -417,3 +417,49 @@ test('version info column marks only the pending version row as a multi-line bor
   });
   assert.doesNotMatch(completed, /data-pi-version-pill/);
 });
+
+test('web version becomes a one-click upgrade trigger when GitHub has a newer installable release', () => {
+  const updatable = render({
+    appVersion: '1.53.23',
+    updateData: {
+      currentVersion: '1.53.23',
+      latestVersion: '1.53.24',
+      updateAvailable: true,
+      releaseUrl: 'https://github.com/koxircom/agent-web-plus/releases/tag/v1.53.24',
+      canUpgrade: true,
+      canManage: true,
+    },
+  });
+  assert.match(updatable, /<button[^>]*data-pi-element="web-version"[^>]*data-pi-upgrade-trigger="true"/);
+  assert.match(updatable, /data-pi-element="web-upgrade-button"/);
+  assert.match(updatable, /升级到 v1\.53\.24/);
+  assert.doesNotMatch(updatable, /<a[^>]*data-pi-element="web-version"/);
+
+  const blocked = render({
+    appVersion: '1.53.23',
+    updateData: {
+      currentVersion: '1.53.23',
+      latestVersion: '1.53.24',
+      updateAvailable: true,
+      releaseUrl: 'https://github.com/koxircom/agent-web-plus/releases/tag/v1.53.24',
+      canUpgrade: false,
+      canManage: true,
+      upgradeBlockedReason: '应用安装目录无写入权限，无法自动更新',
+    },
+  });
+  assert.match(blocked, /<a[^>]*data-pi-element="web-version"/);
+  assert.doesNotMatch(blocked, /data-pi-upgrade-trigger/);
+
+  const noUpdate = render({
+    appVersion: '1.53.23',
+    updateData: {
+      currentVersion: '1.53.23',
+      latestVersion: '1.53.23',
+      updateAvailable: false,
+      releaseUrl: '',
+      canUpgrade: true,
+      canManage: true,
+    },
+  });
+  assert.match(noUpdate, /<a[^>]*data-pi-element="web-version"/);
+});

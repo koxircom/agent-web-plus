@@ -178,6 +178,8 @@ export function RuntimePackageUpgradeControl({
   status: externalStatus,
   onStatusUpdate,
   onRunningChange,
+  onConfirmChange,
+  triggerRef,
   showCheckButton = variant === "inline",
 }: {
   target: RuntimePackageTarget;
@@ -186,6 +188,10 @@ export function RuntimePackageUpgradeControl({
   onStatusUpdate?: (next: RuntimePackageStatusSnapshot) => void;
   /** 升级任务进行中状态变化时通知父级（用于版本区胶囊边框柱布局）。 */
   onRunningChange?: (running: boolean) => void;
+  /** 二次确认态变化时通知父级（用于版本号按钮文案同步）。 */
+  onConfirmChange?: (confirming: boolean) => void;
+  /** 供父级（如点击版本号）触发同一套确认/升级流程。 */
+  triggerRef?: React.MutableRefObject<(() => void) | null>;
   showCheckButton?: boolean;
 }) {
   const meta = TARGET_META[target];
@@ -397,6 +403,24 @@ export function RuntimePackageUpgradeControl({
       setUpgrading(false);
     }
   };
+
+  useEffect(() => {
+    onConfirmChange?.(confirmUpdate);
+  }, [confirmUpdate, onConfirmChange]);
+
+  useEffect(() => {
+    if (!triggerRef) return;
+    return () => {
+      triggerRef.current = null;
+    };
+  }, [triggerRef]);
+
+  if (triggerRef) {
+    triggerRef.current = () => {
+      if (!effective || effective.canManage === false || effective.canUpgrade === false) return;
+      void runUpgrade();
+    };
+  }
 
   if (variant === "compact") {
     if (!effective || effective.canManage === false) return null;

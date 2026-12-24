@@ -203,6 +203,8 @@ export function NewSessionBrandHeader({
   const { t } = useI18n();
   const [piRelease, setPiRelease] = useState<PiAgentUpdateResponse | null>(null);
   const [fetchedAppUpdate, setFetchedAppUpdate] = useState<AppUpdateResponse | null>(null);
+  const [webUpgradeConfirming, setWebUpgradeConfirming] = useState(false);
+  const appUpgradeTriggerRef = useRef<(() => void) | null>(null);
   const [fetchedDurableRelease, setFetchedDurableRelease] = useState<DurableVersionStatus | null>(null);
   const [piUpdateEnabled, setPiUpdateEnabled] = useState(true);
   const [upgradeTargetsRunning, setUpgradeTargetsRunning] = useState<Record<string, boolean>>({});
@@ -603,6 +605,11 @@ export function NewSessionBrandHeader({
   const piUpgradeRunning = Boolean(upgradeTargetsRunning.pi) || isRuntimeUpgradeInProgress(piRelease?.upgradeProgress);
   const durableUpgradeRunning = Boolean(upgradeTargetsRunning.durable) || isRuntimeUpgradeInProgress(activeDurableRelease?.upgradeProgress);
   const webHasPendingUpdate = Boolean(appUpdateStatus?.updateAvailable || appUpgradeRunning);
+  const webCanOneClickUpgrade = Boolean(
+    appUpdateStatus?.updateAvailable
+    && appUpdateStatus.canManage !== false
+    && appUpdateStatus.canUpgrade !== false,
+  );
   const piHasPendingUpdate = piUpdateEnabled && Boolean(
     (piRelease?.latestVersion && piRelease.releaseUrl && isNewerReleaseVersion(piRelease.latestVersion, effectivePiVersion))
     || piUpgradeRunning,
@@ -756,6 +763,33 @@ export function NewSessionBrandHeader({
             style={buildVersionRowStyle(webHasPendingUpdate)}
           >
           <div data-pi-version-line="true" style={versionLineStyle(webHasPendingUpdate)}>
+          {webCanOneClickUpgrade ? (
+          <button
+            type="button"
+            data-pi-element="web-version"
+            data-pi-upgrade-trigger="true"
+            title={webUpgradeConfirming
+              ? `再次点击确认升级 AWP 至 v${appUpdateStatus?.latestVersion}`
+              : `发现新版本 v${appUpdateStatus?.latestVersion}，点击一键升级 AWP`}
+            onClick={() => appUpgradeTriggerRef.current?.()}
+            style={{
+              fontSize: 11,
+              whiteSpace: "nowrap",
+              flexShrink: 0,
+              color: webUpgradeConfirming ? "#f59e0b" : "var(--text-dim)",
+              background: "transparent",
+              border: "none",
+              padding: 0,
+              fontFamily: "inherit",
+              cursor: "pointer",
+              transition: "opacity 0.15s",
+            }}
+            onMouseEnter={(e) => (e.currentTarget.style.opacity = "0.75")}
+            onMouseLeave={(e) => (e.currentTarget.style.opacity = "1")}
+          >
+            web <span style={{ color: "var(--pi-footer-name-fg, var(--text))" }}>{webUpgradeConfirming ? `确认升级 v${appUpdateStatus?.latestVersion}` : `v${appVersion}`}</span>
+          </button>
+          ) : (
           <a
             href={BRAND_GITHUB_URL}
             target="_blank"
@@ -776,6 +810,7 @@ export function NewSessionBrandHeader({
           >
             web <span style={{ color: "var(--pi-footer-name-fg, var(--text))" }}>v{appVersion}</span>
           </a>
+          )}
           <NewSessionUpdateLink
             label={getReleaseLabel}
             updateData={updateData}
@@ -790,6 +825,8 @@ export function NewSessionBrandHeader({
             variant="compact"
             status={updateData !== undefined ? updateData : fetchedAppUpdate}
             onRunningChange={(running) => handleUpgradeRunningChange("app", running)}
+            onConfirmChange={setWebUpgradeConfirming}
+            triggerRef={appUpgradeTriggerRef}
             onStatusUpdate={(next) => {
               writeCachedUpdateResponse("/api/app-update", next);
               setFetchedAppUpdate(next as AppUpdateResponse);
