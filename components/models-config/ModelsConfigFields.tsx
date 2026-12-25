@@ -106,7 +106,7 @@ export function Select({ value, onChange, options, required }: { value: string; 
   return (
     <select value={value} onChange={(e) => onChange(e.target.value)}
       style={{ ...inputStyle, color: value ? "var(--text)" : "var(--text-dim)" }}>
-       {!required && <option value="">— {t("i18n.default")} / none —</option>}
+       {!required && <option value="">— {t("i18n.default")} —</option>}
       {options.map((o) => <option key={o} value={o}>{o}</option>)}
     </select>
   );
@@ -190,10 +190,10 @@ export function HeaderListEditor({ headers, onChange }: {
     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
       {rows.map((row) => (
         <div key={row.id} style={{ display: "flex", gap: 6 }}>
-          <input value={row.name} onChange={(e) => setEntry(row.id, { name: e.target.value })}
-            placeholder="Header-Name" style={{ ...inputStyle, fontFamily: "var(--font-mono)", flex: 1 }} />
-          <input value={row.value} onChange={(e) => setEntry(row.id, { value: e.target.value })}
-            placeholder="value" style={{ ...inputStyle, fontFamily: "var(--font-mono)", flex: 1 }} />
+          <input name="header-name" value={row.name} onChange={(e) => setEntry(row.id, { name: e.target.value })}
+            placeholder="请求头名称 (如 Authorization)" style={{ ...inputStyle, fontFamily: "var(--font-mono)", flex: 1 }} />
+          <input name="header-value" value={row.value} onChange={(e) => setEntry(row.id, { value: e.target.value })}
+            placeholder="请求头值" style={{ ...inputStyle, fontFamily: "var(--font-mono)", flex: 1 }} />
           <button onClick={() => removeEntry(row.id)} style={rowBtnStyle}>✕</button>
         </div>
       ))}
@@ -202,7 +202,7 @@ export function HeaderListEditor({ headers, onChange }: {
         { id: nextRowIdRef.current++, name: "", value: "" },
       ])}
         style={{ padding: "5px 9px", background: "none", border: "1px solid var(--border)", borderRadius: 4, color: "var(--text-muted)", cursor: "pointer", fontSize: 11, display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 5, alignSelf: "flex-start" }}>
-        + Add header
+        + 添加请求头
       </button>
     </div>
   );

@@ -310,9 +310,9 @@ export function ProviderDetail({
 
         <Field label="API Key">
           <SecretTextInput value={provider.apiKey ?? ""} onChange={(v) => set("apiKey", v || undefined)}
-            placeholder="ENV_VAR_NAME, !shell-command, or literal key" mono />
+            placeholder="环境变量名、!Shell命令 或密钥原文" mono />
           <span style={{ fontSize: 10, color: "var(--text-dim)", marginTop: 2 }}>
-            Prefix with <code style={{ fontFamily: "var(--font-mono)" }}>!</code> to run a shell command, or use an env var name
+            以 <code style={{ fontFamily: "var(--font-mono)" }}>!</code> 开头可执行 Shell 命令获取密钥，也可直接填写环境变量名
           </span>
         </Field>
       </div>

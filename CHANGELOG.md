@@ -3,6 +3,13 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.53.26] - 2026-12-25
+
+### Fixed
+- **对话存在选中文本时文件面板与终端按钮失灵修复**：修复页面任意位置存在非折叠文本选区时，点击 `<button>` 不会自动清除选区导致 `useFilePanelActivation` 永久拦截顶栏「显示文件面板」、「更多控件 › 终端」及文件树按钮的问题。
+- **顶栏「当前操作权限」菜单聚焦优化**：支持切换或重选当前权限项关闭顶栏浮层后，焦点自动回到主输入框而非停留在顶栏权限按钮上。
+- **设置 › 模型页面残留英文界面文案汉化**：将请求头编辑器 `+ Add header` 与 API Key 命令前缀提示统一替换为简体中文。
+
 ## [1.53.25] - 2026-12-25
 
 ### Fixed

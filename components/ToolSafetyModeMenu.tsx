@@ -237,7 +237,7 @@ export function ToolSafetyModeMenu({
                 className={`ow-safety-menu-item${selected ? " is-selected" : ""}${isDangerActive ? " is-danger-active" : ""}`}
                 onClick={() => {
                   closeFromPanel();
-                  if (canManage && !updating && optMode !== mode) {
+                  if (canManage && !updating) {
                     onSelect(optMode);
                   }
                 }}
@@ -366,7 +366,7 @@ export function ToolSafetyModeMenu({
                   className={`ow-safety-menu-item${selected ? " is-selected" : ""}${isDangerActive ? " is-danger-active" : ""}`}
                   onClick={(event) => {
                     setOpen(false);
-                    if (canManage && !updating && optMode !== mode) {
+                    if (canManage && !updating) {
                       onSelect(optMode);
                     }
                     if (event.detail === 0) {
