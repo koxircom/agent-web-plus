@@ -17,6 +17,7 @@ interface ModelsCacheState {
   entries: Map<string, { data: ModelsData; expiresAt: number; retryAfter?: number }>;
   inFlight: Map<string, Promise<ModelsData>>;
   generation: number;
+  listeners?: Set<() => void>;
 }
 
 declare global {
@@ -37,9 +38,25 @@ function getModelsCacheState(): ModelsCacheState {
       entries: new Map(),
       inFlight: new Map(),
       generation: 0,
+      listeners: new Set(),
     };
+  } else if (!globalThis.__piModelsCacheState.listeners) {
+    globalThis.__piModelsCacheState.listeners = new Set();
   }
   return globalThis.__piModelsCacheState;
+}
+
+export function onModelsCacheInvalidate(listener: () => void): () => void {
+  const state = getModelsCacheState();
+  (state.listeners ??= new Set()).add(listener);
+  return () => {
+    state.listeners?.delete(listener);
+  };
+}
+
+export function getCachedModelsCwds(): string[] {
+  const state = getModelsCacheState();
+  return [...state.entries.keys()].reverse();
 }
 
 export function invalidateModelsCache(): void {
@@ -48,6 +65,15 @@ export function invalidateModelsCache(): void {
   state.entries.clear();
   state.inFlight.clear();
   (globalThis as { __piOnModelsCacheInvalidate?: () => void }).__piOnModelsCacheInvalidate?.();
+  if (state.listeners) {
+    for (const listener of state.listeners) {
+      try {
+        listener();
+      } catch {
+        // Isolate subscriber errors during cache invalidation.
+      }
+    }
+  }
 }
 
 export function getCachedModelNamesSnapshot(): Record<string, string> {
@@ -89,6 +115,26 @@ export function loadModelsWithCache(cwd: string, loader: () => Promise<ModelsDat
     }
   }
 
+  return refreshModels(cwd, loader);
+}
+
+/**
+ * Sequential keep-warm helper: returns immediately when fresh, otherwise awaits
+ * a refresh so background pre-warming keeps active cwds inside the TTL window
+ * without firing concurrent SDK reloads or performing disk writes.
+ */
+export function warmModelsWithCache(cwd: string, loader: () => Promise<ModelsData>): Promise<ModelsData> {
+  const state = getModelsCacheState();
+  const now = Date.now();
+  const cached = state.entries.get(cwd);
+  if (cached) {
+    if (cached.expiresAt > now) return Promise.resolve(cached.data);
+    if (cached.expiresAt + MODELS_CACHE_STALE_MS <= now) {
+      state.entries.delete(cwd);
+    } else if ((cached.retryAfter ?? 0) > now) {
+      return Promise.resolve(cached.data);
+    }
+  }
   return refreshModels(cwd, loader);
 }
 

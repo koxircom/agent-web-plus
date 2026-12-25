@@ -3,6 +3,12 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.53.27] - 2026-12-25
+
+### Changed
+- **冷启动模型与 Codex 会话列表首屏极速响应（`< 300ms`）**：为 Pi `/api/models` 与 Codex Native 环境探测/会话列表（`/api/sessions?engine=codex`、`/api/models?engine=codex`）引入纯内存 SWR（Stale-While-Revalidate）、启动预热与 `3.5m` 活跃工作区内存保活、`codex app-server` 冷启动并发互斥锁、双槽位（活跃/归档）会话缓存及配置指纹跳过写盘机制，彻底消除冷切与缓存过期时的数秒阻塞且零额外 NVMe 写入。
+- **设置与账号管理删除按钮统一为无文字矢量垃圾桶二次确认**：新增 `TrashConfirmIconButton`，将「设置 › 会话标签」、Pi/Codex 归档列表、成员与权限组管理、子代理、模型服务商/模型/请求头及插件详情的删除/移除按钮统一为中性矢量垃圾桶图标（零文字标签）+ 原地纯红底白标二次确认交互。
+
 ## [1.53.26] - 2026-12-25
 
 ### Fixed

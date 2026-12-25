@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useInlineConfirm } from "@/hooks/useInlineConfirm";
+import { TrashConfirmIconButton } from "./TrashConfirmIconButton";
 import { requestSessionListRefresh } from "@/lib/sidebar-decorations-store";
 
 const PAGE_SIZE = 100;
@@ -454,7 +455,6 @@ export function CodexArchivedPanel() {
                 const isRestoring = busyAction?.id === session.id && busyAction.kind === "restore";
                 const isDeleting = busyAction?.id === session.id && busyAction.kind === "delete";
                 const isConfirmingDelete = deleteConfirm.isConfirming(session.id);
-                const highlightDelete = isConfirmingDelete || isDeleting;
                 return (
                   <>
                     <button
@@ -466,23 +466,18 @@ export function CodexArchivedPanel() {
                     >
                       {isRestoring ? "还原中…" : uncertain ? "待刷新核对" : "还原"}
                     </button>
-                    <button
-                      type="button"
+                    <TrashConfirmIconButton
                       data-action="delete-archived-session"
                       data-session-id={encodeURIComponent(session.id)}
                       data-inline-confirm-id={session.id}
-                      className={highlightDelete ? "is-confirming" : undefined}
+                      confirming={isConfirmingDelete}
+                      busy={isDeleting}
+                      idleLabel={`删除归档会话「${title}」`}
+                      confirmLabel={`再次点击确认删除「${title}」`}
+                      busyLabel="正在删除…"
                       disabled={busyId !== null || uncertain}
-                      style={highlightDelete ? {
-                        background: "#dc2626",
-                        borderColor: "#dc2626",
-                        color: "#ffffff",
-                        fontWeight: 600,
-                      } : undefined}
                       onClick={() => deleteConfirm.armOrConfirm(session.id, () => { void removeArchived(session); })}
-                    >
-                      {isDeleting ? "删除中…" : isConfirmingDelete ? "确认删除" : "删除"}
-                    </button>
+                    />
                   </>
                 );
               })()}

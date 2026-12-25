@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clearDraft } from "@/lib/draft-store";
 import { useInlineConfirm } from "@/hooks/useInlineConfirm";
+import { TrashConfirmIconButton } from "../TrashConfirmIconButton";
 import {
   formatArchiveDate,
   formatCwdShort,
@@ -604,15 +605,14 @@ export function PiArchivedSessionsTab({ active = true, sessionId, onSessionReloa
                     >
                       还原
                     </button>
-                    <button
-                      type="button"
-                      className={`${styles.btn} ${confirmState.isConfirming(deleteKey) ? styles.btnDangerConfirm : styles.btnDanger}`}
-                      data-inline-confirm-id={deleteKey}
+                    <TrashConfirmIconButton
+                      confirmId={deleteKey}
+                      confirming={confirmState.isConfirming(deleteKey)}
+                      idleLabel={`删除已归档会话「${title}」`}
+                      confirmLabel={`再次点击确认删除「${title}」`}
                       disabled={busy}
                       onClick={() => confirmState.armOrConfirm(deleteKey, () => void handleDelete([entry.id]))}
-                    >
-                      {confirmState.isConfirming(deleteKey) ? "确认删除" : "删除"}
-                    </button>
+                    />
                   </div>
                 </div>
               </div>

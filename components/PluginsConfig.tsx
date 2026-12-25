@@ -12,6 +12,8 @@ import type {
   RecommendedPluginInfo,
 } from "@/lib/api-types";
 import { useI18n } from "@/hooks/useI18n";
+import { useInlineConfirm } from "@/hooks/useInlineConfirm";
+import { TrashConfirmIconButton } from "./TrashConfirmIconButton";
 import { shortenPath } from "@/lib/display-path";
 import { formatWorkspaceConfigError } from "@/lib/workspace-error-message";
 import {
@@ -429,6 +431,9 @@ function PackageDetail({
   const updateAvailable = updateStatus?.state === "update-available";
   const description = pkg.description?.trim();
   const reloadReasonId = useId();
+  const removeConfirm = useInlineConfirm({ disabled: busy || reloadBusy });
+  const removeConfirmKey = `plugin:${key}`;
+  const isRemoving = busyKey === `remove:${key}`;
 
   return (
     <ConfigDetailStack>
@@ -501,14 +506,16 @@ function PackageDetail({
             >
                {reloadBusy ? t("i18n.reloading") : t("i18n.reloadSession")}
             </ConfigButton>
-            <ConfigButton
-              variant="danger"
-              size="small"
-              onClick={() => onAction("remove", pkg)}
+            <TrashConfirmIconButton
+              confirmId={removeConfirmKey}
+              confirming={removeConfirm.isConfirming(removeConfirmKey)}
+              busy={isRemoving}
+              idleLabel={t("i18n.remove")}
+              confirmLabel={t("i18n.confirmDelete")}
+              busyLabel={t("i18n.removing")}
+              onClick={() => removeConfirm.armOrConfirm(removeConfirmKey, () => onAction("remove", pkg))}
               disabled={busy || reloadBusy}
-            >
-               {busyKey === `remove:${key}` ? t("i18n.removing") : t("i18n.remove")}
-            </ConfigButton>
+            />
             <ConfigSwitch
               checked={enabled}
               loading={busy || reloadBusy}

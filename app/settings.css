@@ -5142,3 +5142,58 @@ form.settings-card-body {
   margin-top: 6px;
   color: var(--text-muted);
 }
+
+/* Unified icon-only delete button with in-place solid-red two-click confirmation */
+button.pi-icon-delete-btn,
+.pi-enh-archived-item button.pi-icon-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  flex-shrink: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  outline: none;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
+}
+
+button.pi-icon-delete-btn svg {
+  pointer-events: none;
+  flex-shrink: 0;
+}
+
+button.pi-icon-delete-btn:not(:disabled):not(.is-confirming):hover,
+button.pi-icon-delete-btn:not(:disabled):not(.is-confirming):focus-visible {
+  background: var(--ow-hover, var(--bg-hover));
+  border-color: var(--ow-border, var(--border));
+  color: var(--text);
+}
+
+button.pi-icon-delete-btn.is-confirming,
+button.pi-icon-delete-btn.is-confirming:hover,
+button.pi-icon-delete-btn.is-confirming:focus-visible,
+.pi-enh-archived-item button.pi-icon-delete-btn.is-confirming {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #ffffff;
+}
+
+button.pi-icon-delete-btn:not(:disabled):active {
+  transform: scale(0.95);
+}
+
+button.pi-icon-delete-btn:disabled:not(.is-confirming) {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+button.pi-icon-delete-btn.is-confirming:disabled {
+  opacity: 0.88;
+  cursor: wait;
+}

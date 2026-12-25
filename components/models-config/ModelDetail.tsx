@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useCallback, useId, useRef } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { useInlineConfirm } from "@/hooks/useInlineConfirm";
+import { TrashConfirmIconButton } from "../TrashConfirmIconButton";
 import type { ModelCatalogPreset, ModelCatalogRecommendation } from "@/lib/model-catalog";
 import {
   fillEmptyModelFields,
@@ -42,6 +44,27 @@ import {
 import { ThinkingLevelMapEditor } from "./ThinkingLevelMapEditor";
 
 export { fillEmptyModelFields } from "../models-config-helpers";
+
+function ModelDeleteIconAction({
+  modelKey,
+  onDelete,
+}: {
+  modelKey: string;
+  onDelete: () => void;
+}) {
+  const { t } = useI18n();
+  const deleteConfirm = useInlineConfirm();
+  const confirmKey = `model:${modelKey}`;
+  return (
+    <TrashConfirmIconButton
+      confirmId={confirmKey}
+      confirming={deleteConfirm.isConfirming(confirmKey)}
+      idleLabel={t("i18n.remove")}
+      confirmLabel={t("i18n.confirmDelete")}
+      onClick={() => deleteConfirm.armOrConfirm(confirmKey, onDelete)}
+    />
+  );
+}
 
 export function ModelDetail({
   providerName,
@@ -449,7 +472,7 @@ export function ModelDetail({
             )}
              {testState.phase === "testing" ? t("i18n.checking") : testState.phase === "success" ? t("common.ok") : t("i18n.test")}
           </ConfigButton>
-          <ConfigButton variant="danger" size="small" onClick={onDelete}>{t("i18n.remove")}</ConfigButton>
+          <ModelDeleteIconAction modelKey={`${providerName}:${model.id}`} onDelete={onDelete} />
         </ConfigDetailActions>
       </ConfigDetailHeader>
 
