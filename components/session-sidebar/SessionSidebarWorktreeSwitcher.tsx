@@ -30,6 +30,7 @@ export interface SessionSidebarWorktreeSwitcherProps {
   setWtNewBranch: Dispatch<SetStateAction<string>>;
   handleCreateWorktree: () => Promise<void>;
   wtError: string | null;
+  onFocusComposer?: () => void;
 }
 
 export function SessionSidebarWorktreeSwitcher({
@@ -58,6 +59,7 @@ export function SessionSidebarWorktreeSwitcher({
   setWtNewBranch,
   handleCreateWorktree,
   wtError,
+  onFocusComposer,
 }: SessionSidebarWorktreeSwitcherProps) {
   const { t } = useI18n();
   return (
@@ -135,6 +137,7 @@ export function SessionSidebarWorktreeSwitcher({
                   {showWtFilter && (
                     <div style={{ padding: "2px 2px 6px", marginBottom: 4, borderBottom: "1px solid var(--ow-border, var(--border))" }}>
                       <input
+                        name="worktree-filter"
                         value={wtFilter}
                         onChange={(e) => setWtFilter(e.target.value)}
                         onKeyDown={(e) => {
@@ -187,6 +190,7 @@ export function SessionSidebarWorktreeSwitcher({
                               setWtDropdownOpen(false);
                               setWtError(null);
                               setWtFilter("");
+                              onFocusComposer?.();
                             }}
                             title={wt.path}
                             className="project-dropdown-select-btn"

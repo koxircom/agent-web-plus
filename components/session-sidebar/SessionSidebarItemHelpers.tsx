@@ -725,6 +725,7 @@ export function useSessionSidebarNavigation(options: {
   onImmediateMarkRead?: (session: SessionInfo) => void;
   onSelectSession: (session: SessionInfo, isRestore?: boolean, entryId?: string, blockIndex?: number) => void;
   onNewSession?: (sessionId: string, cwd: string, engine: "pi" | "codex" | "acp") => void;
+  onFocusComposer?: () => void;
 }) {
   const {
     isCodexEngine,
@@ -744,6 +745,7 @@ export function useSessionSidebarNavigation(options: {
     onImmediateMarkRead,
     onSelectSession,
     onNewSession,
+    onFocusComposer,
   } = options;
 
   const handleSelectSessionFromList = useCallback((s: SessionInfo, entryId?: string, blockIndex?: number) => {
@@ -778,7 +780,10 @@ export function useSessionSidebarNavigation(options: {
   const lastNewSessionTapRef = useRef(0);
   const handleNewSession = useCallback(() => {
     const now = Date.now();
-    if (now - lastNewSessionTapRef.current < 350) return false;
+    if (now - lastNewSessionTapRef.current < 350) {
+      onFocusComposer?.();
+      return false;
+    }
     lastNewSessionTapRef.current = now;
     const effectiveCwd = newSessionCwd ?? selectedCwdProp ?? recentProjects[0]?.root ?? (isCodexEngine ? null : homeDir || null);
     if (!effectiveCwd) return false;
@@ -788,8 +793,9 @@ export function useSessionSidebarNavigation(options: {
     setInitialRestoreError(null);
     setSelectedCwd(effectiveCwd);
     onNewSession?.("", effectiveCwd, executionEngine);
+    onFocusComposer?.();
     return true;
-  }, [executionEngine, homeDir, isCodexEngine, newSessionCwd, onNewSession, recentProjects, restoredRef, selectedCatalogCandidateRef, selectedCwdProp, selectedGenerationRef, setInitialRestoreError, setSelectedCwd]);
+  }, [executionEngine, homeDir, isCodexEngine, newSessionCwd, onFocusComposer, onNewSession, recentProjects, restoredRef, selectedCatalogCandidateRef, selectedCwdProp, selectedGenerationRef, setInitialRestoreError, setSelectedCwd]);
 
   return {
     handleSelectSessionFromList,

@@ -41,6 +41,7 @@ export interface SessionSidebarProjectDropdownProps {
   customPathOpen: boolean;
   handleDefaultCwd: () => Promise<void>;
   handleCustomPathClick: () => void;
+  onFocusComposer?: () => void;
 }
 
 export function SessionSidebarProjectDropdown(props: SessionSidebarProjectDropdownProps) {
@@ -73,6 +74,7 @@ export function SessionSidebarProjectDropdown(props: SessionSidebarProjectDropdo
     customPathOpen,
     handleDefaultCwd,
     handleCustomPathClick,
+    onFocusComposer,
   } = props;
 
   return (
@@ -100,6 +102,7 @@ export function SessionSidebarProjectDropdown(props: SessionSidebarProjectDropdo
               <line x1="20" y1="20" x2="16.2" y2="16.2" />
             </svg>
             <input
+              name="project-filter"
               value={projectFilter}
               onChange={(e) => setProjectFilter(e.target.value)}
               onKeyDown={(e) => {
@@ -151,6 +154,7 @@ export function SessionSidebarProjectDropdown(props: SessionSidebarProjectDropdo
                     setCustomPathOpen(false);
                     setCustomPathError(null);
                     setDropdownOpen(false);
+                    onFocusComposer?.();
                   }}
                   className="project-dropdown-select-btn"
                   title={project.root}
@@ -244,7 +248,7 @@ export function SessionSidebarProjectDropdown(props: SessionSidebarProjectDropdo
           {!customPathOpen && (
             <button
               type="button"
-              onClick={(e) => { e.stopPropagation(); void handleDefaultCwd(); }}
+              onClick={(e) => { e.stopPropagation(); void handleDefaultCwd().finally(() => onFocusComposer?.()); }}
               className="project-dropdown-footer-btn"
             >
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }} aria-hidden="true">

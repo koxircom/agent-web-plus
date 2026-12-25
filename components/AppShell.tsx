@@ -307,6 +307,9 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
   const showPlaceholder = initialSessionRestored && !showChat;
 
   const handleFocusComposer = useCallback(() => { chatInputRef.current?.focusEditable(); }, []);
+  const focusComposerNextFrame = useCallback(() => {
+    requestAnimationFrame(() => { chatInputRef.current?.focusEditable(); });
+  }, []);
   const handleInsertSessionReference = useCallback((session: SessionInfo) => {
     chatInputRef.current?.addSessionReference({
       id: session.id,
@@ -575,7 +578,8 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
       newSessionUrl(cwd, engine)
       + (engine === "codex" ? connectionQuery(selectedCodexConnectionIdRef.current) : ""),
     );
-  }, [advanceNavigationIntent, invalidateWorkspaceRestore, selectedSession]);
+    focusComposerNextFrame();
+  }, [advanceNavigationIntent, focusComposerNextFrame, invalidateWorkspaceRestore, selectedSession]);
 
   const handleCwdChange = useCallback((
     cwd: string | null,
@@ -716,6 +720,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
         replaceSessionUrl(`?session=${encodeURIComponent(session.id)}`);
         setSessionRefreshKey((key) => key + 1);
         if (isMobile) setSidebarOpen(false);
+        if (!entryId) focusComposerNextFrame();
         return;
       }
     }
@@ -739,7 +744,10 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     if (!isRestore || new URLSearchParams(window.location.search).get("session") !== session.id) {
       replaceSessionUrl(`?session=${encodeURIComponent(session.id)}`);
     }
-  }, [activeCwd, activeFileTabId, advanceNavigationIntent, invalidateWorkspaceRestore, isMobile, newSessionCwd, selectedSession]);
+    if (!isRestore && !entryId) {
+      focusComposerNextFrame();
+    }
+  }, [activeCwd, activeFileTabId, advanceNavigationIntent, focusComposerNextFrame, invalidateWorkspaceRestore, isMobile, newSessionCwd, selectedSession]);
 
   const handleNewSession = useCallback((sessionId: string, requestedCwd: string, requestedEngine?: "pi" | "codex" | "acp") => {
     noteSessionNavigation();
@@ -785,7 +793,8 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     setActiveTopPanel((panel) => panel === "debug" ? panel : null);
     if (isMobileRef.current) setSidebarOpen(false);
     replaceSessionUrl(newSessionUrl(cwd, engine) + (engine === "codex" ? connectionQuery(selectedCodexConnectionIdRef.current) : ""));
-  }, [advanceNavigationIntent, invalidateWorkspaceRestore]);
+    focusComposerNextFrame();
+  }, [advanceNavigationIntent, focusComposerNextFrame, invalidateWorkspaceRestore]);
 
 
   // Global keyboard shortcuts (handles Esc, Ctrl+Alt+N etc.)

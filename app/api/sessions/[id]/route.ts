@@ -270,7 +270,6 @@ async function handleGet(
               tail,
               signal: req.signal,
             });
-            break;
           } catch (error) {
             const statusCode = (error as { statusCode?: number })?.statusCode;
             if (statusCode === 409 && attempt === 0 && !req.signal.aborted) {
@@ -278,15 +277,27 @@ async function handleGet(
             }
             throw error;
           }
+          if (req.signal.aborted) throw new HistoryAbortedError();
+          const currentWrapper = getRpcSession(id);
+          const currentAlive = currentWrapper?.isAlive() ? currentWrapper : undefined;
+          if (!isSessionReadStable(liveWrapper, currentAlive)) {
+            // Concurrent lease/models warm-up when opening an idle historical session can
+            // instantiate an idle persisted RpcSession mid-read; adopt it and re-verify once
+            // from disk instead of surfacing a spurious 409 to the browser console.
+            if (attempt === 0 && !selectSessionReadRuntime(currentAlive)) {
+              liveWrapper = currentAlive;
+              result = null;
+              continue;
+            }
+            throw sessionSnapshotChanged("读取会话详情期间，运行中的写入状态发生变化，请重试。");
+          }
+          break;
         }
         if (!result || typeof result.fingerprint !== "string") {
           throw sessionSnapshotChanged("读取会话详情时无法验证文件版本，请重试。");
         }
         diskFingerprint = result.fingerprint;
         if (req.signal.aborted) throw new HistoryAbortedError();
-        if (!isSessionReadStable(liveWrapper, getRpcSession(id))) {
-          throw sessionSnapshotChanged("读取会话详情期间，运行中的写入状态发生变化，请重试。");
-        }
         snapshot = JSON.parse(result.jsonString) as SessionDetailSnapshot;
         perf?.span("open");
       }
@@ -324,14 +335,19 @@ async function handleGet(
       // attachSessionProjectInfo is asynchronous. Revalidate after it completes,
       // because a writer/runtime can replace the selected source while project
       // metadata is being resolved even when the initial snapshot was stable.
-      const finalRpc = getRpcSession(id);
+      const finalRawRpc = getRpcSession(id);
+      const finalAlive = finalRawRpc?.isAlive() ? finalRawRpc : undefined;
       if (liveRpc) {
-        if (finalRpc !== liveRpc || selectSessionReadRuntime(liveRpc) !== liveRpc) {
+        if (finalRawRpc !== liveRpc || selectSessionReadRuntime(liveRpc) !== liveRpc) {
           throw sessionSnapshotChanged("读取会话详情期间，运行中的写入状态发生变化，请重试。");
         }
       } else {
-        if (!isSessionReadStable(liveWrapper, finalRpc)) {
-          throw sessionSnapshotChanged("读取会话详情期间，运行中的写入状态发生变化，请重试。");
+        if (!isSessionReadStable(liveWrapper, finalAlive)) {
+          if (!selectSessionReadRuntime(finalAlive)) {
+            liveWrapper = finalAlive;
+          } else {
+            throw sessionSnapshotChanged("读取会话详情期间，运行中的写入状态发生变化，请重试。");
+          }
         }
         if (diskFingerprint && getSessionFileFingerprint(actualFilePath) !== diskFingerprint) {
           throw sessionSnapshotChanged("读取会话详情期间，会话文件发生变化，请重试。");
@@ -395,7 +411,6 @@ async function handleGet(
         deferMedia: deferToolResultImages,
         deferToolResults,
       };
-      const initialRpc = liveWrapper;
       const syncResponse = await negotiateSessionSync({
         sessionId: id,
         filePath,
@@ -406,8 +421,14 @@ async function handleGet(
         getFileFingerprint: getSessionFileFingerprint,
         buildSnapshot,
         isStableRead: () => {
-          const currentRpc = getRpcSession(id);
-          return isSessionReadStable(initialRpc, currentRpc);
+          const currentRaw = getRpcSession(id);
+          const currentAlive = currentRaw?.isAlive() ? currentRaw : undefined;
+          if (isSessionReadStable(liveWrapper, currentAlive)) return true;
+          if (!liveRpc && !selectSessionReadRuntime(currentAlive)) {
+            liveWrapper = currentAlive;
+            return true;
+          }
+          return false;
         },
       });
       if (req.signal.aborted) throw new HistoryAbortedError();

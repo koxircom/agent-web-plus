@@ -692,9 +692,11 @@ export function useAppShellFileAndTrustOps(params: {
   }, [piExecutionReady]);
 
   const handleSelectToolSafetyMode = useCallback(async (nextMode: ToolSafetyMode) => {
-    if (toolSafetyUpdating || nextMode === toolSafetyMode) return;
+    if (toolSafetyUpdating) return;
     const caps = getCachedWebUserCapabilities();
     if (caps.loaded && !caps.canManage) return;
+    requestAnimationFrame(() => { chatInputRef.current?.focusEditable(); });
+    if (nextMode === toolSafetyMode) return;
     const prevMode = toolSafetyMode;
     setToolSafetyMode(nextMode);
     setToolSafetyUpdating(true);

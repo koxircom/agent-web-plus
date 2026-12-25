@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { useRuntimeVersionSync } from "@/lib/runtime-version-sync";
 import { EngineBrandLockup, EngineMarkIcon, type EngineBrandKind } from "./EngineMarkIcon";
 import { ModelSelector, type ModelSelectorOption } from "./ModelSelector";
@@ -35,6 +35,7 @@ export function ExecutionEngineSwitcher({
   initialServerVersion = null,
   actions,
   onChange,
+  onAfterSelect,
 }: {
   engine: Engine;
   connected: boolean;
@@ -44,8 +45,10 @@ export function ExecutionEngineSwitcher({
   initialServerVersion?: string | null;
   actions?: ReactNode;
   onChange?: (engine: Engine) => Promise<void>;
+  onAfterSelect?: () => void;
 }) {
   const [pending, setPending] = useState(false);
+  const switchingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const { serverVersion, mismatch: versionMismatch } = useRuntimeVersionSync(version, initialServerVersion);
   const options: ModelSelectorOption[] = [
@@ -71,13 +74,25 @@ export function ExecutionEngineSwitcher({
       panelMinWidth={154}
       renderLabel={renderAgentTriggerLogo}
       renderOptionLabel={renderAgentMenuOption}
+      onAfterSelect={() => {
+        if (!switchingRef.current) onAfterSelect?.();
+      }}
       onChange={async (_provider, modelId) => {
         if (modelId !== "pi" && modelId !== "codex" && modelId !== "acp") return;
         setError(null);
         setPending(true);
-        try { await onChange?.(modelId as Engine); }
+        switchingRef.current = true;
+        let ok = false;
+        try {
+          await onChange?.(modelId as Engine);
+          ok = true;
+        }
         catch (cause) { setError(cause instanceof Error ? cause.message : "切换失败，请重试"); }
-        finally { setPending(false); }
+        finally {
+          switchingRef.current = false;
+          setPending(false);
+          if (ok) onAfterSelect?.();
+        }
       }}
     />
     {actions}

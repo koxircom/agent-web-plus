@@ -1324,9 +1324,12 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
                 const kind = id === "codex" ? "codex" : id === "acp" ? "acp" : "pi";
                 return <EngineBrandLockup kind={kind} label={label} />;
               }}
+              onAfterSelect={() => { imageComposerRef.current?.focusEditable(); }}
               onChange={(_provider, modelId) => {
                 if (modelId === "pi" || modelId === "codex" || modelId === "acp") {
-                  void Promise.resolve(onExecutionEngineChange(modelId)).catch(() => {});
+                  void Promise.resolve(onExecutionEngineChange(modelId)).finally(() => {
+                    imageComposerRef.current?.focusEditable();
+                  }).catch(() => {});
                 }
               }}
             />
@@ -1357,9 +1360,11 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
                     <span>{label}</span>
                   </span>
                 )}
+                onAfterSelect={() => { imageComposerRef.current?.focusEditable(); }}
                 onChange={(_provider, cwd) => {
                   const matched = normalizedProjects.find((p) => p.cwd === cwd);
                   onSelectProjectCwd(cwd, matched?.projectRoot ?? cwd, matched?.projectKey ?? null);
+                  imageComposerRef.current?.focusEditable();
                 }}
               />
             </div>

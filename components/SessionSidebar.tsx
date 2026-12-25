@@ -1451,12 +1451,13 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       setSelectedCwd(data.cwd);
       setCustomPathOpen(false);
       setDropdownOpen(false);
+      onFocusComposer?.();
     } catch (e) {
       setCustomPathError(e instanceof Error ? e.message : String(e));
     } finally {
       setCustomPathValidating(false);
     }
-  }, [customPathValue, customPathValidating, executionEngine, connectionId]);
+  }, [customPathValue, customPathValidating, executionEngine, connectionId, onFocusComposer]);
 
   const handleCustomPathClick = useCallback(() => {
     setCustomPathOpen(true);
@@ -1541,6 +1542,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     onImmediateMarkRead: handleImmediateSelectRead,
     onSelectSession,
     onNewSession,
+    onFocusComposer,
   });
 
 
@@ -1779,7 +1781,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         }}
       >
         <div className="pi-native-sidebar-header-toolbar">
-          <ExecutionEngineSwitcher engine={executionEngine} connected={runningStatusHealthy} codexEnabled={codexEnabled} acpEnabled={acpEnabled} initialServerVersion={bootstrap?.shellBoot?.runtimeVersion ?? null} onChange={onExecutionEngineChange} actions={
+          <ExecutionEngineSwitcher engine={executionEngine} connected={runningStatusHealthy} codexEnabled={codexEnabled} acpEnabled={acpEnabled} initialServerVersion={bootstrap?.shellBoot?.runtimeVersion ?? null} onChange={onExecutionEngineChange} onAfterSelect={onFocusComposer} actions={
           <div className="pi-native-sidebar-header-actions">
             <SidebarNewSessionButton newSessionCwd={newSessionCwd} onClick={handleNewSession} />
             <SidebarSearchToggleButton
@@ -1888,6 +1890,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
             customPathOpen={customPathOpen}
             handleDefaultCwd={handleDefaultCwd}
             handleCustomPathClick={handleCustomPathClick}
+            onFocusComposer={onFocusComposer}
           />
         </div>
 
@@ -1990,6 +1993,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
           setWtNewBranch={setWtNewBranch}
           handleCreateWorktree={handleCreateWorktree}
           wtError={wtError}
+          onFocusComposer={onFocusComposer}
         />
       </div>
 

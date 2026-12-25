@@ -57,3 +57,44 @@ export function focusEditable(element: HTMLElement | null, options?: FocusOption
   element.focus(options);
   return document.activeElement === element;
 }
+
+/**
+ * Guard automatic composer focus so we never steal focus from an open modal/dialog
+ * or from another active text input outside the composer (e.g. sidebar session search
+ * or inline session rename).
+ */
+export function canStealFocusForComposer(composer?: HTMLElement | null): boolean {
+  if (typeof document === "undefined") return false;
+  if (typeof document.querySelector === "function" && document.querySelector('dialog[open], .settings-dialog-backdrop, .pi-enh-modal-backdrop, [role="dialog"], .directory-picker-panel')) {
+    return false;
+  }
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  if (!active || active === document.body || active === document.documentElement || active === composer) {
+    return true;
+  }
+  const composerCard = composer?.closest(".chat-composer-card");
+  if (composerCard?.contains(active)) return true;
+  if (active.closest('[data-pi-native-model-menu="true"]') && active.matches('button, [role="option"]')) return true;
+  if (active.matches('input:not([type="hidden"]):not([type="file"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]), textarea, [contenteditable="true"]')) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Focus the composer textarea on desktop when safe, optionally placing the caret
+ * at the end of the draft (e.g. when entering a session or new chat).
+ */
+export function focusComposerWithCaret(
+  textarea: HTMLTextAreaElement | null,
+  options?: { caret?: "preserve" | "end" },
+): boolean {
+  if (!textarea || !textarea.isConnected || !canStealFocusForComposer(textarea)) return false;
+  const wasFocused = document.activeElement === textarea;
+  if (!focusEditable(textarea, { preventScroll: true })) return false;
+  if (options?.caret === "end" || (!wasFocused && textarea.selectionStart === 0 && textarea.selectionEnd === 0 && textarea.value.length > 0)) {
+    const end = textarea.value.length;
+    try { textarea.setSelectionRange(end, end); } catch { /* 某些非标准输入状态不支持选区定位，保持默认光标 */ }
+  }
+  return true;
+}

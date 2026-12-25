@@ -764,6 +764,7 @@ export function useAppShellExecutionEngine(params: {
     if (isNativeCodex) {
       setCodexEnabled(saved.codexNative?.enabled !== false);
       applyExecutionEngine(engine, null, true);
+      requestAnimationFrame(() => { chatInputRef?.current?.focusEditable(); });
       return;
     }
     setCodexEnabled(saved.codex?.enabled === true || Boolean(selectedCodexConnectionIdRef.current && selectedCodexConnectionIdRef.current !== "legacy"));
@@ -787,7 +788,8 @@ export function useAppShellExecutionEngine(params: {
     }
     if (generation !== executionEngineSwitchRef.current) return;
     applyExecutionEngine(engine, cwd, true);
-  }, [applyExecutionEngine, beginCodexProjectCatalog, finishCodexProjectCatalog]);
+    requestAnimationFrame(() => { chatInputRef?.current?.focusEditable(); });
+  }, [applyExecutionEngine, beginCodexProjectCatalog, chatInputRef, finishCodexProjectCatalog]);
 
 
   const restoreWorkspaceContext = useCallback((projectKey: string, cwd: string) => {

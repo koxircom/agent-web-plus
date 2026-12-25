@@ -10,6 +10,7 @@ import {
   registerNativeAnnotationBridge,
   subscribeSessionAnnotations,
 } from "@/lib/native-quote-annotations-store";
+import { focusComposerWithCaret, focusEditable } from "@/hooks/useIsMobile";
 import { InlineQuoteChip } from "./InlineQuoteChip";
 import { formatInlineQuoteToken, hasInlineQuoteTokens, serializeInlineQuoteAnnotations } from "@/lib/inline-quote-token";
 
@@ -387,7 +388,7 @@ function focusComposerTextarea(): boolean {
   const textarea = getComposerTextarea();
   if (textarea && (textarea.offsetWidth > 0 || textarea.offsetParent !== null || window.getComputedStyle?.(textarea).display !== "none")) {
     try {
-      textarea.focus();
+      if (!focusEditable(textarea, { preventScroll: true })) return false;
       const len = textarea.value ? textarea.value.length : 0;
       if (typeof textarea.setSelectionRange === "function") {
         textarea.setSelectionRange(len, len);
@@ -471,14 +472,18 @@ function insertInlineQuoteTokenIntoComposer(quote: string): boolean {
   }
   textarea.dispatchEvent(new Event("input", { bubbles: true }));
   try {
-    textarea.focus({ preventScroll: true });
-    textarea.setSelectionRange(caret, caret);
-  } catch { /* ignore */ }
+    focusComposerWithCaret(textarea);
+    if (textarea.isConnected) {
+      textarea.setSelectionRange(caret, caret);
+    }
+  } catch { /* 保持默认光标位置 */ }
   if (typeof requestAnimationFrame === "function") {
     requestAnimationFrame(() => {
       try {
-        if (textarea.isConnected) textarea.setSelectionRange(caret, caret);
-      } catch { /* ignore */ }
+        if (!textarea.isConnected) return;
+        focusComposerWithCaret(textarea);
+        textarea.setSelectionRange(caret, caret);
+      } catch { /* 保持默认光标位置 */ }
     });
   }
   return true;
@@ -1151,8 +1156,8 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
         // Insert the quote as real inline text at the composer caret, then keep
         // the annotation record for full-quote serialization on send.
         addAnnotation(selection.text, "");
-        const inserted = insertInlineQuoteTokenIntoComposer(selection.text);
         try { window.getSelection()?.removeAllRanges(); } catch { /* ignore */ }
+        const inserted = insertInlineQuoteTokenIntoComposer(selection.text);
         if (!inserted) {
           requestAnimationFrame(() => {
             focusComposerTextarea();

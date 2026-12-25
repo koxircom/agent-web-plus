@@ -3,6 +3,13 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.53.25] - 2026-12-25
+
+### Fixed
+- **全链路输入框自动聚焦（原生源码实现）**：修复点击「新建」（含快速连点与当前已在新会话）、点击切换/重选历史会话、划词「引用」与会话菜单「插入到对话」、切换模型（含点选当前同款模型及过滤框回车确认）、切换推理深度、切换执行模式/极速模式/计划目标模式、选完附件图片或移除附件胶囊、切换 Agent 执行器、切换项目/Worktree 及切换顶部操作权限后光标未自动落入主输入框或掉到 `<body>`/触发按钮上的问题；同时保留移动端防误弹软键盘与活动搜索框/重命名框/弹窗防抢焦点保护。
+- **打开空闲历史会话偶发 HTTP 409 控制台报错与历史缓存指纹回归修复**：修复 `GET /api/sessions/[id]` 与 `GET|HEAD /api/sessions/[id]/context`（`lib/session-context-service.ts`）读取磁盘快照期间并发 `lease`/`models` 预热挂载空闲已持久化 `RpcSession` 时误判写入状态变化抛出 409 的竞态，并修复转录通知开启时 `HEAD`/`GET` 页面指纹不一致与 `sm.getCwd`/`readSessionHeader` 边界保护缺失的问题。
+- **表单字段语义属性与 Codex 飞书监控假告警降噪**：为主输入框与模型/项目/Worktree 过滤框补齐 `name` 属性清零浏览器表单无障碍告警，并为 `codex-attention-monitor` 补充 `ECONNRESET`/`aborted` 瞬态断连识别避免容器日志误报。
+
 ## [1.53.24] - 2026-12-24
 
 ### Added

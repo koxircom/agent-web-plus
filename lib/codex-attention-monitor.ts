@@ -36,7 +36,7 @@ const key = Symbol.for("agent-web:codex-attention-monitor");
 type RunningMonitor = { triggerSoon: () => void; stop: () => Promise<void> };
 const globals = globalThis as unknown as Record<symbol, RunningMonitor | undefined>;
 const CODEX_ATTENTION_BOOT_GRACE_MS = 45_000;
-const EXPECTED_DISCONNECTED_RE = /codex_connection_required|not connected|ECONNREFUSED|EHOSTUNREACH|ETIMEDOUT|ENOENT|socket|fetch failed|未连接|无法连接|不可用|未配置|超时/i;
+const EXPECTED_DISCONNECTED_RE = /codex_connection_required|not connected|ECONNREFUSED|ECONNRESET|EPIPE|EHOSTUNREACH|ETIMEDOUT|ENOENT|AbortError|aborted|socket|fetch failed|未连接|无法连接|不可用|未配置|超时/i;
 
 export function startCodexAttentionMonitor(): void {
   if (globals[key]) return;
