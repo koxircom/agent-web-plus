@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useInlineConfirm } from "@/hooks/useInlineConfirm";
+import { TrashConfirmIconButton } from "../TrashConfirmIconButton";
 import { ConfigButton, ConfigSwitch } from "../SettingsUi";
 import { ConfigEntityOption, ConfigEntityPicker } from "../ConfigEntityPicker";
 import {
@@ -443,12 +444,14 @@ export function UsersTab({
                         const isDeleting = deletingId === selectedUser.id;
                         const isConfirming = deleteConfirm.isConfirming(selectedUser.id);
                         return (
-                          <ConfigButton
-                            type="button"
-                            variant="danger"
-                            size="small"
+                          <TrashConfirmIconButton
                             data-inline-confirm-id={selectedUser.id}
+                            confirming={isConfirming}
+                            busy={isDeleting}
                             className={isConfirming || isDeleting ? "is-confirming" : undefined}
+                            idleLabel={`删除账号 ${selectedUser.username}`}
+                            confirmLabel={`再次点击确认删除账号 ${selectedUser.username}`}
+                            busyLabel="正在删除…"
                             disabled={busy || isDeleting}
                             onClick={() => {
                               deleteConfirm.armOrConfirm(selectedUser.id, () => {
@@ -468,9 +471,7 @@ export function UsersTab({
                                   });
                               });
                             }}
-                          >
-                            {isDeleting ? "正在删除…" : isConfirming ? "确认删除" : "删除"}
-                          </ConfigButton>
+                          />
                         );
                       })()}
                     </>

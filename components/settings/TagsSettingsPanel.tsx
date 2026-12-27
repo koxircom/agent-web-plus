@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { useInlineConfirm } from "@/hooks/useInlineConfirm";
+import { TrashConfirmIconButton } from "../TrashConfirmIconButton";
 import {
   SESSION_TAG_PALETTE,
   SESSION_TAGS_CHANGE_EVENT,
@@ -331,14 +332,14 @@ export function TagsSettingsPanel() {
                         <span className="settings-tags-usage">{usage} 个会话</span>
                       </td>
                       <td className="col-actions" data-label="操作">
-                        <button
-                          type="button"
+                        <TrashConfirmIconButton
                           data-inline-confirm-id={tag.id}
-                          className={`config-button config-button-small ${isConfirmingDelete ? "config-button-danger is-confirming" : "config-button-danger"}`}
+                          confirming={isConfirmingDelete}
+                          className={isConfirmingDelete ? "is-confirming" : undefined}
+                          idleLabel={`删除标签「${tag.name}」`}
+                          confirmLabel={`再次点击确认删除标签「${tag.name}」`}
                           onClick={() => handleDeleteClick(tag)}
-                        >
-                          {isConfirmingDelete ? "确认删除？" : "删除"}
-                        </button>
+                        />
                       </td>
                     </tr>
                   );

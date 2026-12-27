@@ -54,51 +54,56 @@ export async function handleSessionContextRequest(
   const before = url.searchParams.get("before") ?? undefined;
 
   try {
-    if (req.signal.aborted) return new Response(null, { status: 499 });
     const getRpc = deps.getRpc ?? getRpcSession;
-    const initialRpc = getRpc(id);
-    const liveRpc = selectSessionReadRuntime(initialRpc);
-
-    // A live Agent already owns parsed history. Re-reading its growing JSONL
-    // adds cold scans, snapshot races and latency without reducing its memory.
-    // Keep that authoritative fast path; never duplicate Agent/RPC ownership.
-    let jsonString: string;
+    let jsonString = "";
     let workerFingerprint: string | null | undefined;
-    if (liveRpc) {
-      const sm = liveRpc.inner.sessionManager;
-      const entries = sm.getEntries();
+
+    for (let attempt = 0; attempt < 2; attempt++) {
       if (req.signal.aborted) return new Response(null, { status: 499 });
-      const requestedCursor = before ?? leafId;
-      if (requestedCursor && !entries.some(entry => entry.id === requestedCursor)) {
-        return new Response(method === "HEAD" ? null : JSON.stringify({ error: "History cursor not found" }), {
-          status: 404, headers: { "Cache-Control": "private, no-store", "Content-Type": "application/json" },
+      const initialRpc = getRpc(id);
+      const liveRpc = selectSessionReadRuntime(initialRpc);
+      workerFingerprint = undefined;
+
+      // A live Agent already owns parsed history. Re-reading its growing JSONL
+      // adds cold scans, snapshot races and latency without reducing its memory.
+      // Keep that authoritative fast path; never duplicate Agent/RPC ownership.
+      if (liveRpc) {
+        const sm = liveRpc.inner.sessionManager;
+        const entries = sm.getEntries();
+        if (req.signal.aborted) return new Response(null, { status: 499 });
+        const requestedCursor = before ?? leafId;
+        if (requestedCursor && !entries.some(entry => entry.id === requestedCursor)) {
+          return new Response(method === "HEAD" ? null : JSON.stringify({ error: "History cursor not found" }), {
+            status: 404, headers: { "Cache-Control": "private, no-store", "Content-Type": "application/json" },
+          });
+        }
+        const rawContext = buildSessionContext(entries as never, before ?? leafId ?? sm.getLeafId(), {
+          deferThinking,
+          deferToolResultImages,
+          tail,
+          excludeLeaf: Boolean(before),
+          before: before ?? null,
+          sessionId: id,
         });
+        const contextCwd = typeof sm.getCwd === "function" ? sm.getCwd() : undefined;
+        const context = contextCwd && hasAnyNoticeSetting(contextCwd)
+          ? attachTranscriptNotices(rawContext, readSessionTranscriptNotices({
+              entries: entries as unknown as SessionEntry[],
+              cwd: contextCwd,
+              leafId: before ?? leafId ?? sm.getLeafId(),
+              models: liveRpc.inner.modelRuntime,
+            }))
+          : rawContext;
+        const currentRpc = getRpc(id);
+        if (currentRpc !== liveRpc || selectSessionReadRuntime(liveRpc) !== liveRpc) {
+          const error = new Error("读取会话历史时运行中的写入状态发生变化，请重试。") as Error & { statusCode?: number };
+          error.statusCode = 409;
+          throw error;
+        }
+        jsonString = JSON.stringify({ context, tail, before: before ?? null });
+        break;
       }
-      const rawContext = buildSessionContext(entries as never, before ?? leafId ?? sm.getLeafId(), {
-        deferThinking,
-        deferToolResultImages,
-        tail,
-        excludeLeaf: Boolean(before),
-        before: before ?? null,
-        sessionId: id,
-      });
-      const contextCwd = sm.getCwd();
-      const context = contextCwd && hasAnyNoticeSetting(contextCwd)
-        ? attachTranscriptNotices(rawContext, readSessionTranscriptNotices({
-            entries: entries as unknown as SessionEntry[],
-            cwd: contextCwd,
-            leafId: before ?? leafId ?? sm.getLeafId(),
-            models: liveRpc.inner.modelRuntime,
-          }))
-        : rawContext;
-      const currentRpc = getRpc(id);
-      if (currentRpc !== liveRpc || selectSessionReadRuntime(liveRpc) !== liveRpc) {
-        const error = new Error("读取会话历史时运行中的写入状态发生变化，请重试。") as Error & { statusCode?: number };
-        error.statusCode = 409;
-        throw error;
-      }
-      jsonString = JSON.stringify({ context, tail, before: before ?? null });
-    } else {
+
       // Closed sessions use byte-offset metadata instead of full parsed managers.
       // Scan, seek, projection and serialization run off the main event loop.
       const filePath = await (deps.resolvePath ?? resolveSessionPath)(id);
@@ -115,11 +120,20 @@ export async function handleSessionContextRequest(
           headers: notFoundHeaders,
         });
       }
+
+      let noticeHeader: ReturnType<typeof readSessionHeader> = null;
+      try {
+        noticeHeader = readSessionHeader(filePath);
+      } catch {
+        noticeHeader = null;
+      }
+      const needsTranscriptNotices = Boolean(noticeHeader?.cwd && hasAnyNoticeSetting(noticeHeader.cwd));
+
       const pool = deps.pool ?? getSessionHistoryPool();
       const queryOptions = {
         leafId, tail, before: before ?? null, deferThinking, deferToolResultImages,
         sessionId: id, signal: req.signal, requireCursor: Boolean(before ?? leafId),
-        includeFingerprint: true, fingerprintOnly: method === "HEAD",
+        includeFingerprint: true, fingerprintOnly: method === "HEAD" && !needsTranscriptNotices,
       };
       if (typeof pool.queryContextResult === "function") {
         const result = await pool.queryContextResult(filePath, queryOptions);
@@ -129,9 +143,8 @@ export async function handleSessionContextRequest(
         // Dependency-injected legacy pools retain the old string-only contract.
         jsonString = await pool.queryContext(filePath, queryOptions);
       }
-      if (method === "GET") {
-        const noticeHeader = readSessionHeader(filePath);
-        if (noticeHeader?.cwd && hasAnyNoticeSetting(noticeHeader.cwd)) {
+      if (needsTranscriptNotices && noticeHeader?.cwd) {
+        try {
           const parsed = JSON.parse(jsonString) as { context: { messages: unknown[]; entryIds: string[] }; tail: number; before: string | null };
           const sm = openSessionManager(filePath);
           const notices = readSessionTranscriptNotices({
@@ -144,13 +157,20 @@ export async function handleSessionContextRequest(
             jsonString = JSON.stringify(parsed);
             workerFingerprint = undefined;
           }
+        } catch {
+          // Keep base worker projection if optional notice decoration cannot open filePath.
         }
       }
-      if (!isSessionReadStable(initialRpc, getRpc(id))) {
+      const currentRpc = getRpc(id);
+      if (!isSessionReadStable(initialRpc, currentRpc)) {
+        if (attempt === 0 && !selectSessionReadRuntime(currentRpc)) {
+          continue;
+        }
         const error = new Error("读取会话历史时运行中的写入状态发生变化，请重试。") as Error & { statusCode?: number };
         error.statusCode = 409;
         throw error;
       }
+      break;
     }
 
     if (req.signal.aborted) return new Response(null, { status: 499 });

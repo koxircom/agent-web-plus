@@ -67,7 +67,7 @@ export function formatComposerGoalDuration(totalMs: number): string {
  * the subscription in this leaf prevents mode/goal updates from rerendering the
  * controlled textarea while the user is typing or composing IME text.
  */
-export function NativeComposerModeControls({ sessionId, draftKey, onModeChange, goalHost = null, onGoalVisibilityChange, onOpenFile, durable }: { sessionId?: string | null; draftKey?: string; onModeChange: (mode: ComposerMode) => void; goalHost?: HTMLElement | null; onGoalVisibilityChange?: (visible: boolean) => void; onOpenFile: () => void; durable?: { enabled: boolean; onToggle: () => void; onOpenStatus: () => void } }) {
+export function NativeComposerModeControls({ sessionId, draftKey, onModeChange, goalHost = null, onGoalVisibilityChange, onOpenFile, onFocusComposer, durable }: { sessionId?: string | null; draftKey?: string; onModeChange: (mode: ComposerMode) => void; goalHost?: HTMLElement | null; onGoalVisibilityChange?: (visible: boolean) => void; onOpenFile: () => void; onFocusComposer?: () => void; durable?: { enabled: boolean; onToggle: () => void; onOpenStatus: () => void } }) {
   const [snapshot, setSnapshot] = useState<ComposerModeSnapshot>(() => ({ sessionId: null, mode: "normal", goal: null }));
   const [goalClockNow, setGoalClockNow] = useState(0);
   const [goalExpanded, setGoalExpanded] = useState(false);
@@ -170,12 +170,14 @@ export function NativeComposerModeControls({ sessionId, draftKey, onModeChange, 
     if (current.sessionId !== snapshot.sessionId) return;
     const switchMode = requestSwitchComposerMode;
     try { void switchMode(current.mode === mode ? "normal" : mode, current.sessionId ?? undefined, { draftKey }); } catch (_) {}
-  }, [closeAddMenu, snapshot.sessionId, sessionId, draftKey]);
+    onFocusComposer?.();
+  }, [closeAddMenu, onFocusComposer, snapshot.sessionId, sessionId, draftKey]);
 
   const exitMode = useCallback(() => {
     const switchMode = requestSwitchComposerMode;
     try { void switchMode("normal", snapshot.sessionId ?? undefined, { draftKey }); } catch (_) {}
-  }, [snapshot.sessionId, draftKey]);
+    onFocusComposer?.();
+  }, [onFocusComposer, snapshot.sessionId, draftKey]);
 
   const handleGoalAction = useCallback(() => {
     const { goal } = snapshot;

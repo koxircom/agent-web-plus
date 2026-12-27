@@ -31,7 +31,7 @@ import { isDeliveredTextReconciled, selectVisibleRetainedSubmissions } from "@/l
 import { isOptimisticSteerReconciled } from "@/lib/optimistic-steer-store";
 import type { ComposerQueueImageAttachment } from "./ComposerQueue";
 import { ComposerUndoStack, isMobileEnvironment } from "@/lib/native-composer-enhancements";
-import { useIsMobile, focusEditable } from "@/hooks/useIsMobile";
+import { useIsMobile, focusComposerWithCaret, focusEditable } from "@/hooks/useIsMobile";
 import { useI18n } from "@/hooks/useI18n";
 import { useChatAppearance } from "@/hooks/useChatAppearance";
 import { VerticalResizeHandle } from "./VerticalResizeHandle";
@@ -166,9 +166,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     syncEnterKeyHint();
     window.addEventListener("storage", syncEnterKeyHint);
     window.addEventListener("resize", syncEnterKeyHint);
+    const coarseMql = window.matchMedia?.("(pointer: coarse)");
+    const fineMql = window.matchMedia?.("(pointer: fine)");
+    coarseMql?.addEventListener?.("change", syncEnterKeyHint);
+    fineMql?.addEventListener?.("change", syncEnterKeyHint);
     return () => {
       window.removeEventListener("storage", syncEnterKeyHint);
       window.removeEventListener("resize", syncEnterKeyHint);
+      coarseMql?.removeEventListener?.("change", syncEnterKeyHint);
+      fineMql?.removeEventListener?.("change", syncEnterKeyHint);
     };
   }, [isMobile]);
   const [isFileDragActive, setIsFileDragActive] = useState(false);
@@ -328,11 +334,13 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       setAttachedReferences(next);
     }
     setHashQueryRef.current(null);
+    focusComposerWithCaret(textareaRef.current, { caret: "end" });
     requestAnimationFrame(() => {
       const ta = textareaRef.current;
       if (!ta) return;
-      focusEditable(ta, { preventScroll: true });
-      resizeChatInputTextarea(ta);
+      if (focusComposerWithCaret(ta, { caret: "end" })) {
+        resizeChatInputTextarea(ta);
+      }
     });
   }, []);
 
@@ -362,11 +370,18 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
   const queuedSubmissionPendingRef = useRef(false);
   const [queuedSubmissionPending, setQueuedSubmissionPending] = useState(false);
-  const [queuedSubmissionPreview, setQueuedSubmissionPreview] = useState<{
+  type QueuedSubmissionPreviewItem = {
     token: object; previewKey: string; identity: PromptSubmissionPreviewIdentity | null;
     draftKey: string | undefined; text: string; kind: "steering" | "followUp";
     images: { data: string; mimeType: string }[];
-  } | null>(null);
+    minAuthoritativeTextCount?: number;
+  };
+  const [queuedSubmissionPreview, setQueuedSubmissionPreview] = useState<QueuedSubmissionPreviewItem | null>(null);
+  const queuedSubmissionPreviewRef = useRef<QueuedSubmissionPreviewItem | null>(null);
+  queuedSubmissionPreviewRef.current = queuedSubmissionPreview;
+  const [archivedQueuedPreviews, setArchivedQueuedPreviews] = useState<QueuedSubmissionPreviewItem[]>([]);
+  const archivedQueuedPreviewsRef = useRef<QueuedSubmissionPreviewItem[]>([]);
+  archivedQueuedPreviewsRef.current = archivedQueuedPreviews;
   // A single Escape must not abort a run: the first press only arms the stop,
   // and a second press inside this window performs it. This targets accidental
   // key presses without removing the keyboard shortcut.
@@ -386,19 +401,46 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   useEffect(() => () => {
     if (escapeStopTimerRef.current) clearTimeout(escapeStopTimerRef.current);
   }, []);
-  // Leaving the running state (finish, stop, error) drops a stale armed flag.
+  // Leaving the running state (finish, stop, error) drops a stale armed flag
+  // and clears transient streaming-queue optimistic previews once no submission is in flight.
   useEffect(() => {
     if (!isStreaming) clearEscapeStopArm();
   }, [isStreaming, clearEscapeStopArm]);
-  const queuedPreviewVisible = Boolean(queuedSubmissionPreview && queuedSubmissionPreview.draftKey === draftKey
-    && !(queuedSubmissionPreview.identity && (
-      deliveredRequestIds.includes(queuedSubmissionPreview.identity.requestId)
-      || isQueueIdentityRecalled(draftKey ?? "", null, queuedSubmissionPreview.identity.requestId)
-      || retainedSubmissions.some(row => row.requestId === queuedSubmissionPreview.identity!.requestId)
-      || Object.values(queuedMessages?.requestIds ?? {}).flat().includes(queuedSubmissionPreview.identity.requestId))));
+  useEffect(() => {
+    if (!isStreaming && !queuedSubmissionPending) {
+      if (queuedSubmissionPreview !== null) setQueuedSubmissionPreview(null);
+      if (archivedQueuedPreviews.length > 0) setArchivedQueuedPreviews([]);
+    }
+  }, [isStreaming, queuedSubmissionPending, queuedSubmissionPreview, archivedQueuedPreviews.length]);
+  const isQueuedPreviewReconciled = (preview: QueuedSubmissionPreviewItem): boolean => {
+    if (preview.draftKey !== draftKey) return true;
+    if (preview.identity && (
+      deliveredRequestIds.includes(preview.identity.requestId)
+      || isQueueIdentityRecalled(draftKey ?? "", null, preview.identity.requestId)
+      || retainedSubmissions.some(row => row.requestId === preview.identity!.requestId)
+      || Object.values(queuedMessages?.requestIds ?? {}).flat().includes(preview.identity.requestId)
+    )) {
+      return true;
+    }
+    const bucketRequestIds = queuedMessages?.requestIds?.[preview.kind];
+    const hasAuthoritativeIds = Array.isArray(bucketRequestIds) && bucketRequestIds.some(Boolean);
+    if (!hasAuthoritativeIds && !preview.identity) {
+      const authoritativeMatches = (queuedMessages?.[preview.kind] ?? []).filter((t) => t === preview.text).length;
+      const requiredMatches = Math.max(1, preview.minAuthoritativeTextCount ?? 1);
+      if (authoritativeMatches >= requiredMatches) return true;
+    }
+    return false;
+  };
+  const queuedPreviewVisible = Boolean(queuedSubmissionPreview && !isQueuedPreviewReconciled(queuedSubmissionPreview));
+  const visibleArchivedQueuedPreviews = archivedQueuedPreviews.filter((item) => !isQueuedPreviewReconciled(item));
   useEffect(() => {
     if (queuedSubmissionPreview && !queuedPreviewVisible) setQueuedSubmissionPreview(null);
   }, [queuedSubmissionPreview, queuedPreviewVisible]);
+  useEffect(() => {
+    if (archivedQueuedPreviews.length !== visibleArchivedQueuedPreviews.length) {
+      setArchivedQueuedPreviews(visibleArchivedQueuedPreviews);
+    }
+  }, [archivedQueuedPreviews.length, visibleArchivedQueuedPreviews]);
   const queuePreviewIdentity = queuedPreviewVisible ? queuedSubmissionPreview?.identity ?? null : null;
   useLayoutEffect(() => {
     onQueuePreviewChange?.(queuePreviewIdentity);
@@ -510,6 +552,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       revokeImagePreview(expectedImage);
       return next;
     });
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        if (textareaRef.current) focusComposerWithCaret(textareaRef.current);
+      });
+    }
     const owner = draftKeyRef.current;
     if (owner) setDraft(owner, typeof buildCurrentDraft === "function"
       ? buildCurrentDraft({ images: next.map(imageToDraftImage) })
@@ -559,11 +606,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     setAtQuery, setHashQuery, setHistoryMenuOpen, addSessionReference,
   });
 
-  // 新建会话（new: 草稿）进入时把光标放进输入框；移动端由 focusEditable 拒绝，避免间接弹出软键盘。
-  const newSessionAutoFocusedKeyRef = useRef<string | null>(null);
+  // 新建或切换进入任意会话（非 compact、无阻塞扩展面板）时，自动把桌面端光标移入输入框末尾；移动端由 focusEditable 拒绝，避免间接弹出软键盘。
+  const autoFocusedDraftKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!draftKey || !draftKey.startsWith("new:")) return;
-    if (newSessionAutoFocusedKeyRef.current === draftKey) return;
+    if (compact || extensionUiOpen || !draftKey) return;
+    if (autoFocusedDraftKeyRef.current === draftKey) return;
     let cancelled = false;
     let frame = 0;
     let attempts = 0;
@@ -574,10 +621,8 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         if (attempts++ < 10) frame = requestAnimationFrame(tryFocus);
         return;
       }
-      newSessionAutoFocusedKeyRef.current = draftKey;
-      if (focusEditable(ta, { preventScroll: true })) {
-        const end = ta.value.length;
-        try { ta.setSelectionRange(end, end); } catch {}
+      autoFocusedDraftKeyRef.current = draftKey;
+      if (focusComposerWithCaret(ta, { caret: "end" })) {
         resizeChatInputTextarea(ta);
       }
     };
@@ -586,7 +631,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       cancelled = true;
       cancelAnimationFrame(frame);
     };
-  }, [draftKey]);
+  }, [compact, draftKey, extensionUiOpen]);
 
   useImperativeHandle(ref, () => {
     const ops = createImperativeComposerHelpers({
@@ -598,7 +643,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     const handle: ChatInputHandle = {
       addSessionReference,
       instanceToken: composerInstanceTokenRef.current,
-      focusEditable() { return focusEditable(textareaRef.current, { preventScroll: true }); },
+      focusEditable() {
+        const ok = focusComposerWithCaret(textareaRef.current);
+        if (!ok && typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => {
+            if (textareaRef.current) focusComposerWithCaret(textareaRef.current);
+          });
+        }
+        return ok;
+      },
       insertIfEmpty: ops.insertIfEmpty,
       replaceMessage: ops.replaceMessage,
       restoreIdentified: ops.restoreIdentified,
@@ -937,7 +990,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const hasInputText = Boolean(value.trim());
   const tooManyImagesNotice = getTooManyImagesNotice(attachedImages.length, MAX_ATTACHED_IMAGES, locale);
   const canSendMessage = !hasFilesBlockingSend && (hasInputText || attachedImages.length > 0 || attachedFiles.length > 0 || attachedReferences.length > 0 || hasEnhancedSubmissionPayload || (displayedQuickReply !== null && !quickReplyClaimed) || allowEmptyContinue) && !tooManyImagesNotice;
-  const canQueueStreamingMessage = !hasFilesBlockingSend && (hasInputText || attachedImages.length > 0 || attachedFiles.length > 0 || attachedReferences.length > 0 || hasEnhancedSubmissionPayload) && !tooManyImagesNotice && !queuedSubmissionPending && !queuedPreviewVisible;
+  const canQueueStreamingMessage = !hasFilesBlockingSend && (hasInputText || attachedImages.length > 0 || attachedFiles.length > 0 || attachedReferences.length > 0 || hasEnhancedSubmissionPayload) && !tooManyImagesNotice && !queuedSubmissionPending;
   // Warn when images are attached but the selected model is known not to accept
   // image input (#584), including a resolved default. Unknown models stay silent.
   const showImageUnsupportedWarning = (
@@ -954,7 +1007,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       ? attachedFilesRef.current.some((f) => f.status === "uploading" || f.status === "reading" || f.status === "error")
       : false;
     if (filesBlocking || pendingImagesForOwner(draftKeyRef.current) > 0) return;
-    if (queuedSubmissionPendingRef.current || queuedPreviewVisible) return;
+    if (queuedSubmissionPendingRef.current) return;
     const msg = value.trim();
     const images = attachedImagesRef.current;
     const files = attachedFilesRef.current;
@@ -986,14 +1039,34 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     queuedSubmissionPendingRef.current = true;
     setQueuedSubmissionPending(true);
     const kind: "steering" | "followUp" = mode === "steer" ? "steering" : "followUp";
-    const preview = {
+    const existingAuthoritativeSameText = (queuedMessages?.[kind] ?? []).filter((t) => t === submittedText).length;
+    const activePreviewsSnapshot = [
+      ...(typeof archivedQueuedPreviewsRef !== "undefined" ? archivedQueuedPreviewsRef.current : []),
+      ...(typeof queuedSubmissionPreviewRef !== "undefined" && queuedSubmissionPreviewRef.current ? [queuedSubmissionPreviewRef.current] : []),
+    ];
+    const activePendingSameText = activePreviewsSnapshot.filter(
+      (item) => !item.identity && item.draftKey === draftKeyRef.current && item.kind === kind && item.text === submittedText,
+    ).length;
+    const preview: QueuedSubmissionPreviewItem = {
       token: {}, previewKey: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, identity: null,
       draftKey: draftKeyRef.current, text: submittedText, kind,
       images: images.map(({ data, mimeType }) => ({ data, mimeType })),
+      minAuthoritativeTextCount: existingAuthoritativeSameText + activePendingSameText + 1,
     };
+    const priorPreview = typeof queuedSubmissionPreviewRef !== "undefined" ? queuedSubmissionPreviewRef.current : null;
+    if (priorPreview && priorPreview.draftKey === draftKeyRef.current && typeof setArchivedQueuedPreviews === "function") {
+      setArchivedQueuedPreviews((items) => items.some((item) => item.token === priorPreview.token) ? items : [...items, priorPreview]);
+    }
     setQueuedSubmissionPreview(preview);
     const onRegistered = (identity: PromptSubmissionPreviewIdentity) => {
       setQueuedSubmissionPreview((current) => current?.token === preview.token ? { ...current, identity } : current);
+      if (typeof setArchivedQueuedPreviews === "function") {
+        setArchivedQueuedPreviews((items) =>
+          items.some((item) => item.token === preview.token)
+            ? items.map((item) => (item.token === preview.token ? { ...item, identity } : item))
+            : items,
+        );
+      }
       // The durable outbox now owns text and images. Preserve edits made while
       // storage was opening rather than clearing a newer draft or another tab.
       if (identity.durable !== false && draftKeyRef.current === preview.draftKey && valueRef.current === value && pendingImagesForOwner(preview.draftKey) === 0
@@ -1023,19 +1096,27 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             .catch(() => { /* slot stays recorded for the next attempt */ });
         }
       }
-      else setQueuedSubmissionPreview((current) => current?.token === preview.token ? null : current);
+      else {
+        setQueuedSubmissionPreview((current) => current?.token === preview.token ? null : current);
+        if (typeof setArchivedQueuedPreviews === "function") {
+          setArchivedQueuedPreviews((items) => items.filter((item) => item.token !== preview.token));
+        }
+      }
     } catch (error) {
       setQueuedSubmissionPreview((current) => current?.token === preview.token ? null : current);
+      if (typeof setArchivedQueuedPreviews === "function") {
+        setArchivedQueuedPreviews((items) => items.filter((item) => item.token !== preview.token));
+      }
       throw error;
     } finally {
       queuedSubmissionPendingRef.current = false;
       setQueuedSubmissionPending(false);
     }
-  }, [hasFilesBlockingSend, value, draftKey, attachedImages, queuedMessages, queuedPreviewVisible, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, clearInput, onAudioUnlock, runBuiltinCommand, pendingImagesForOwner]);
+  }, [hasFilesBlockingSend, value, draftKey, attachedImages, queuedMessages, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, clearInput, onAudioUnlock, runBuiltinCommand, pendingImagesForOwner]);
 
   const {
     getNextSlashIndex, recordUndoSnapshot, handleUndoRedoShortcut, handleInput, handlePaste,
-    pendingThinkingFocusAtRef, handleToolbarModelChange, modelOptions, compactResultText,
+    pendingThinkingFocusAtRef, handleToolbarModelChange, focusComposerAfterControlChange, modelOptions, compactResultText,
     resolvedThinkingLevel, thinkingDisplayLabel, codexLayoutEnabled, modesEnabled, stopFeedbackEnabled,
     customHeight, heightLocked, setCustomHeight, stopFeedbackPending,
     nativeComposerMode, handleNativeComposerModeChange, handleModesHostReady,
@@ -1476,6 +1557,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               if (imageFiles.length > 0) processImageFiles(imageFiles);
               if (videoFiles.length > 0 || attachmentFiles.length > 0) processNativeFiles([...videoFiles, ...attachmentFiles]);
               e.target.value = "";
+              if (files.length > 0) focusComposerAfterControlChange();
             }}
           />
           <input
@@ -1491,6 +1573,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               if (files.length > 0) {
                 setDocumentPickerError(null);
                 consumeDocumentFiles(files);
+                focusComposerAfterControlChange();
               }
               e.target.value = "";
             }}
@@ -1500,6 +1583,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       {((queuedMessages?.steering ?? []).some((_, i) => !isQueueIdentityRecalled(draftKey ?? "", queuedMessages?.queueTokens?.steering?.[i], queuedMessages?.requestIds?.steering?.[i])) ||
         (queuedMessages?.followUp ?? []).some((_, i) => !isQueueIdentityRecalled(draftKey ?? "", queuedMessages?.queueTokens?.followUp?.[i], queuedMessages?.requestIds?.followUp?.[i])) ||
         (queuedPreviewVisible && queuedSubmissionPreview !== null) ||
+        visibleArchivedQueuedPreviews.length > 0 ||
         hasVisibleRetainedSubmissions ||
         (isCodexActive && modesEnabled && goalVisible)) && (
         <LazyComposerQueue
@@ -1514,6 +1598,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           onStop={onAbort}
           onSendNow={handleQueueSendNow}
           pending={queuedPreviewVisible ? queuedSubmissionPreview : null}
+          pendingPreviews={visibleArchivedQueuedPreviews}
           retainedSubmissions={retainedSubmissions}
           deliveredRequestIds={deliveredRequestIds}
           deliveredUserMessages={deliveredUserMessages}
@@ -1598,6 +1683,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             )}
           <textarea
             ref={textareaRef}
+            name="chat-prompt"
             className={hasInlineQuoteMirror ? "chat-input-textarea chat-input-textarea--mirrored" : "chat-input-textarea"}
             data-pi-inline-suggestion={visibleSuggestion ? suggestionKey : undefined}
             aria-description={visibleSuggestion ? "建议内容，按 Tab 或在手机上双击采纳；采纳后不会自动发送" : undefined}
@@ -1767,9 +1853,13 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   goalHost={goalHost}
                   onGoalVisibilityChange={setGoalVisible}
                   onOpenFile={() => documentFileInputRef.current?.click()}
+                  onFocusComposer={focusComposerAfterControlChange}
                   durable={executionEngine === "pi" && onDurableModeChange ? {
                     enabled: Boolean(durableModeEnabled),
-                    onToggle: () => onDurableModeChange(!durableModeEnabled),
+                    onToggle: () => {
+                      onDurableModeChange(!durableModeEnabled);
+                      focusComposerAfterControlChange();
+                    },
                     onOpenStatus: () => {
                       setDurablePopoverOpen(true);
                       void loadDurableWorkerStatus();
@@ -1793,6 +1883,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 loading={modelsLoading}
                 value={model}
                 onChange={handleToolbarModelChange}
+                onAfterSelect={focusComposerAfterControlChange}
                 busy={modelSwitching}
                 title={isStreaming ? "为下一条消息选择模型，当前任务继续使用原模型" : undefined}
                 isAutoSelection={isAutoModelSelection}
@@ -1824,6 +1915,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   loading={modelsLoading}
                   value={model}
                   onChange={handleToolbarModelChange}
+                  onAfterSelect={focusComposerAfterControlChange}
                   busy={modelSwitching}
                   title={isStreaming ? "为下一条消息选择模型，当前任务继续使用原模型" : undefined}
                   isAutoSelection={isAutoModelSelection}
@@ -1847,6 +1939,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                   native={isCodexActive}
                   onChange={onThinkingLevelChange}
                   onSelect={onThinkingLevelSelect}
+                  onAfterSelect={focusComposerAfterControlChange}
                 />
               </span>
             )}
@@ -1857,6 +1950,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 locale={locale}
                 native={isCodexActive}
                 onChange={onEngineModeChange}
+                onAfterSelect={focusComposerAfterControlChange}
               />
             )}
             {isCodexEngine && onServiceTierChange && (
@@ -1884,7 +1978,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                     fontWeight: serviceTier === "fast" ? 550 : 400,
                     cursor: "pointer",
                   }}
-                  onClick={() => onServiceTierChange(serviceTier === "fast" ? "default" : "fast")}
+                  onClick={() => {
+                    onServiceTierChange(serviceTier === "fast" ? "default" : "fast");
+                    focusComposerAfterControlChange();
+                  }}
                 >
                   <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" style={{ flexShrink: 0 }}>
                     <path d="M13 2L4 14h7l-1 8 9-12h-7l1-8z" />

@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useInlineConfirm } from "@/hooks/useInlineConfirm";
+import { TrashConfirmIconButton } from "../TrashConfirmIconButton";
 import { ConfigButton } from "../SettingsUi";
 import { ConfigEntityOption, ConfigEntityPicker } from "../ConfigEntityPicker";
 import {
@@ -312,12 +313,14 @@ export function GroupsTab({
                     const isDeleting = deletingId === selectedGroup.id;
                     const isConfirming = deleteConfirm.isConfirming(selectedGroup.id);
                     return (
-                      <ConfigButton
-                        type="button"
-                        variant="danger"
-                        size="small"
+                      <TrashConfirmIconButton
                         data-inline-confirm-id={selectedGroup.id}
+                        confirming={isConfirming}
+                        busy={isDeleting}
                         className={isConfirming || isDeleting ? "is-confirming" : undefined}
+                        idleLabel={`删除权限组「${selectedGroup.name}」`}
+                        confirmLabel={`再次点击确认删除权限组「${selectedGroup.name}」`}
+                        busyLabel="正在删除…"
                         disabled={busy || isDeleting}
                         onClick={() => {
                           deleteConfirm.armOrConfirm(selectedGroup.id, () => {
@@ -337,9 +340,7 @@ export function GroupsTab({
                               });
                           });
                         }}
-                      >
-                        {isDeleting ? "正在删除…" : isConfirming ? "确认删除" : "删除"}
-                      </ConfigButton>
+                      />
                     );
                   })()}
                 </div>

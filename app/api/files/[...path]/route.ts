@@ -82,6 +82,20 @@ function parseFileRequestType(value: string): FileRequestType | null {
   return FILE_REQUEST_TYPE_SET.has(value) ? (value as FileRequestType) : null;
 }
 
+function mapFilesystemErrnoResponse(error: unknown): NextResponse | null {
+  const errCode = (error as NodeJS.ErrnoException | null)?.code;
+  if (errCode === "ENOENT" || errCode === "ENOTDIR") {
+    return NextResponse.json({ error: "Not found" }, { status: 404 });
+  }
+  if (errCode === "EACCES" || errCode === "EPERM") {
+    return NextResponse.json({ error: "Access denied" }, { status: 403 });
+  }
+  if (errCode === "EISDIR") {
+    return NextResponse.json({ error: "Not a file" }, { status: 400 });
+  }
+  return null;
+}
+
 async function getUploadDirectory(request: NextRequest, segments: string[]): Promise<
   { directory: string } | { response: NextResponse }
 > {
@@ -829,6 +843,8 @@ export async function GET(
     if (error instanceof RangeError) {
       return NextResponse.json({ error: error.message }, { status: 400 });
     }
+    const errnoResponse = mapFilesystemErrnoResponse(error);
+    if (errnoResponse) return errnoResponse;
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }
 }

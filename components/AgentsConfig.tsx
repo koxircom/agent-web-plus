@@ -3,6 +3,7 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { useInlineConfirm } from "@/hooks/useInlineConfirm";
+import { TrashConfirmIconButton } from "./TrashConfirmIconButton";
 import { formatWorkspaceConfigError } from "@/lib/workspace-error-message";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import type { ProjectTrustStatus, SubagentProfilesResponse, SubagentSettingsResponse } from "@/lib/api-types";
@@ -808,16 +809,16 @@ export function AgentsConfig({
                         const agentConfirmKey = profileKey(selected);
                         const isConfirmingDelete = deleteConfirm.isConfirming(agentConfirmKey);
                         return (
-                          <ConfigButton
-                            variant="danger"
-                            size="small"
-                            data-inline-confirm-id={agentConfirmKey}
-                            className={isConfirmingDelete || deleting ? "is-confirming" : undefined}
+                          <TrashConfirmIconButton
+                            confirmId={agentConfirmKey}
+                            confirming={isConfirmingDelete}
+                            busy={deleting}
+                            idleLabel={t("agents.delete")}
+                            confirmLabel={t("i18n.confirmDelete")}
+                            busyLabel={t("i18n.deleting")}
                             onClick={() => deleteConfirm.armOrConfirm(agentConfirmKey, () => { void remove(); })}
                             disabled={saving || toggling || deleting}
-                          >
-                            {deleting ? t("i18n.deleting") : isConfirmingDelete ? t("i18n.confirmDelete") : t("agents.delete")}
-                          </ConfigButton>
+                          />
                         );
                       })()}
                       {editing && !creating && (saving || savedOk) && (

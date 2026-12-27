@@ -1,4 +1,4 @@
-import { fetchSharedModelsConfig, invalidateSharedModelsConfigCache } from "./shared-models-config-fetch.ts";
+import { fetchSharedModelsConfig, invalidateSharedModelsConfigCache, stripModelsConfigOverlaysInPlace } from "./shared-models-config-fetch.ts";
 import { isRestrictedMemberClient } from "./web-user-client.ts";
 import { isEnhancementPluginEnabled } from "./enhancement-preferences-store";
 
@@ -379,9 +379,12 @@ export function createSidebarWatermarksSync(options: {
                   sessionReadWatermarks: localWatermarks,
                   sessionReadWatermarksRevision: revision,
                 };
-            // Watermark writes never carry archived snapshots; server retains authoritative archive state under lock.
-            delete putPayload.archivedSessions;
-            delete putPayload.archivedRevision;
+            // Watermark writes only own sessionReadWatermarks (+ explicit pinnedPatch below); strip archive/decorator/shortcut overlays.
+            stripModelsConfigOverlaysInPlace(putPayload);
+            delete putPayload.quickShortcuts;
+            delete putPayload.shortcutsRevision;
+            delete putPayload.pinnedSessions;
+            delete putPayload.pinnedRevision;
 
             const pinnedPatch = currentAdapter.getPinnedPatch
               ? currentAdapter.getPinnedPatch(currentConfig)

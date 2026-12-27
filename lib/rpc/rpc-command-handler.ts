@@ -309,7 +309,7 @@ export async function executeRpcCommand(
 ): Promise<unknown> {
   const type = command.type as string;
   if ((host.closing || !host._alive) && !COMMANDS_ALLOWED_DURING_CLOSING.has(type)) {
-    throw new Error("Session owner is closing; command was not executed");
+    throw Object.assign(new Error("Session owner is closing; command was not executed"), { code: "session_owner_closing" });
   }
   const allowedDuringReplacement = COMMANDS_ALLOWED_DURING_SESSION_REPLACEMENT.has(type);
   if (host.sessionReplacement && !allowedDuringReplacement) {
@@ -340,7 +340,7 @@ export async function executeRpcCommand(
     if (type !== "get_state") host.resetIdleTimer();
     if (host.shouldWaitForExtensions(type)) await host.waitForExtensionsBound();
     if ((host.closing || !host._alive) && !COMMANDS_ALLOWED_DURING_CLOSING.has(type)) {
-      throw new Error("Session owner is closing; command was not executed");
+      throw Object.assign(new Error("Session owner is closing; command was not executed"), { code: "session_owner_closing" });
     }
     if (host.sessionReplacement && !allowedDuringReplacement) {
       throw new Error("Session is being copied to a new session");

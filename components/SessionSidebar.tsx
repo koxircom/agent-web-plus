@@ -1070,12 +1070,16 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
           return prev;
         });
       }
+      consecutivePollFailures = 0;
+      authPollRejected = false;
       setRunningStatusHealthy(true);
       publish(data, catalog);
       armExpiry();
       if (fromHttp) channel?.postMessage({ payload: data, at: Date.now(), startedAt: snapshotStartedAt ?? Date.now(), catalog: sidebarBridgeStateRef.current.allSessions.filter(session => !session.submissionPending) });
       return true;
     };
+    let consecutivePollFailures = 0;
+    let authPollRejected = false;
     if (channel) channel.onmessage = event => {
       if (event.data?.payload && Date.now() - event.data.at < 12000 && accept(event.data.payload, false, event.data.catalog, event.data.startedAt ?? event.data.at)) {
         // A fresh sibling snapshot makes another background request unnecessary.
@@ -1084,7 +1088,11 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     };
     const schedule = () => {
       clearTimer();
-      if (!stopped) timer = setTimeout(() => void poll(), document.visibilityState === "visible" ? RUNNING_SESSIONS_POLL_MS : BACKGROUND_STATUS_POLL_MS);
+      if (stopped) return;
+      const baseDelay = document.visibilityState === "visible" ? RUNNING_SESSIONS_POLL_MS : BACKGROUND_STATUS_POLL_MS;
+      const backoffStep = authPollRejected ? Math.max(1, consecutivePollFailures) : Math.max(0, consecutivePollFailures - 1);
+      const delayMs = backoffStep > 0 ? Math.min(30000, baseDelay * (2 ** Math.min(backoffStep, 4))) : baseDelay;
+      timer = setTimeout(() => void poll(), delayMs);
     };
     const poll = async () => {
       if (stopped) return;
@@ -1109,7 +1117,10 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         responseStatus = res.status;
         if (!res.ok) {
           if (!res.bodyUsed && typeof res.body?.cancel === "function") void res.body.cancel().catch(() => {});
-          if (res.status === 401 || res.status === 403) unavailable();
+          if (res.status === 401 || res.status === 403) {
+            authPollRejected = true;
+            unavailable();
+          }
           throw new Error(`Task status HTTP ${res.status}`);
         }
         const data = await res.json();
@@ -1133,6 +1144,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       } catch (error) {
         const aborted = stopped || controller !== current || current.signal.reason === "tab-hidden";
         if (aborted && !timedOut) outcome = "aborted";
+        if (!aborted) consecutivePollFailures += 1;
         diagnostic.fail(error, { status: responseStatus, timedOut, cancelled: aborted });
         if (!stopped && controller === current && current.signal.reason !== "tab-hidden") {
           // Discard stale task indicators immediately, but let the existing
@@ -1160,6 +1172,8 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
+        consecutivePollFailures = 0;
+        authPollRejected = false;
         clearTimer();
         armExpiry();
         void poll();
@@ -1451,12 +1465,13 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       setSelectedCwd(data.cwd);
       setCustomPathOpen(false);
       setDropdownOpen(false);
+      onFocusComposer?.();
     } catch (e) {
       setCustomPathError(e instanceof Error ? e.message : String(e));
     } finally {
       setCustomPathValidating(false);
     }
-  }, [customPathValue, customPathValidating, executionEngine, connectionId]);
+  }, [customPathValue, customPathValidating, executionEngine, connectionId, onFocusComposer]);
 
   const handleCustomPathClick = useCallback(() => {
     setCustomPathOpen(true);
@@ -1541,6 +1556,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     onImmediateMarkRead: handleImmediateSelectRead,
     onSelectSession,
     onNewSession,
+    onFocusComposer,
   });
 
 
@@ -1779,7 +1795,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         }}
       >
         <div className="pi-native-sidebar-header-toolbar">
-          <ExecutionEngineSwitcher engine={executionEngine} connected={runningStatusHealthy} codexEnabled={codexEnabled} acpEnabled={acpEnabled} initialServerVersion={bootstrap?.shellBoot?.runtimeVersion ?? null} onChange={onExecutionEngineChange} actions={
+          <ExecutionEngineSwitcher engine={executionEngine} connected={runningStatusHealthy} codexEnabled={codexEnabled} acpEnabled={acpEnabled} initialServerVersion={bootstrap?.shellBoot?.runtimeVersion ?? null} onChange={onExecutionEngineChange} onAfterSelect={onFocusComposer} actions={
           <div className="pi-native-sidebar-header-actions">
             <SidebarNewSessionButton newSessionCwd={newSessionCwd} onClick={handleNewSession} />
             <SidebarSearchToggleButton
@@ -1888,6 +1904,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
             customPathOpen={customPathOpen}
             handleDefaultCwd={handleDefaultCwd}
             handleCustomPathClick={handleCustomPathClick}
+            onFocusComposer={onFocusComposer}
           />
         </div>
 
@@ -1990,6 +2007,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
           setWtNewBranch={setWtNewBranch}
           handleCreateWorktree={handleCreateWorktree}
           wtError={wtError}
+          onFocusComposer={onFocusComposer}
         />
       </div>
 

@@ -1,4 +1,4 @@
-import { fetchSharedModelsConfig, invalidateSharedModelsConfigCache } from "./shared-models-config-fetch.ts";
+import { fetchSharedModelsConfig, invalidateSharedModelsConfigCache, stripModelsConfigOverlaysInPlace } from "./shared-models-config-fetch.ts";
 import { isRestrictedMemberClient } from "./web-user-client.ts";
 import { discardPromptSubmissionsForSession } from "./prompt-submissions";
 import { clearDraft } from "./draft-store";
@@ -382,16 +382,17 @@ export async function persistQuickShortcutsToServer(list: ShortcutItem[], deps?:
           if (!currentConfig || typeof currentConfig !== "object" || Array.isArray(currentConfig)) return;
           if ((Number(currentConfig.shortcutsRevision) || 0) > request.revision) return;
 
-          const putPayload = useMemberState
+          const putPayload: Record<string, unknown> = useMemberState
             ? {
                 quickShortcuts: request.list,
                 shortcutsRevision: request.revision,
               }
-            : {
-                ...currentConfig,
-                quickShortcuts: request.list,
-                shortcutsRevision: request.revision,
-              };
+            : { ...currentConfig };
+          if (!useMemberState) {
+            stripModelsConfigOverlaysInPlace(putPayload, { includeUiSlices: true });
+            putPayload.quickShortcuts = request.list;
+            putPayload.shortcutsRevision = request.revision;
+          }
 
           invalidateSharedModelsConfigCache(endpoint);
           const putResp = await activeFetch(endpoint, {

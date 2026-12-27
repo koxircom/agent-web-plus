@@ -41,6 +41,7 @@ interface Props {
   disabled?: boolean;
   native?: boolean;
   onChange: (modeId: string) => void;
+  onAfterSelect?: () => void;
 }
 
 /** Shared minimalist mode switcher for ACP & Native Codex, mirroring ThinkingSelector geometry. */
@@ -51,6 +52,7 @@ export function EngineModeSelector({
   disabled = false,
   native = true,
   onChange,
+  onAfterSelect,
 }: Props) {
   const isMobile = useIsMobile();
   const keyboardOpen = useRef(false);
@@ -241,6 +243,7 @@ export function EngineModeSelector({
                 onClick={() => {
                   close(true);
                   if (!active) onChange(mode.id);
+                  onAfterSelect?.();
                 }}
               >
                 <span style={{ whiteSpace: "nowrap" }}>{formatModeLabel(mode, locale)}</span>

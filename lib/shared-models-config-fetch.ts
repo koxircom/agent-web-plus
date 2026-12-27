@@ -170,3 +170,37 @@ export async function fetchSharedModelsConfig(
     json: null,
   };
 }
+
+export const SERVER_MANAGED_MODELS_CONFIG_KEYS = [
+  "archivedSessions",
+  "archivedRevision",
+  "sessionTagsDefinitions",
+  "sessionTagMappings",
+  "sessionColors",
+  "sessionTagsRevision",
+  "sessionColorsRevision",
+  "enhancementStateRevision",
+] as const;
+
+export const UI_SLICE_MODELS_CONFIG_KEYS = [
+  "pinnedSessions",
+  "pinnedRevision",
+  "sessionReadWatermarks",
+  "sessionReadWatermarksRevision",
+  "quickShortcuts",
+  "shortcutsRevision",
+] as const;
+
+export function stripModelsConfigOverlaysInPlace(
+  target: Record<string, unknown>,
+  options?: { includeUiSlices?: boolean },
+): void {
+  for (const key of SERVER_MANAGED_MODELS_CONFIG_KEYS) {
+    delete target[key];
+  }
+  if (options?.includeUiSlices) {
+    for (const key of UI_SLICE_MODELS_CONFIG_KEYS) {
+      delete target[key];
+    }
+  }
+}

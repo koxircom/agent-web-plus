@@ -16,8 +16,11 @@ import { startUsageLimitRecoveryWorker, stopUsageLimitRecoveryWorker } from "@/l
 import { startIdleCompactionService, stopIdleCompactionService } from "@/lib/idle-compaction";
 import { getSwarmOrchestrator } from "@/lib/swarm-orchestrator";
 import { warmAuthProvidersCache } from "@/lib/auth-providers-cache";
+import { hasWarmNativeCodexCaches, warmNativeCodexDiscoveryCaches } from "@/lib/execution-engines/codex-native-engine";
+import { getCachedModelsCwds } from "@/lib/models-cache";
+import { warmPiModelsForCwds } from "@/lib/pi-models-loader";
 import { startSessionSearchIndexWarmup } from "@/lib/session-search-index-warmup";
-import { listAllSessions } from "@/lib/session-reader";
+import { listAllSessions, listSessionSummaries } from "@/lib/session-reader";
 import { findPromptDeliveryHashesWithAcceptedQueue, recoverInterruptedPiPromptsOnBoot } from "@/lib/prompt-delivery";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { getBackgroundSupervisorRegistry } from "@/lib/background-supervisor";
@@ -128,6 +131,61 @@ export function registerNodeInstrumentation(): void {
   }, 1500);
   authWarmTimer.unref();
 
+  // Non-blocking in-memory warmup & keep-warm for Pi /api/models and Native Codex
+  // discovery/session caches so cold switches render in <300ms with zero disk writes.
+  let catalogWarmInFlight = false;
+  const runCatalogWarmup = async (reason: "boot" | "keepwarm") => {
+    if (catalogWarmInFlight || process.env.NODE_ENV === "test" || process.env.PI_WEB_CATALOG_WARMUP_DISABLED === "1") {
+      return;
+    }
+    catalogWarmInFlight = true;
+    try {
+      const defaultWarmRoots = (process.env.PI_WEB_WARMUP_CWDS || "/workspace/work,/workspace/odoo")
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
+      const recentSessionCwds: string[] = [];
+      if (reason === "boot" || getCachedModelsCwds().length === 0) {
+        const summaries = await listSessionSummaries().catch(() => []);
+        for (const s of summaries) {
+          if (s?.cwd && !recentSessionCwds.includes(s.cwd)) {
+            recentSessionCwds.push(s.cwd);
+            if (recentSessionCwds.length >= 4) break;
+          }
+        }
+      }
+      const candidateCwds: string[] = [
+        ...getCachedModelsCwds(),
+        ...recentSessionCwds,
+        ...defaultWarmRoots,
+        process.cwd(),
+      ];
+      await warmPiModelsForCwds(candidateCwds, 4);
+      if (reason === "boot" || !hasWarmNativeCodexCaches()) {
+        const preferredCwd = recentSessionCwds.find((dir) => existsSync(dir))
+          || defaultWarmRoots.find((dir) => existsSync(dir))
+          || process.cwd();
+        await warmNativeCodexDiscoveryCaches(preferredCwd).catch((err) => {
+          console.warn("[pi-web] Codex catalog warmup skipped:", err instanceof Error ? err.message : "unavailable");
+        });
+      }
+    } catch (err) {
+      console.warn("[pi-web] catalog warmup failed:", err instanceof Error ? err.message : "unexpected error");
+    } finally {
+      catalogWarmInFlight = false;
+    }
+  };
+
+  const catalogWarmTimer = setTimeout(() => {
+    void runCatalogWarmup("boot");
+  }, 2200);
+  catalogWarmTimer.unref();
+
+  const catalogKeepWarmInterval = setInterval(() => {
+    void runCatalogWarmup("keepwarm");
+  }, 210_000);
+  catalogKeepWarmInterval.unref();
+
   // Non-blocking background warmup for the persistent session-search index.
   // Disabled in test runtimes and via PI_WEB_SESSION_SEARCH_INDEX_WARMUP_DISABLED=1.
   const sessionSearchIndexWarmTimer = setTimeout(() => {
@@ -175,6 +233,8 @@ export function registerNodeInstrumentation(): void {
   // the client disconnects, so stop all registered supervisors & close streams here.
   const shutdownStreams = () => {
     clearTimeout(authWarmTimer);
+    clearTimeout(catalogWarmTimer);
+    clearInterval(catalogKeepWarmInterval);
     clearTimeout(sessionSearchIndexWarmTimer);
     clearTimeout(promptBootRecoveryTimer);
     logConnectionLifecycle("service_stop");

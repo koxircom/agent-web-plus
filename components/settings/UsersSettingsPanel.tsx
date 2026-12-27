@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useInlineConfirm } from "@/hooks/useInlineConfirm";
+import { TrashConfirmIconButton } from "../TrashConfirmIconButton";
 import { ConfigButton, ConfigSwitch } from "../SettingsUi";
 import { SettingsGroup } from "../SettingsGroup";
 
@@ -264,11 +265,14 @@ export function UsersSettingsPanel() {
                             const isDeleting = deletingId === user.id;
                             const isConfirming = deleteConfirm.isConfirming(user.id);
                             return (
-                              <ConfigButton
-                                variant="danger"
-                                size="small"
+                              <TrashConfirmIconButton
                                 data-inline-confirm-id={user.id}
+                                confirming={isConfirming}
+                                busy={isDeleting}
                                 className={isConfirming || isDeleting ? "is-confirming" : undefined}
+                                idleLabel={`删除成员 ${user.username}`}
+                                confirmLabel={`再次点击确认删除 ${user.username}`}
+                                busyLabel="正在删除…"
                                 disabled={busy || isDeleting || isCurrentUser}
                                 onClick={() => {
                                   if (isCurrentUser) return;
@@ -279,9 +283,7 @@ export function UsersSettingsPanel() {
                                     });
                                   });
                                 }}
-                              >
-                                {isDeleting ? "正在删除…" : isConfirming ? "确认删除" : "删除"}
-                              </ConfigButton>
+                              />
                             );
                           })()}
                         </div>

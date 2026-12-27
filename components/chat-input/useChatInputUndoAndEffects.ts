@@ -9,7 +9,7 @@ import { getMarkdownListContinuation } from "@/lib/markdown-list-continuation";
 import { getNativeComposerSubmissionState, parseNativeQuickReply, type NativeQuickReply } from "@/lib/native-quick-reply";
 import { getNativeAnnotationCount } from "@/lib/native-quote-annotations-store";
 import { ComposerUndoStack, registerNativeComposerEnhancementsBridge } from "@/lib/native-composer-enhancements";
-import { focusEditable } from "@/hooks/useIsMobile";
+import { focusComposerWithCaret, focusEditable } from "@/hooks/useIsMobile";
 import { useComposerLayoutPreferences } from "@/hooks/useComposerLayoutPreferences";
 import { useI18n } from "@/hooks/useI18n";
 import { getCachedWebUserCapabilities } from "@/lib/web-user-client";
@@ -450,9 +450,11 @@ export function useChatInputUndoAndEffects(args: {
   // Build model options: prefer modelList (has provider info), fallback to modelNames
   const focusComposerAfterControlChange = useCallback(() => {
     if (isMobile) return;
+    const immediate = textareaRef.current;
+    if (immediate && immediate.isConnected) focusComposerWithCaret(immediate);
     requestAnimationFrame(() => {
       const ta = textareaRef.current;
-      if (ta && ta.isConnected) focusEditable(ta, { preventScroll: true });
+      if (ta && ta.isConnected) focusComposerWithCaret(ta);
     });
   }, [isMobile]);
 
@@ -460,8 +462,7 @@ export function useChatInputUndoAndEffects(args: {
 
   const handleToolbarModelChange = useCallback((provider: string, modelId: string) => {
     onModelChange?.(provider, modelId);
-    focusComposerAfterControlChange();
-  }, [onModelChange, focusComposerAfterControlChange]);
+  }, [onModelChange]);
 
   useEffect(() => {
     const interactedAt = pendingThinkingFocusAtRef.current;
@@ -528,6 +529,7 @@ export function useChatInputUndoAndEffects(args: {
     handlePaste,
     pendingThinkingFocusAtRef,
     handleToolbarModelChange,
+    focusComposerAfterControlChange,
     modelOptions,
     compactResultText,
     resolvedThinkingLevel,

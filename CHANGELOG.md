@@ -3,6 +3,71 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.53.34] - 2026-12-27
+
+### Fixed
+- **Windows 端 ACP 配置接口 `500` 修复**：Windows 私密配置存储白名单（`lib/windows-private-config-store.cjs` 与 `bin/windows-private-config-store.ps1`）补充 `acp-settings.json`，并同步写入临时文件名校验正则，修复 Windows 上 `/api/execution-engines/acp` 读取 ACP 设置时报“私密配置文件名不受支持”导致 `500` 的问题。
+
+## [1.53.33] - 2026-12-27
+
+### Fixed
+- **系统组件并发升级改为队列串行**：同时点击 Pi Agent 与 Pi Durable 升级时，第二个请求不再直接返回 `409 已有系统组件正在升级` 失败，而是进入 `queued` 排队状态；当前升级完成后自动继续下一个组件，全部完成后统一重启一次服务。同一组件在执行/排队期间重复点击仍返回 `409` 防重复。
+- **Pi Agent / Pi Durable 升级 `ETARGET` 失败修复**：npm 安装与 dry-run 参数由 `--prefer-offline` 改为 `--prefer-online`，强制校验并刷新过期的包元数据缓存，避免新版本刚发布时命中旧 packument 缓存导致 `No matching version found` 升级失败与回滚。
+
+## [1.53.32] - 2026-12-27
+
+### Changed
+- **输入框面板底纹与边界对比度增强**：`.chat-composer-card` 增加柔和顶部渐变底纹、内高光与更清晰的边框；深色主题（`dark`/`black`/`pine`）下提升 `--chat-composer-bg`（dark `#1b1b21`、black `#1b1b1f`）并使用更明亮的边界与阴影，解决手机端输入框与上方正文区域融在一起、界限不清的问题。
+- **移除顶栏重复的手机实时画面图标**：桌面与手机顶栏不再渲染 `data-topbar-phone-screen` 手机图标，统一保留侧边栏底栏设置左侧的手机图标入口。
+
+## [1.53.31] - 2026-12-26
+
+### Fixed
+- **`PUT /api/models-config` 跨特性陈旧快照 `409` 冲突根治**：在 `ModelsConfig`、会话已读水位（`native-sidebar-watermarks`）、置顶会话（`native-archive-state-engine`）与快捷入口（`native-settings-panels-engine`）写回 `PUT /api/models-config` 时统一剥离服务端独立权威管理的 `archivedSessions`/`archivedRevision` 与 `sessionTags*`/`sessionColors*`/`enhancementStateRevision` 叠加字段，消除标签或归档并发更新后模型配置保存与侧边栏状态同步连续报错 `409` 的问题。
+- **`/api/agent/[id]` 会话关闭竞态与接力审阅未捕获 `500` 修复**：`GET /api/agent/[id]` 在 `get_state` 竞态遇到会话正在关闭时安全返回 `{ running: false }`；`POST /api/agent/[id]` 在空闲会话关闭前置未执行拦截时自动衔接 `startRpcSession` 重建；`?handoffReview=1` 增加异常兜底，避免挂载目录权限不满足私密账本要求时穿透为 `0` 字节 `500`。
+- **`/api/files`、`/api/sessions/[id]` 并发文件变更 `500` 与文本预览 UTF-8 边界修复**：`GET /api/files/[...path]` 并发遇到 `ENOENT`/`EACCES`/`EISDIR` 时准确映射为 `404`/`403`/`400`；`readTextPreviewChunk` 修复短读/文件并发截断时的 `truncated` 误判及小块续字节回退下界守卫（`sequenceStart > 0`）；`GET`/`PATCH /api/sessions/[id]` 在主线程补充读取/写入期间遇到并发文件移除时分别返回 `409`/`404` 而非 `500`。
+- **失效/未授权标签页轮询与诊断上报风暴指数退避**：为 `SessionSidebar` 运行态轮询（`/api/agent/running`）、`connection-diagnostics-client` 失败队列冲刷（`/api/diagnostics/connections`）、`FileWatchClient`（`watch-meta`）及 `ClientEventMux` 重连补充指数退避上限，保留首次瞬时故障极速恢复体验的同时彻底消除 `401`/`403`/跨域死循环请求风暴。
+
+## [1.53.30] - 2026-12-26
+
+### Fixed
+- **首页 `web vX.Y.Z` 版本号一键升级二次确认死循环修复**：修复点击 `NewSessionBrandHeader` 外部版本号按钮确认升级时，第二次点击的 `pointerdown` 先触发 `RuntimePackageUpgradeControl` 外部点击重置逻辑导致 `confirmUpdate` 被清零并无限重新进入待确认态的问题。
+- **排队面板乐观预览行 (`pending`) 删除越界修复**：在 `ComposerQueue` 中新增 `deletePendingPreview`，修复对尚未切入权威队列的 `pending` 预览行点击行内删除或更多菜单删除时越界调用 `bridge.action("delete", index)` 的问题。
+- **连续多条引导/排队预览身份同步、失败清理、回合结束残留及图片保存 `requestAnimationFrame` 修复**：修复 `ChatInput` 中早期预览被归档进 `archivedQueuedPreviews` 后丢失异步 `onRegistered` 身份或发送失败后残留为幽灵卡片的问题；在流式结束且无在途提交时自动清空临时预览，按出现序号精确核销重复短文本引导，并为图片编辑保存补充 `typeof requestAnimationFrame === "function"` 安全判空。
+- **Codex 飞书待处理通知监控启动误报修复**：`lib/codex-attention-monitor.ts` 同时检查异常 `error.code`（如 `codex_connection_required`）与 `不可达` 文案，消除 Legacy Codex 桥接未启用时每次启动 45 秒后的误报警日志。
+
+## [1.53.29] - 2026-12-26
+
+### Fixed
+- **离线/清缓存页“HTTP 静态资源未刷新: Failed to fetch”与返回参数丢失修复**：为 `public/offline.html` 与 `public/clean-cache.html` 增加带退避重试的 HTML 探测（3 次，`6s` 单次 `AbortController` 超时）、静态资源限并发（6 路）+ 单请求重试及 `18s` 总超时，解决服务重启/VPN 闪断或大 chunk 下载时立即误报失败的问题；修复 `getRedirectUrl()` 丢弃 `engine`/`cwd` 等查询参数的问题；所有动态错误改为 `textContent` 安全渲染并映射为可读中文提示。
+- **Service Worker `cacheFirst` 尊重强制刷新指令并同步单测**：修复 `public/sw.js` 在 `request.cache` 为 `reload`/`no-store`/`no-cache` 时仍直接返回旧缓存的问题；同步修正 `public/sw.test.mjs` 对 `RETAINED_PREVIOUS_STATIC_CACHES = 2` 的断言并新增 `cache: "reload"` 用例。
+
+## [1.53.28] - 2026-12-26
+
+### Fixed
+- **手机/折叠屏桌面模式按回车误发消息修复**：修复 Android 折叠屏展开或平板 Chrome 自动启用“桌面版网站”时同时伪装 `X11; Linux` UA 与 `navigator.userAgentData.platform = "Linux"` 导致 `isMobileEnvironment()` 提前误判为桌面端、按下软键盘回车直接发送而非换行的问题，并补充 HarmonyOS / OpenHarmony 移动设备识别及 `(pointer: coarse/fine)` 媒体查询联动更新 `enterKeyHint`。
+- **引导后继续输入新内容仍停留在红色停止键修复**：移除 `canQueueStreamingMessage` 与 `sendQueued` 对 `!queuedPreviewVisible` 的阻塞，支持在上一条引导/排队预览尚未被服务端 `requestIds` 核销时保留多条待同步预览（`archivedQueuedPreviews` / `ComposerQueue.pendingPreviews`）并立即切回引导/发送按钮（隐藏红色停止键），同时补齐无 `requestIds` 场景下的文本核销兜底。
+
+## [1.53.27] - 2026-12-25
+
+### Changed
+- **冷启动模型与 Codex 会话列表首屏极速响应（`< 300ms`）**：为 Pi `/api/models` 与 Codex Native 环境探测/会话列表（`/api/sessions?engine=codex`、`/api/models?engine=codex`）引入纯内存 SWR（Stale-While-Revalidate）、启动预热与 `3.5m` 活跃工作区内存保活、`codex app-server` 冷启动并发互斥锁、双槽位（活跃/归档）会话缓存及配置指纹跳过写盘机制，彻底消除冷切与缓存过期时的数秒阻塞且零额外 NVMe 写入。
+- **设置与账号管理删除按钮统一为无文字矢量垃圾桶二次确认**：新增 `TrashConfirmIconButton`，将「设置 › 会话标签」、Pi/Codex 归档列表、成员与权限组管理、子代理、模型服务商/模型/请求头及插件详情的删除/移除按钮统一为中性矢量垃圾桶图标（零文字标签）+ 原地纯红底白标二次确认交互。
+
+## [1.53.26] - 2026-12-25
+
+### Fixed
+- **对话存在选中文本时文件面板与终端按钮失灵修复**：修复页面任意位置存在非折叠文本选区时，点击 `<button>` 不会自动清除选区导致 `useFilePanelActivation` 永久拦截顶栏「显示文件面板」、「更多控件 › 终端」及文件树按钮的问题。
+- **顶栏「当前操作权限」菜单聚焦优化**：支持切换或重选当前权限项关闭顶栏浮层后，焦点自动回到主输入框而非停留在顶栏权限按钮上。
+- **设置 › 模型页面残留英文界面文案汉化**：将请求头编辑器 `+ Add header` 与 API Key 命令前缀提示统一替换为简体中文。
+
+## [1.53.25] - 2026-12-25
+
+### Fixed
+- **全链路输入框自动聚焦（原生源码实现）**：修复点击「新建」（含快速连点与当前已在新会话）、点击切换/重选历史会话、划词「引用」与会话菜单「插入到对话」、切换模型（含点选当前同款模型及过滤框回车确认）、切换推理深度、切换执行模式/极速模式/计划目标模式、选完附件图片或移除附件胶囊、切换 Agent 执行器、切换项目/Worktree 及切换顶部操作权限后光标未自动落入主输入框或掉到 `<body>`/触发按钮上的问题；同时保留移动端防误弹软键盘与活动搜索框/重命名框/弹窗防抢焦点保护。
+- **打开空闲历史会话偶发 HTTP 409 控制台报错与历史缓存指纹回归修复**：修复 `GET /api/sessions/[id]` 与 `GET|HEAD /api/sessions/[id]/context`（`lib/session-context-service.ts`）读取磁盘快照期间并发 `lease`/`models` 预热挂载空闲已持久化 `RpcSession` 时误判写入状态变化抛出 409 的竞态，并修复转录通知开启时 `HEAD`/`GET` 页面指纹不一致与 `sm.getCwd`/`readSessionHeader` 边界保护缺失的问题。
+- **表单字段语义属性与 Codex 飞书监控假告警降噪**：为主输入框与模型/项目/Worktree 过滤框补齐 `name` 属性清零浏览器表单无障碍告警，并为 `codex-attention-monitor` 补充 `ECONNRESET`/`aborted` 瞬态断连识别避免容器日志误报。
+
 ## [1.53.24] - 2026-12-24
 
 ### Added

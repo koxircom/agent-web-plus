@@ -18,6 +18,7 @@ import {
   removeModelEntries,
   savedModelIds,
   sortModelEntries,
+  stripAuthoritativeModelsConfigFields,
   trackAddedModels,
   type ModelOrderChange,
 } from "./models-config-helpers";
@@ -129,7 +130,7 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
   useEffect(() => {
     fetchCachedSettingsJson<ModelsJson>("/api/models-config")
       .then((d) => {
-        const normalized = d.providers ? d : { ...d, providers: {} };
+        const normalized = stripAuthoritativeModelsConfigFields(d.providers ? d : { ...d, providers: {} });
         setConfig(normalized);
         setSavedConfigJson(JSON.stringify(normalized));
         savedProvidersRef.current = new Set(Object.keys(normalized.providers ?? {}));
@@ -253,11 +254,12 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
       setSavedOk(false);
     }
     try {
+      const sanitizedConfig = stripAuthoritativeModelsConfigFields(config);
       invalidateSettingsPrefetch("/api/models-config");
       const res = await fetch("/api/models-config", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(config),
+        body: JSON.stringify(sanitizedConfig),
       });
       const d = await res.json() as { success?: boolean; error?: string };
       if (!mountedRef.current) return;

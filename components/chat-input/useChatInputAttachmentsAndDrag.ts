@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from "react";
 import { clearDraft, getDraft, hydrateCommittedRecoveryDraft, persistDraftNow, setDraft, wasDraftRecentlyRekeyed, type ChatDraft, type ChatDraftFile } from "@/lib/draft-store";
+import { focusComposerWithCaret } from "@/hooks/useIsMobile";
 import { formatShortRelativeTime } from "@/lib/i18n/format";
 import type { ComposerUndoStack } from "@/lib/native-composer-enhancements";
 import { routeDocumentPickerFiles } from "@/lib/composer-file-picker";
@@ -180,7 +181,10 @@ export function useChatInputAttachmentsAndDrag(args: {
       setDraft(owner, nextDraft, { explicitClear: true });
       persistDraftNow(owner);
     }
-  }, [buildCurrentDraft]);
+    requestAnimationFrame(() => {
+      if (textareaRef.current) focusComposerWithCaret(textareaRef.current);
+    });
+  }, [buildCurrentDraft, textareaRef]);
 
   const removeSessionReference = useCallback((id: string) => {
     const next = attachedReferencesRef.current.filter((reference) => reference.id !== id);
@@ -191,7 +195,10 @@ export function useChatInputAttachmentsAndDrag(args: {
       setDraft(owner, buildCurrentDraft({ references: next }), { explicitClear: true });
       persistDraftNow(owner);
     }
-  }, [buildCurrentDraft]);
+    requestAnimationFrame(() => {
+      if (textareaRef.current) focusComposerWithCaret(textareaRef.current);
+    });
+  }, [buildCurrentDraft, textareaRef]);
 
   const referenceTooltip = useCallback((reference: SessionReferenceTarget) => {
     const project = reference.cwd ? reference.cwd.split(/[\\/]/).pop() ?? "" : "";
@@ -383,6 +390,9 @@ export function useChatInputAttachmentsAndDrag(args: {
       persistDraftNow(owner);
     }
     setVideoPreviewFile((current) => current?.id === fileId ? null : current);
+    requestAnimationFrame(() => {
+      if (textareaRef.current) focusComposerWithCaret(textareaRef.current);
+    });
   }, []);
 
   const closeVideoPreview = useCallback(() => setVideoPreviewFile(null), []);

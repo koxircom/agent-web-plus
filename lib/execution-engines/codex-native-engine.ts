@@ -25,6 +25,7 @@ import {
   commitPromptDelivery,
   recallPromptDelivery,
 } from "../prompt-delivery";
+import { onModelsCacheInvalidate } from "../models-cache";
 import { attachSessionProjectInfo, getSessionListVersion, invalidateSessionListCache } from "../session-reader";
 import { createTaskTiming, type TaskTiming } from "../task-timing";
 import type { AgentMessage, AgentUsage, ExtensionUiRequest, SessionInfo } from "../types";
@@ -236,7 +237,21 @@ interface ActiveNativeLoginFlow {
   cleanupTimer: ReturnType<typeof setTimeout>;
 }
 
+interface CachedCodexSessionListSlot {
+  at: number;
+  sessions: SessionInfo[];
+  retryAfter?: number;
+}
+
 interface NativeCodexDiscoveryState {
+  generation: number;
+  sessionGeneration: number;
+  cachedProbe: {
+    at: number;
+    settingsFp: string;
+    status: NativeCodexEnvironmentStatus;
+    retryAfter?: number;
+  } | null;
   cachedModels: {
     at: number;
     models: NativeCodexModelItem[];
@@ -244,16 +259,19 @@ interface NativeCodexDiscoveryState {
     thinkingLevelsByModel: Record<string, string[]>;
     currentThinkingLevel: string | null;
   } | null;
-  cachedSessions: {
-    at: number;
-    archived: boolean;
-    sessions: SessionInfo[];
-  } | null;
+  cachedActiveSessions: CachedCodexSessionListSlot | null;
+  cachedArchivedSessions: CachedCodexSessionListSlot | null;
   cachedPiSharedCatalog: {
     at: number;
     agentDir: string;
     catalog: CodexPiSharedCatalog;
   } | null;
+  cachedEnvSync: {
+    at: number;
+    fingerprint: string;
+    sharedEnv: CodexSharedEnvSyncResult | null;
+  } | null;
+  inFlightPiSharedCatalog: Promise<CodexPiSharedCatalog | null> | null;
   inFlightProbe: Promise<NativeCodexEnvironmentStatus> | null;
   inFlightListActive: Promise<{ sessions: SessionInfo[]; sessionListVersion: number; runningSessionIds: string[]; completionNotificationSuppressedSessionIds: string[] }> | null;
   inFlightListArchived: Promise<{ sessions: SessionInfo[]; sessionListVersion: number; runningSessionIds: string[]; completionNotificationSuppressedSessionIds: string[] }> | null;
@@ -265,6 +283,9 @@ const INFLIGHT_READ_MAP_KEY = Symbol.for("pi-web.codex-native-reads-inflight");
 const PENDING_EVENT_LISTENERS_KEY = Symbol.for("pi-web.codex-native-pending-event-listeners");
 const SNAPSHOT_CACHE_KEY = Symbol.for("pi-web.codex-native-snapshot-cache");
 const SHARED_CLIENT_POOL_KEY = Symbol.for("pi-web.codex-native-shared-client-pool");
+const SHARED_CLIENT_POOL_INFLIGHT_KEY = Symbol.for("pi-web.codex-native-shared-client-pool-inflight");
+const SHARED_CLIENT_POOL_GEN_KEY = Symbol.for("pi-web.codex-native-shared-client-pool-gen");
+const PI_MODELS_INVALIDATE_HOOK_KEY = Symbol.for("pi-web.codex-native-pi-models-hook");
 const IDLE_SWEEPER_KEY = Symbol.for("pi-web.codex-native-idle-sweeper");
 const DELETED_SESSIONS_KEY = Symbol.for("pi-web.codex-native-deleted-sessions");
 const LOGIN_FLOW_KEY = Symbol.for("pi-web.codex-native-login-flow");
@@ -273,8 +294,13 @@ const DISCOVERY_STATE_KEY = Symbol.for("pi-web.codex-native-discovery-state");
 const globals = globalThis as unknown as Record<symbol, unknown>;
 
 const MODEL_CACHE_TTL_MS = 5 * 60_000;
-const SESSION_CACHE_TTL_MS = 15_000;
-const SHARED_CLIENT_IDLE_TTL_MS = 30_000;
+const PROBE_CACHE_FRESH_MS = 60_000;
+const PROBE_CACHE_SWR_MS = 60 * 60_000;
+const SESSION_CACHE_FRESH_MS = 20_000;
+const SESSION_CACHE_SWR_MS = 60 * 60_000;
+const CACHE_RETRY_BACKOFF_MS = 10_000;
+const ENV_SYNC_CACHE_TTL_MS = 5 * 60_000;
+const SHARED_CLIENT_IDLE_TTL_MS = 5 * 60_000;
 const CODEX_IDLE_RUNTIME_TIMEOUT_MS = 10 * 60_000;
 const CODEX_IDLE_SWEEP_INTERVAL_MS = 2 * 60_000;
 const CODEX_MAX_IDLE_RUNTIMES = 4;
@@ -365,6 +391,11 @@ function deletedSessionsSet(): Set<string> {
   return created;
 }
 
+interface InFlightSharedPoolInit {
+  fingerprint: string;
+  promise: Promise<SharedClientPoolEntry>;
+}
+
 function getSharedClientPool(): SharedClientPoolEntry | null {
   return (globals[SHARED_CLIENT_POOL_KEY] as SharedClientPoolEntry | null) ?? null;
 }
@@ -373,12 +404,36 @@ function setSharedClientPool(entry: SharedClientPoolEntry | null): void {
   globals[SHARED_CLIENT_POOL_KEY] = entry;
 }
 
+function getSharedPoolGeneration(): number {
+  return typeof globals[SHARED_CLIENT_POOL_GEN_KEY] === "number"
+    ? (globals[SHARED_CLIENT_POOL_GEN_KEY] as number)
+    : 0;
+}
+
+function bumpSharedPoolGeneration(): number {
+  const next = getSharedPoolGeneration() + 1;
+  globals[SHARED_CLIENT_POOL_GEN_KEY] = next;
+  return next;
+}
+
+function getInFlightSharedPoolMaps(): Map<string, Promise<SharedClientPoolEntry>> {
+  const cur = globals[SHARED_CLIENT_POOL_INFLIGHT_KEY];
+  if (cur instanceof Map) return cur as Map<string, Promise<SharedClientPoolEntry>>;
+  const created = new Map<string, Promise<SharedClientPoolEntry>>();
+  globals[SHARED_CLIENT_POOL_INFLIGHT_KEY] = created;
+  return created;
+}
+
 export function disposeSharedNativeCodexClient(): void {
+  bumpSharedPoolGeneration();
+  getInFlightSharedPoolMaps().clear();
   const entry = getSharedClientPool();
   if (!entry) return;
   if (entry.idleTimer) clearTimeout(entry.idleTimer);
   setSharedClientPool(null);
-  entry.client.close();
+  if (entry.activeOps === 0) {
+    entry.client.close();
+  }
 }
 
 function ensureCodexIdleSweeperStarted(): void {
@@ -417,18 +472,47 @@ async function sweepIdleNativeCodexRuntimes(excludeSessionId?: string): Promise<
   }
 }
 
+function ensurePiModelsInvalidationHookRegistered(): void {
+  if (globals[PI_MODELS_INVALIDATE_HOOK_KEY]) return;
+  globals[PI_MODELS_INVALIDATE_HOOK_KEY] = onModelsCacheInvalidate(() => {
+    const state = globals[DISCOVERY_STATE_KEY] as NativeCodexDiscoveryState | undefined;
+    if (!state) return;
+    state.generation = (state.generation || 0) + 1;
+    state.cachedPiSharedCatalog = null;
+    state.cachedEnvSync = null;
+    state.cachedProbe = null;
+    state.inFlightPiSharedCatalog = null;
+    state.inFlightProbe = null;
+  });
+}
+
 function discoveryState(): NativeCodexDiscoveryState {
+  ensurePiModelsInvalidationHookRegistered();
   let state = globals[DISCOVERY_STATE_KEY] as NativeCodexDiscoveryState | undefined;
   if (!state) {
     state = {
+      generation: 0,
+      sessionGeneration: 0,
+      cachedProbe: null,
       cachedModels: null,
-      cachedSessions: null,
+      cachedActiveSessions: null,
+      cachedArchivedSessions: null,
       cachedPiSharedCatalog: null,
+      cachedEnvSync: null,
+      inFlightPiSharedCatalog: null,
       inFlightProbe: null,
       inFlightListActive: null,
       inFlightListArchived: null,
     };
     globals[DISCOVERY_STATE_KEY] = state;
+  } else {
+    state.generation ??= 0;
+    state.sessionGeneration ??= 0;
+    state.cachedProbe ??= null;
+    state.cachedActiveSessions ??= null;
+    state.cachedArchivedSessions ??= null;
+    state.cachedEnvSync ??= null;
+    state.inFlightPiSharedCatalog ??= null;
   }
   return state;
 }
@@ -902,7 +986,7 @@ class CodexAppServerClient {
   }
 }
 
-const PI_SHARED_CATALOG_TTL_MS = 15_000;
+const PI_SHARED_CATALOG_TTL_MS = 5 * 60_000;
 
 async function getPiSharedCatalogForCodex(
   settings: NativeCodexSettings,
@@ -919,11 +1003,25 @@ async function getPiSharedCatalogForCodex(
   ) {
     return state.cachedPiSharedCatalog.catalog;
   }
-  const catalog = await discoverCodexPiSharedCatalog({ agentDir, cwd: options.cwd }).catch(() => null);
-  if (catalog) {
-    state.cachedPiSharedCatalog = { at: Date.now(), agentDir, catalog };
+  if (!options.force && state.inFlightPiSharedCatalog) {
+    return await state.inFlightPiSharedCatalog;
   }
-  return catalog;
+  const gen = state.generation;
+  const flight = discoverCodexPiSharedCatalog({ agentDir, cwd: options.cwd })
+    .then((catalog) => {
+      if (catalog && state.generation === gen) {
+        state.cachedPiSharedCatalog = { at: Date.now(), agentDir, catalog };
+      }
+      return catalog;
+    })
+    .catch(() => state.cachedPiSharedCatalog?.catalog ?? null)
+    .finally(() => {
+      if (state.inFlightPiSharedCatalog === flight) {
+        state.inFlightPiSharedCatalog = null;
+      }
+    });
+  if (!options.force) state.inFlightPiSharedCatalog = flight;
+  return await flight;
 }
 
 function listAllConfiguredModelProviders(
@@ -942,17 +1040,41 @@ async function prepareAndSyncCodexEnv(
   settings: NativeCodexSettings,
   options: { force?: boolean; cwd?: string } = {},
 ): Promise<{ sharedEnv: CodexSharedEnvSyncResult | null; piCatalog: CodexPiSharedCatalog | null }> {
-  await mkdir(settings.homeDir, { recursive: true });
+  const agentDir = getAgentDir();
   const piCatalog = await getPiSharedCatalogForCodex(settings, options);
+  const envFp = [
+    settings.homeDir,
+    agentDir,
+    settings.baseUrl || "",
+    settings.permissionPolicy,
+    settings.defaultModel || "",
+    settings.defaultReasoningEffort || "",
+    settings.sharePiModels === false ? "nopi" : (piCatalog?.fingerprint || "pi0"),
+  ].join("|");
+  const state = discoveryState();
+  if (
+    !options.force
+    && state.cachedEnvSync
+    && state.cachedEnvSync.fingerprint === envFp
+    && Date.now() - state.cachedEnvSync.at < ENV_SYNC_CACHE_TTL_MS
+    && existsSync(settings.homeDir)
+  ) {
+    return { sharedEnv: state.cachedEnvSync.sharedEnv, piCatalog };
+  }
+  const gen = state.generation;
+  await mkdir(settings.homeDir, { recursive: true });
   const sharedEnv = await ensureCodexSharedEnvironment({
     codexHomeDir: settings.homeDir,
-    agentDir: getAgentDir(),
+    agentDir,
     baseUrl: settings.baseUrl,
     permissionPolicy: settings.permissionPolicy,
     defaultModel: settings.defaultModel,
     defaultReasoningEffort: settings.defaultReasoningEffort,
     piModelProviders: piCatalog?.providers ?? [],
   }).catch(() => null);
+  if (sharedEnv && state.generation === gen) {
+    state.cachedEnvSync = { at: Date.now(), fingerprint: envFp, sharedEnv };
+  }
   return { sharedEnv, piCatalog };
 }
 
@@ -988,24 +1110,42 @@ async function withOneShotNativeCodex<T>(
   settings: NativeCodexSettings,
   op: (client: CodexAppServerClient, sharedEnv: CodexSharedEnvSyncResult | null, piCatalog: CodexPiSharedCatalog | null) => Promise<T>,
   cwd?: string,
-  options?: { forcePiSync?: boolean },
+  options?: {
+    forcePiSync?: boolean;
+    preSynced?: { sharedEnv: CodexSharedEnvSyncResult | null; piCatalog: CodexPiSharedCatalog | null };
+  },
 ): Promise<T> {
-  const { sharedEnv, piCatalog } = await prepareAndSyncCodexEnv(settings, { force: options?.forcePiSync, cwd });
+  const { sharedEnv, piCatalog } = options?.preSynced
+    ?? (await prepareAndSyncCodexEnv(settings, { force: options?.forcePiSync, cwd }));
   const binaryPath = resolveNativeCodexBinaryPath(settings);
   if (!binaryPath || (!existsSync(binaryPath) && !(await readInstalledCodexCliVersion(binaryPath)))) {
     throw new NativeCodexError("尚未安装内置 Codex CLI（@openai/codex），请先在设置中一键安装", 400, "CODEX_CLI_NOT_INSTALLED");
   }
   const fp = computeCodexPoolFingerprint(settings, binaryPath, piCatalog);
 
-  const runAttempt = async (allowRetry: boolean): Promise<T> => {
+  const acquirePoolEntry = async (): Promise<SharedClientPoolEntry> => {
     let entry = getSharedClientPool();
     if (entry && (entry.fingerprint !== fp || !entry.client.isAlive)) {
-      if (entry.idleTimer) clearTimeout(entry.idleTimer);
+      if (entry.idleTimer) {
+        clearTimeout(entry.idleTimer);
+        entry.idleTimer = null;
+      }
       setSharedClientPool(null);
-      entry.client.close();
+      if (entry.activeOps === 0) {
+        entry.client.close();
+      }
       entry = null;
     }
-    if (!entry) {
+    if (entry) return entry;
+
+    const inflightMap = getInFlightSharedPoolMaps();
+    const existingInit = inflightMap.get(fp);
+    if (existingInit) {
+      return await existingInit;
+    }
+
+    const poolGen = getSharedPoolGeneration();
+    const initPromise = (async (): Promise<SharedClientPoolEntry> => {
       const client = new CodexAppServerClient(binaryPath, buildNativeCodexChildEnv(settings, piCatalog?.envVars), cwd);
       try {
         await client.initialize();
@@ -1014,15 +1154,33 @@ async function withOneShotNativeCodex<T>(
         throw initErr;
       }
       const createdEntry: SharedClientPoolEntry = { fingerprint: fp, client, idleTimer: null, activeOps: 0 };
-      entry = createdEntry;
-      setSharedClientPool(createdEntry);
-      client.onClose(() => {
-        if (getSharedClientPool() === createdEntry) {
-          if (createdEntry.idleTimer) clearTimeout(createdEntry.idleTimer);
-          setSharedClientPool(null);
+      if (getSharedPoolGeneration() === poolGen) {
+        const prev = getSharedClientPool();
+        if (prev && prev !== createdEntry) {
+          if (prev.idleTimer) clearTimeout(prev.idleTimer);
+          if (prev.activeOps === 0) prev.client.close();
         }
-      });
-    }
+        setSharedClientPool(createdEntry);
+        client.onClose(() => {
+          if (getSharedClientPool() === createdEntry) {
+            if (createdEntry.idleTimer) clearTimeout(createdEntry.idleTimer);
+            setSharedClientPool(null);
+          }
+        });
+      }
+      return createdEntry;
+    })().finally(() => {
+      if (inflightMap.get(fp) === initPromise) {
+        inflightMap.delete(fp);
+      }
+    });
+
+    inflightMap.set(fp, initPromise);
+    return await initPromise;
+  };
+
+  const runAttempt = async (allowRetry: boolean): Promise<T> => {
+    const entry = await acquirePoolEntry();
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer);
       entry.idleTimer = null;
@@ -1034,14 +1192,18 @@ async function withOneShotNativeCodex<T>(
       const code = err && typeof err === "object" && "code" in err ? String((err as { code?: unknown }).code) : "";
       if (allowRetry && (!entry.client.isAlive || code === "CODEX_NATIVE_DISCONNECTED" || code === "CODEX_NATIVE_EXITED")) {
         if (getSharedClientPool() === entry) setSharedClientPool(null);
-        entry.client.close();
+        if (entry.activeOps <= 1) entry.client.close();
         return await runAttempt(false);
       }
       throw err;
     } finally {
       entry.activeOps = Math.max(0, entry.activeOps - 1);
-      if (entry.activeOps === 0 && getSharedClientPool() === entry && entry.client.isAlive) {
-        scheduleSharedPoolIdleClose(entry);
+      if (entry.activeOps === 0) {
+        if (getSharedClientPool() === entry && entry.client.isAlive) {
+          scheduleSharedPoolIdleClose(entry);
+        } else {
+          entry.client.close();
+        }
       }
     }
   };
@@ -1111,9 +1273,15 @@ function normalizeModelCatalog(rawList: unknown): {
 
 export function resetNativeCodexDiscoveryCaches(): void {
   const state = discoveryState();
+  state.generation += 1;
+  state.sessionGeneration += 1;
+  state.cachedProbe = null;
   state.cachedModels = null;
-  state.cachedSessions = null;
+  state.cachedActiveSessions = null;
+  state.cachedArchivedSessions = null;
   state.cachedPiSharedCatalog = null;
+  state.cachedEnvSync = null;
+  state.inFlightPiSharedCatalog = null;
   state.inFlightProbe = null;
   state.inFlightListActive = null;
   state.inFlightListArchived = null;
@@ -1122,8 +1290,43 @@ export function resetNativeCodexDiscoveryCaches(): void {
 }
 
 export function invalidateNativeCodexSessionListCache(): void {
-  discoveryState().cachedSessions = null;
+  const state = discoveryState();
+  state.sessionGeneration += 1;
+  state.cachedActiveSessions = null;
+  state.cachedArchivedSessions = null;
+  state.inFlightListActive = null;
+  state.inFlightListArchived = null;
   invalidateSessionListCache();
+}
+
+export function hasWarmNativeCodexCaches(maxAgeMs = 45 * 60_000): boolean {
+  const state = discoveryState();
+  const now = Date.now();
+  const probeWarm = Boolean(state.cachedProbe && now - state.cachedProbe.at < maxAgeMs);
+  if (!probeWarm) return false;
+  if (!state.cachedProbe?.status.installed) return true;
+  return Boolean(state.cachedActiveSessions && now - state.cachedActiveSessions.at < maxAgeMs);
+}
+
+export async function warmNativeCodexDiscoveryCaches(preferredCwd?: string): Promise<void> {
+  const status = await probeNativeCodexEnvironment(false, preferredCwd);
+  if (status.installed && !status.error) {
+    await listNativeCodexSessions({ archived: false, force: false });
+  }
+}
+
+function computeProbeSettingsFingerprint(settings: NativeCodexSettings): string {
+  const keyTag = settings.apiKey ? createHash("sha256").update(settings.apiKey).digest("hex").slice(0, 12) : "nokey";
+  return [
+    settings.binaryPath || "",
+    settings.homeDir,
+    settings.baseUrl || "",
+    settings.permissionPolicy,
+    settings.defaultModel || "",
+    settings.defaultReasoningEffort || "",
+    settings.sharePiModels !== false ? "share1" : "share0",
+    keyTag,
+  ].join("|");
 }
 
 export async function probeNativeCodexEnvironment(
@@ -1131,13 +1334,42 @@ export async function probeNativeCodexEnvironment(
   preferredCwd?: string,
 ): Promise<NativeCodexEnvironmentStatus> {
   const state = discoveryState();
+  if (!force && state.cachedProbe) {
+    const settings = await readNativeCodexSettings();
+    const settingsFp = computeProbeSettingsFingerprint(settings);
+    if (state.cachedProbe.settingsFp === settingsFp) {
+      const now = Date.now();
+      const age = now - state.cachedProbe.at;
+      if (age < PROBE_CACHE_FRESH_MS) {
+        return state.cachedProbe.status;
+      }
+      if (age < PROBE_CACHE_SWR_MS) {
+        if (!state.inFlightProbe && (state.cachedProbe.retryAfter ?? 0) <= now) {
+          void refreshNativeCodexProbe(false, preferredCwd).catch(() => {});
+        }
+        return state.cachedProbe.status;
+      }
+    }
+  }
+  return await refreshNativeCodexProbe(force, preferredCwd);
+}
+
+async function refreshNativeCodexProbe(
+  force: boolean,
+  preferredCwd?: string,
+): Promise<NativeCodexEnvironmentStatus> {
+  const state = discoveryState();
   if (!force && state.inFlightProbe) return await state.inFlightProbe;
 
+  const gen = state.generation;
+  let capturedSettingsFp = "";
   const run = (async (): Promise<NativeCodexEnvironmentStatus> => {
     const settings = await readNativeCodexSettings();
+    capturedSettingsFp = computeProbeSettingsFingerprint(settings);
     const pubSettings = toPublicNativeCodexSettings(settings);
     const binaryPath = resolveNativeCodexBinaryPath(settings);
-    const { sharedEnv } = await prepareAndSyncCodexEnv(settings, { force, cwd: preferredCwd });
+    const preSynced = await prepareAndSyncCodexEnv(settings, { force, cwd: preferredCwd });
+    const { sharedEnv } = preSynced;
     const version = await readInstalledCodexCliVersion(binaryPath);
 
     if (!version) {
@@ -1271,7 +1503,7 @@ export async function probeNativeCodexEnvironment(
           sharedEnv: synced ?? sharedEnv,
           settings: pubSettings,
         };
-      }, preferredCwd, { forcePiSync: force });
+      }, preferredCwd, { forcePiSync: force, preSynced });
     } catch (error) {
       return {
         installed: true,
@@ -1289,9 +1521,21 @@ export async function probeNativeCodexEnvironment(
         error: error instanceof Error ? error.message : String(error),
       };
     }
-  })().finally(() => {
-    if (state.inFlightProbe === run) state.inFlightProbe = null;
-  });
+  })()
+    .then((status) => {
+      if (state.generation === gen) {
+        if (!status.error) {
+          state.cachedProbe = { at: Date.now(), settingsFp: capturedSettingsFp, status };
+        } else if (state.cachedProbe && !force && state.cachedProbe.settingsFp === capturedSettingsFp) {
+          state.cachedProbe.retryAfter = Date.now() + CACHE_RETRY_BACKOFF_MS;
+          return state.cachedProbe.status;
+        }
+      }
+      return status;
+    })
+    .finally(() => {
+      if (state.inFlightProbe === run) state.inFlightProbe = null;
+    });
 
   if (!force) state.inFlightProbe = run;
   return await run;
@@ -1563,6 +1807,36 @@ function mapThreadSummaryToSessionInfo(
   } as SessionInfo;
 }
 
+async function overlayLiveNativeCodexRuntimes(
+  baseSessions: readonly SessionInfo[],
+  archived: boolean,
+): Promise<SessionInfo[]> {
+  if (archived || runtimeMap().size === 0) {
+    return [...baseSessions];
+  }
+  const byId = new Map<string, SessionInfo>();
+  for (const s of baseSessions) {
+    byId.set(s.id, s);
+  }
+  let addedUnattached = false;
+  for (const runtime of runtimeMap().values()) {
+    const existing = byId.get(runtime.id);
+    if (!existing) {
+      byId.set(runtime.id, runtime.toSessionInfo());
+      addedUnattached = true;
+    } else {
+      byId.set(runtime.id, {
+        ...existing,
+        ...(runtime.title ? { name: runtime.title } : {}),
+        ...(runtime.currentModelId ? { model: runtime.currentModelId } : {}),
+        ...(runtime.currentThinkingLevel ? { thinkingLevel: runtime.currentThinkingLevel } : {}),
+      });
+    }
+  }
+  const merged = [...byId.values()].sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified));
+  return addedUnattached ? await attachSessionProjectInfo(merged) : merged;
+}
+
 export async function listNativeCodexSessions(options: {
   archived?: boolean;
   force?: boolean;
@@ -1574,81 +1848,125 @@ export async function listNativeCodexSessions(options: {
 }> {
   const archived = options.archived === true;
   const state = discoveryState();
-  if (
-    !options.force
-    && state.cachedSessions
-    && state.cachedSessions.archived === archived
-    && Date.now() - state.cachedSessions.at < SESSION_CACHE_TTL_MS
-  ) {
+  const cachedSlot = archived ? state.cachedArchivedSessions : state.cachedActiveSessions;
+  if (!options.force && cachedSlot) {
+    const now = Date.now();
+    const age = now - cachedSlot.at;
+    if (age < SESSION_CACHE_FRESH_MS) {
+      return {
+        sessions: await overlayLiveNativeCodexRuntimes(cachedSlot.sessions, archived),
+        sessionListVersion: getSessionListVersion(),
+        runningSessionIds: getRunningNativeCodexSessionIds(),
+        completionNotificationSuppressedSessionIds: [],
+      };
+    }
+    if (age < SESSION_CACHE_SWR_MS) {
+      const existingFlight = archived ? state.inFlightListArchived : state.inFlightListActive;
+      if (!existingFlight && (cachedSlot.retryAfter ?? 0) <= now) {
+        void refreshNativeCodexSessions(archived, false).catch(() => {});
+      }
+      return {
+        sessions: await overlayLiveNativeCodexRuntimes(cachedSlot.sessions, archived),
+        sessionListVersion: getSessionListVersion(),
+        runningSessionIds: getRunningNativeCodexSessionIds(),
+        completionNotificationSuppressedSessionIds: [],
+      };
+    }
+  }
+  return await refreshNativeCodexSessions(archived, Boolean(options.force));
+}
+
+async function refreshNativeCodexSessions(
+  archived: boolean,
+  force: boolean,
+): Promise<{
+  sessions: SessionInfo[];
+  sessionListVersion: number;
+  runningSessionIds: string[];
+  completionNotificationSuppressedSessionIds: string[];
+}> {
+  const state = discoveryState();
+  const existingFlight = archived ? state.inFlightListArchived : state.inFlightListActive;
+  if (!force && existingFlight) return await existingFlight;
+
+  const sessGen = state.sessionGeneration;
+  const flight = (async () => {
+    const settings = await readNativeCodexSettings();
+    let threads: Array<Record<string, unknown>> = [];
+    let piProvidersForMap: CodexPiSharedProviderConfig[] = [];
+    let rpcFailed = false;
+    try {
+      threads = await withOneShotNativeCodex(settings, async (client, _synced, piCatalog) => {
+        piProvidersForMap = piCatalog?.providers ?? [];
+        const modelProviders = listAllConfiguredModelProviders(settings, piCatalog);
+        const resp = await client.request("thread/list", {
+          limit: 100,
+          archived,
+          sortKey: "updated_at",
+          sortDirection: "desc",
+          ...(modelProviders.length > 0 ? { modelProviders } : {}),
+        }, 12_000) as { data?: Array<Record<string, unknown>> } | null;
+        return Array.isArray(resp?.data) ? resp.data : [];
+      });
+    } catch {
+      rpcFailed = true;
+      threads = [];
+    }
+
+    const prevSlot = archived ? state.cachedArchivedSessions : state.cachedActiveSessions;
+    if (rpcFailed && prevSlot && !force) {
+      if (state.sessionGeneration === sessGen) {
+        prevSlot.retryAfter = Date.now() + CACHE_RETRY_BACKOFF_MS;
+      }
+      return {
+        sessions: await overlayLiveNativeCodexRuntimes(prevSlot.sessions, archived),
+        sessionListVersion: getSessionListVersion(),
+        runningSessionIds: getRunningNativeCodexSessionIds(),
+        completionNotificationSuppressedSessionIds: [],
+      };
+    }
+
+    const byId = new Map<string, SessionInfo>();
+    for (const thread of threads) {
+      if (!thread || typeof thread.id !== "string" || !thread.id) continue;
+      try {
+        const info = mapThreadSummaryToSessionInfo(thread, archived, piProvidersForMap);
+        byId.set(info.id, info);
+      } catch {
+        // Ignore malformed thread IDs
+      }
+    }
+
+    if (!archived) {
+      for (const runtime of runtimeMap().values()) {
+        if (!byId.has(runtime.id)) {
+          byId.set(runtime.id, runtime.toSessionInfo());
+        } else {
+          const existing = byId.get(runtime.id)!;
+          byId.set(runtime.id, {
+            ...existing,
+            ...(runtime.title ? { name: runtime.title } : {}),
+            ...(runtime.currentModelId ? { model: runtime.currentModelId } : {}),
+            ...(runtime.currentThinkingLevel ? { thinkingLevel: runtime.currentThinkingLevel } : {}),
+          });
+        }
+      }
+    }
+
+    const sessions = await attachSessionProjectInfo(
+      [...byId.values()].sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified)),
+    );
+    if (!rpcFailed && state.sessionGeneration === sessGen) {
+      const nextSlot: CachedCodexSessionListSlot = { at: Date.now(), sessions };
+      if (archived) state.cachedArchivedSessions = nextSlot;
+      else state.cachedActiveSessions = nextSlot;
+    }
     return {
-      sessions: state.cachedSessions.sessions,
+      sessions,
       sessionListVersion: getSessionListVersion(),
       runningSessionIds: getRunningNativeCodexSessionIds(),
       completionNotificationSuppressedSessionIds: [],
     };
-  }
-  const existingFlight = archived ? state.inFlightListArchived : state.inFlightListActive;
-  if (!options.force && existingFlight) return await existingFlight;
-
-  const flight = (async () => {
-  const settings = await readNativeCodexSettings();
-  let threads: Array<Record<string, unknown>> = [];
-  let piProvidersForMap: CodexPiSharedProviderConfig[] = [];
-  try {
-    threads = await withOneShotNativeCodex(settings, async (client, _synced, piCatalog) => {
-      piProvidersForMap = piCatalog?.providers ?? [];
-      const modelProviders = listAllConfiguredModelProviders(settings, piCatalog);
-      const resp = await client.request("thread/list", {
-        limit: 100,
-        archived,
-        sortKey: "updated_at",
-        sortDirection: "desc",
-        ...(modelProviders.length > 0 ? { modelProviders } : {}),
-      }, 12_000) as { data?: Array<Record<string, unknown>> } | null;
-      return Array.isArray(resp?.data) ? resp.data : [];
-    });
-  } catch {
-    threads = [];
-  }
-
-  const byId = new Map<string, SessionInfo>();
-  for (const thread of threads) {
-    if (!thread || typeof thread.id !== "string" || !thread.id) continue;
-    try {
-      const info = mapThreadSummaryToSessionInfo(thread, archived, piProvidersForMap);
-      byId.set(info.id, info);
-    } catch {
-      // Ignore malformed thread IDs
-    }
-  }
-
-  // Merge active in-memory runtimes (for brand-new sessions not yet flushed)
-  if (!archived) {
-    for (const runtime of runtimeMap().values()) {
-      if (!byId.has(runtime.id)) {
-        byId.set(runtime.id, runtime.toSessionInfo());
-      } else {
-        const existing = byId.get(runtime.id)!;
-        byId.set(runtime.id, {
-          ...existing,
-          ...(runtime.title ? { name: runtime.title } : {}),
-          ...(runtime.currentModelId ? { model: runtime.currentModelId } : {}),
-          ...(runtime.currentThinkingLevel ? { thinkingLevel: runtime.currentThinkingLevel } : {}),
-        });
-      }
-    }
-  }
-
-  const sessions = await attachSessionProjectInfo(
-    [...byId.values()].sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified)),
-  );
-  state.cachedSessions = { at: Date.now(), archived, sessions };
-  return {
-    sessions,
-    sessionListVersion: getSessionListVersion(),
-    runningSessionIds: getRunningNativeCodexSessionIds(),
-    completionNotificationSuppressedSessionIds: [],
-  };
   })().finally(() => {
     if (archived && state.inFlightListArchived === flight) state.inFlightListArchived = null;
     if (!archived && state.inFlightListActive === flight) state.inFlightListActive = null;
@@ -4033,7 +4351,8 @@ export async function readNativeCodexSessionStateFast(
     };
   }
   const cached = snapshotCacheMap().get(sessionId);
-  const summary = discoveryState().cachedSessions?.sessions.find((s) => s.id === sessionId) as (SessionInfo & { model?: string; thinkingLevel?: string }) | undefined;
+  const dState = discoveryState();
+  const summary = (dState.cachedActiveSessions?.sessions.find((s) => s.id === sessionId) ?? dState.cachedArchivedSessions?.sessions.find((s) => s.id === sessionId)) as (SessionInfo & { model?: string; thinkingLevel?: string }) | undefined;
   const effectiveModelId = cached?.modelId ?? summary?.model ?? null;
   const effectiveThinking = cached?.thinkingLevel ?? summary?.thinkingLevel ?? "high";
   return {

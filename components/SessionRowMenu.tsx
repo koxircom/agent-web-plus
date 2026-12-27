@@ -94,6 +94,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
   const [panelPositions, setPanelPositions] = useState<Record<string, { left: number; top: number; maxHeight: number }>>({});
   const releaseGuard = useRef<{ pointerId: number; x: number; y: number; at: number } | null>(null);
   const previousFocus = useRef(typeof document !== "undefined" ? document.activeElement as HTMLElement | null : null);
+  const suppressFocusRestore = useRef(false);
   const [position, setPosition] = useState<{ x: number; y: number; maxHeight?: number }>({ x, y });
   const positionRef = useRef(position);
   positionRef.current = position;
@@ -325,7 +326,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
       const active = document.activeElement;
       // Closing for inline rename transfers focus to its newly mounted input.
       // Restore only when focus was lost with the portal, not after that transfer.
-      if (before?.isConnected && (active === document.body || active === document.documentElement || root.current?.contains(active))) {
+      if (!suppressFocusRestore.current && before?.isConnected && (active === document.body || active === document.documentElement || root.current?.contains(active))) {
         before.focus({ preventScroll: true });
       }
     };
@@ -845,7 +846,7 @@ export function SessionRowMenu({ id, title, x, y, openingPointerId, executionEng
         {group("分享", <>
           {onHandoff && executionEngine !== "codex" && executionEngine !== "acp" && item("handoff", "交接新会话", "handoff", () => { onClose(); onHandoff(); })}
           {onShare && !isBridgeCodex && item("share", "分享只读链接", "share", () => { onClose(); onShare(); })}
-          {onInsertIntoChat && !isBridgeCodex && item("insert-into-chat", "插入到对话", "chat", () => { onInsertIntoChat(); onClose(); })}
+          {onInsertIntoChat && !isBridgeCodex && item("insert-into-chat", "插入到对话", "chat", () => { suppressFocusRestore.current = true; onInsertIntoChat(); onClose(); })}
           {item("copy-link", "复制会话链接", "link", () => void perform(async () => { await copyText(`${location.origin}/?session=${encodeURIComponent(id)}`); return true; }, true))}
         </>)}
 

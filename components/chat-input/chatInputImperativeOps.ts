@@ -15,7 +15,7 @@ import {
 } from "@/lib/draft-store";
 import { MAX_ATTACHED_IMAGES, isBase64ImageWithinLimits } from "@/lib/image-attachments";
 import { getLanguageForFilename, parseUserMessageAttachments } from "@/lib/message-file-attachments";
-import { focusEditable } from "@/hooks/useIsMobile";
+import { focusComposerWithCaret, focusEditable } from "@/hooks/useIsMobile";
 import { rekeyComposerHeight } from "@/hooks/useComposerLayoutPreferences";
 import type {
   AttachedImage,
@@ -308,6 +308,15 @@ export function createImperativeComposerHelpers(ctx: ImperativeComposerOpsContex
       attachedReferencesRef.current = references;
       setValue(restored.value); setAttachedImages(images); setAttachedFiles(restored.files ?? []); setAttachedReferences(references);
       setAtQuery(null); setHistoryMenuOpen(false);
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          const ta = textareaRef.current;
+          if (!ta || !ta.isConnected) return;
+          if (focusComposerWithCaret(ta, { caret: "end" })) {
+            resizeChatInputTextarea(ta);
+          }
+        });
+      }
       return true;
     },
     insertText(text: string) {
@@ -325,11 +334,15 @@ export function createImperativeComposerHelpers(ctx: ImperativeComposerOpsContex
       valueRef.current = newVal;
       setValue(newVal);
       setAtQuery(null);
+      focusComposerWithCaret(ta);
       requestAnimationFrame(() => {
-        if (!ta) return;
+        if (!ta || !ta.isConnected) return;
         const pos = start + sep.length + text.length;
-        ta.setSelectionRange(pos, pos);
-        focusEditable(ta);
+        if (focusComposerWithCaret(ta)) {
+          try { ta.setSelectionRange(pos, pos); } catch { /* 保持默认光标位置 */ }
+        } else {
+          try { ta.setSelectionRange(pos, pos); } catch { /* 移动端不弹键盘但同步插入选区 */ }
+        }
         resizeChatInputTextarea(ta);
       });
     },

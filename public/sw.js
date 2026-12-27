@@ -168,13 +168,22 @@ async function fetchWithTimeout(request, timeoutMs) {
 }
 
 async function cacheFirst(request) {
+  const forceReload =
+    request.cache === "reload" ||
+    request.cache === "no-store" ||
+    request.cache === "no-cache";
   const cached = await caches.match(request);
-  if (cached) return cached;
+  if (cached && !forceReload) return cached;
 
-  const response = await fetchWithTimeout(request, ASSET_TIMEOUT_MS);
-  if (response.ok && response.status === 200 && response.type === "basic") {
-    const cache = await caches.open(STATIC_CACHE);
-    await cache.put(request, response.clone());
+  try {
+    const response = await fetchWithTimeout(request, ASSET_TIMEOUT_MS);
+    if (response.ok && response.status === 200 && response.type === "basic") {
+      const cache = await caches.open(STATIC_CACHE);
+      await cache.put(request, response.clone());
+    }
+    return response;
+  } catch (error) {
+    if (cached && !forceReload) return cached;
+    throw error;
   }
-  return response;
 }

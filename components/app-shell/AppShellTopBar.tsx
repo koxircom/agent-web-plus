@@ -21,7 +21,7 @@ import {
   unifiedSubagentStatusToDetailStatus,
   type SubagentDetailStatus,
 } from "@/lib/subagent-status-indicator";
-import { PHONE_SCREEN_WORK_TAB_ID, SUBAGENTS_WORK_TAB_ID, SWARM_WORK_TAB_ID } from "@/lib/live-work-tabs";
+import { SUBAGENTS_WORK_TAB_ID, SWARM_WORK_TAB_ID } from "@/lib/live-work-tabs";
 import { TopbarLiveWorkIndicators } from "./TopbarLiveWorkIndicators";
 import { getEngineCapabilities } from "@/lib/execution-engine-capabilities";
 import {
@@ -84,12 +84,8 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
     openSwarmPanel,
     openSwarmWorkTab,
     openSubagentsWorkTab,
-    openPhoneWorkTab,
     swarmWorkTabOpen,
     subagentsWorkTabOpen,
-    phoneWorkTabOpen,
-    phoneBridgeAvailable,
-    phoneActive,
     closeWorkTab,
     activeFileTabId,
     overflowMenuRect,
@@ -221,7 +217,6 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
 
   const swarmCurrent = Boolean(swarmWorkTabOpen && rightPanelOpen && activeFileTabId === SWARM_WORK_TAB_ID);
   const subagentsCurrent = Boolean(subagentsWorkTabOpen && rightPanelOpen && activeFileTabId === SUBAGENTS_WORK_TAB_ID);
-  const phoneCurrent = Boolean(phoneWorkTabOpen && rightPanelOpen && activeFileTabId === PHONE_SCREEN_WORK_TAB_ID);
   const handleToggleSwarmWorkTab = () => {
     if (swarmCurrent) {
       closeWorkTab?.("swarm");
@@ -240,59 +235,6 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
       openCodexSubagentsPanel?.(null);
     }
   };
-  const phoneButton = phoneBridgeAvailable ? (
-    <button
-      type="button"
-      data-topbar-phone-screen="true"
-      aria-pressed={phoneCurrent}
-      aria-label={locale?.toLowerCase().startsWith("en") ? "Phone live screen" : "手机实时画面"}
-      title={locale?.toLowerCase().startsWith("en") ? "Phone live screen" : "手机实时画面"}
-      className={isMobile ? undefined : "ow-topbar-btn"}
-      onClick={() => {
-        if (phoneCurrent) {
-          closeWorkTab?.("phone");
-        } else {
-          openPhoneWorkTab?.();
-        }
-      }}
-      style={{
-        position: "relative",
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        width: isMobile ? TOP_BAR_ICON_BUTTON_SIZE : 28,
-        height: isMobile ? TOP_BAR_ICON_BUTTON_SIZE : 28,
-        padding: 0,
-        border: "none",
-        borderRadius: isMobile ? 0 : 8,
-        background: phoneCurrent ? "color-mix(in srgb, var(--accent) 14%, transparent)" : "transparent",
-        color: phoneCurrent ? "var(--accent)" : "var(--text-muted)",
-        cursor: "pointer",
-        flexShrink: 0,
-        transition: "color 0.14s, background-color 0.14s",
-      }}
-    >
-      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect x="6" y="2" width="12" height="20" rx="2.5" />
-        <line x1="12" y1="18" x2="12.01" y2="18" />
-      </svg>
-      {phoneActive && (
-        <span
-          aria-hidden="true"
-          style={{
-            position: "absolute",
-            top: 4,
-            right: 4,
-            width: 6,
-            height: 6,
-            borderRadius: "50%",
-            background: "#10b981",
-          }}
-        />
-      )}
-    </button>
-  ) : null;
-
   const closeOverflow = useCallback(() => {
     setMobileToolbarMoreOpen?.(false);
   }, [setMobileToolbarMoreOpen]);
@@ -396,7 +338,6 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                 onOpenSwarm={handleToggleSwarmWorkTab}
                 onOpenSubagents={handleToggleSubagentsWorkTab}
               />
-              {phoneButton}
               {tasksBadgeCount > 0 && typeof renderTasksButton === "function" && renderTasksButton(true)}
               <TopbarOverflowButton
                 buttonRef={resolvedOverflowTriggerRef}
@@ -458,7 +399,6 @@ export const AppShellTopBar = memo(function AppShellTopBar({ ctx }: { ctx: any }
                 onOpenSwarm={handleToggleSwarmWorkTab}
                 onOpenSubagents={handleToggleSubagentsWorkTab}
               />
-              {phoneButton}
               {renderSafetyModeButton(false)}
               {renderSessionStatsButton(false)}
               {overflowItems.length > 0 && (

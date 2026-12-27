@@ -24,6 +24,7 @@ const MAX_OUTAGES = 80;
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const COALESCE_MS = 30 * 1000;
 const FAILED_FLUSH_INTERVAL_MS = 15 * 1000;
+const MAX_FAILED_FLUSH_BACKOFF_MS = 5 * 60 * 1000;
 const FLUSH_TIMEOUT_MS = 2500;
 const BATCH_SIZE = 20;
 
@@ -76,6 +77,7 @@ let memoryDirty = false;
 let cachedPageId: string | null = null;
 let flushPromise: Promise<void> | null = null;
 let lastFailedFlushAt: number | null = null;
+let consecutiveFailedFlushes = 0;
 let listenerWindow: Window | null = null;
 let listenerDocument: Document | null = null;
 let onlineListener: (() => void) | null = null;
@@ -443,7 +445,11 @@ async function performFlush(): Promise<void> {
   const state = loadState();
   if (!state.events.length) return;
   const startedAt = now();
-  if (lastFailedFlushAt !== null && startedAt - lastFailedFlushAt < FAILED_FLUSH_INTERVAL_MS) return;
+  const retryIntervalMs = Math.min(
+    MAX_FAILED_FLUSH_BACKOFF_MS,
+    FAILED_FLUSH_INTERVAL_MS * (2 ** Math.max(0, Math.min(consecutiveFailedFlushes - 1, 5))),
+  );
+  if (lastFailedFlushAt !== null && startedAt - lastFailedFlushAt < retryIntervalMs) return;
   const initialIds = new Set(state.events.map((row) => row.id));
   let remainingIds = new Set(initialIds);
   while (remainingIds.size > 0) {
@@ -453,9 +459,11 @@ async function performFlush(): Promise<void> {
     let accepted: number;
     try { accepted = await postBatch(batch); }
     catch {
+      consecutiveFailedFlushes += 1;
       lastFailedFlushAt = now();
       return;
     }
+    consecutiveFailedFlushes = 0;
     lastFailedFlushAt = null;
     const acknowledged = new Set(batch.slice(0, accepted).map((row) => row.id));
     remainingIds = new Set([...remainingIds].filter((id) => !acknowledged.has(id)));
@@ -526,6 +534,7 @@ export function _resetConnectionDiagnosticsClientForTests(options: { clearStorag
   removeListeners();
   flushPromise = null;
   lastFailedFlushAt = null;
+  consecutiveFailedFlushes = 0;
   cachedPageId = null;
   memoryState = null;
   memoryDirty = false;

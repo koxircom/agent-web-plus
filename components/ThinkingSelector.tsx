@@ -18,10 +18,11 @@ interface Props {
   native: boolean;
   onChange: (level: Level) => void;
   onSelect?: (level: Level) => void;
+  onAfterSelect?: () => void;
 }
 
 /** A native anchored menu; its portal never participates in the composer grid. */
-export function ThinkingSelector({ levels, value, displayLabel, levelMap, descriptions, label, title, disabled, native, onChange, onSelect }: Props) {
+export function ThinkingSelector({ levels, value, displayLabel, levelMap, descriptions, label, title, disabled, native, onChange, onSelect, onAfterSelect }: Props) {
   const isMobile = useIsMobile();
   const keyboardOpen = useRef(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -104,7 +105,7 @@ export function ThinkingSelector({ levels, value, displayLabel, levelMap, descri
             const active = level === value;
             return <button key={level} type="button" role="option" aria-selected={active} data-thinking-level={level} className="thinking-selector-option"
               onPointerDown={(event) => { if (isMobile && !keyboardOpen.current) event.preventDefault(); }}
-              onClick={() => { close(true); onSelect?.(level); if (!active) onChange(level); }}>
+              onClick={() => { close(true); onSelect?.(level); if (!active) onChange(level); onAfterSelect?.(); }}>
               <span style={{ whiteSpace: "nowrap" }}>{mapped ?? level}{mapped && mapped !== level ? ` (${level})` : ""}</span>
               <span className="thinking-selector-description">{descriptions[level]}</span>
               <span style={{ width: 12, flexShrink: 0, color: "var(--text)", textAlign: "center" }} aria-hidden="true">{active ? "✓" : ""}</span>

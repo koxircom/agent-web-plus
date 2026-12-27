@@ -36,6 +36,7 @@ interface ModelSelectorProps {
   options: ModelSelectorOption[];
   value?: { provider: string; modelId: string } | null;
   onChange: (provider: string, modelId: string) => void;
+  onAfterSelect?: () => void;
   onClear?: () => void;
   emptyLabel?: string;
   selectedLabel?: string;
@@ -99,6 +100,7 @@ export function ModelSelector({
   options,
   value,
   onChange,
+  onAfterSelect,
   onClear,
   emptyLabel,
   selectedLabel,
@@ -279,6 +281,7 @@ export function ModelSelector({
     setOpen(false);
     setFilter("");
     if (!active || isAutoSelection) onChange(option.provider, option.modelId);
+    onAfterSelect?.();
   };
 
   return (
@@ -399,8 +402,26 @@ export function ModelSelector({
             {showFilter && (
               <div style={{ flexShrink: 0, padding: "6px 8px", borderBottom: "1px solid var(--ow-border, var(--border))" }}>
                 <input
+                  name="model-filter"
                   value={filter}
                   onChange={(event) => setFilter(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing) return;
+                    if (event.key === "Enter") {
+                      const firstEnabled = modelsByProvider.flatMap((group) => group.options).find((opt) => !opt.disabled);
+                      if (firstEnabled) {
+                        event.preventDefault();
+                        event.currentTarget.blur();
+                        choose(firstEnabled);
+                      }
+                    } else if (event.key === "ArrowDown") {
+                      const firstBtn = listRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)");
+                      if (firstBtn) {
+                        event.preventDefault();
+                        firstBtn.focus();
+                      }
+                    }
+                  }}
                   placeholder={t("chat.filterModels")}
                   aria-label={t("chat.filterModels")}
                   autoComplete="off"
@@ -427,6 +448,7 @@ export function ModelSelector({
                   setOpen(false);
                   setFilter("");
                   onClear();
+                  onAfterSelect?.();
                 }} />
               )}
               {modelsByProvider.length === 0 ? (

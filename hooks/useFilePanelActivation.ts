@@ -2,10 +2,23 @@
 import { useEffect, useMemo, useRef, type PointerEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { createFilePanelActivation } from "@/lib/file-panel-activation";
 
-export function hasNativeTextSelection() {
+export function hasNativeTextSelection(target?: Element | null) {
   if (typeof window === "undefined") return false;
   const selection = window.getSelection();
-  return !!selection && selection.rangeCount > 0 && !selection.isCollapsed;
+  if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return false;
+  if (
+    target &&
+    target.tagName === "BUTTON" &&
+    !target.hasAttribute("data-file-open") &&
+    typeof selection.containsNode === "function"
+  ) {
+    try {
+      if (!selection.containsNode(target, true)) return false;
+    } catch {
+      /* 保守回退为有选区拦截 */
+    }
+  }
+  return true;
 }
 export function isTouchCapableFilePanelEnvironment() {
   return typeof navigator !== "undefined" && (navigator.maxTouchPoints > 0 ||

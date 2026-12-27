@@ -1424,8 +1424,11 @@ function getModelsCacheState() {
     globalThis.__piModelsCacheState = {
       entries: /* @__PURE__ */ new Map(),
       inFlight: /* @__PURE__ */ new Map(),
-      generation: 0
+      generation: 0,
+      listeners: /* @__PURE__ */ new Set()
     };
+  } else if (!globalThis.__piModelsCacheState.listeners) {
+    globalThis.__piModelsCacheState.listeners = /* @__PURE__ */ new Set();
   }
   return globalThis.__piModelsCacheState;
 }
@@ -1435,6 +1438,14 @@ function invalidateModelsCache() {
   state.entries.clear();
   state.inFlight.clear();
   globalThis.__piOnModelsCacheInvalidate?.();
+  if (state.listeners) {
+    for (const listener of state.listeners) {
+      try {
+        listener();
+      } catch {
+      }
+    }
+  }
 }
 
 // lib/model-catalog-refresh.ts

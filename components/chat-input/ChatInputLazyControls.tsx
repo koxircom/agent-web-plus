@@ -137,6 +137,7 @@ interface ToolbarModelSelectorProps {
   options: ModelSelectorOption[];
   value?: { provider: string; modelId: string } | null;
   onChange: (provider: string, modelId: string) => void;
+  onAfterSelect?: () => void;
   loading?: boolean;
   busy?: boolean;
   isAutoSelection?: boolean;
@@ -148,6 +149,7 @@ type ModelSelectorComponent = ComponentType<{
   options: ModelSelectorOption[];
   value?: { provider: string; modelId: string } | null;
   onChange: (provider: string, modelId: string) => void;
+  onAfterSelect?: () => void;
   loading?: boolean;
   busy?: boolean;
   isAutoSelection?: boolean;
@@ -177,6 +179,7 @@ export function LazyToolbarModelSelector({
   options,
   value,
   onChange,
+  onAfterSelect,
   loading = false,
   busy = false,
   isAutoSelection = false,
@@ -241,6 +244,7 @@ export function LazyToolbarModelSelector({
         loading={loading}
         value={value}
         onChange={onChange}
+        onAfterSelect={onAfterSelect}
         busy={busy}
         title={title}
         isAutoSelection={isAutoSelection}

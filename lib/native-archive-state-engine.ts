@@ -1,4 +1,4 @@
-import { fetchSharedModelsConfig } from "./shared-models-config-fetch.ts";
+import { fetchSharedModelsConfig, stripModelsConfigOverlaysInPlace } from "./shared-models-config-fetch.ts";
 import { isRestrictedMemberClient } from "./web-user-client.ts";
 export interface ArchiveEntryRecord {
   id: string;
@@ -472,9 +472,14 @@ export async function persistPinnedSessionsToServer(pinnedIdsSet: Set<string> | 
             pinnedAt: Date.now(),
           }));
           const putUrl = useMemberState ? "/api/user-ui-state" : "/api/models-config";
-          const putBody = useMemberState
+          const putBody: Record<string, unknown> = useMemberState
             ? { pinnedSessions: pinnedSessionsPayload, pinnedRevision: revision }
-            : { ...currentConfig, pinnedSessions: pinnedSessionsPayload, pinnedRevision: revision };
+            : { ...currentConfig };
+          if (!useMemberState) {
+            stripModelsConfigOverlaysInPlace(putBody, { includeUiSlices: true });
+            putBody.pinnedSessions = pinnedSessionsPayload;
+            putBody.pinnedRevision = revision;
+          }
           const { resp: putResp } = await deps.fetchModelsConfigBounded(putUrl, {
             method: "PUT",
             headers: { "Content-Type": "application/json" },

@@ -51,6 +51,7 @@ export class FileWatchClient {
   private hasInitialRead = false;
   private lastFingerprint: FileWatchFingerprint | null = null;
   private activeToken = 0;
+  private consecutiveFailures = 0;
 
   constructor(options: FileWatchClientOptions) {
     this.options = { ...options };
@@ -89,6 +90,7 @@ export class FileWatchClient {
       this.connected = false;
       this.hasInitialRead = false;
       this.lastFingerprint = null;
+      this.consecutiveFailures = 0;
       if (this.timer) {
         clearTimeout(this.timer);
         this.timer = null;
@@ -122,9 +124,12 @@ export class FileWatchClient {
     const isPageVisible = this.options.isPageVisible !== false;
     if (!watchEnabled || !isPageVisible) return;
 
+    const baseInterval = Math.max(1000, Math.min(2500, this.options.pollIntervalMs ?? 1500));
     const interval = delayMs !== undefined
       ? delayMs
-      : Math.max(1000, Math.min(2500, this.options.pollIntervalMs ?? 1500));
+      : this.consecutiveFailures > 0
+        ? Math.min(30_000, baseInterval * (2 ** Math.min(this.consecutiveFailures, 4)))
+        : baseInterval;
 
     this.timer = setTimeout(() => {
       this.timer = null;
@@ -219,6 +224,7 @@ export class FileWatchClient {
   }
 
   private handleSuccess(fingerprint: FileWatchFingerprint): void {
+    this.consecutiveFailures = 0;
     const isFirst = !this.hasInitialRead;
     const wasConnected = this.connected;
 
@@ -264,6 +270,7 @@ export class FileWatchClient {
   }
 
   private handleFailure(err: Error): void {
+    this.consecutiveFailures += 1;
     if (this.connected) {
       this.connected = false;
       this.options.onDisconnected?.();
@@ -284,6 +291,7 @@ export class FileWatchClient {
     }
     this.inFlight = false;
     this.connected = false;
+    this.consecutiveFailures = 0;
     this.options.onConnected = undefined;
     this.options.onDisconnected = undefined;
     this.options.onChange = undefined;
