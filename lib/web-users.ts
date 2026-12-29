@@ -1174,7 +1174,7 @@ export function updateWebUser(
   const nextRole: WebUserRole = patch.role === "admin" || patch.role === "member" ? patch.role : target.role;
   const nextDisabled = typeof patch.disabled === "boolean" ? patch.disabled : target.disabled;
   if ((nextRole !== "admin" || nextDisabled) && target.role === "admin" && !hasOtherEnabledAdmin(store.users, id, envPassword)) {
-    throw new Error("系统至少需保留一个启用中的管理员账号或配置 PI_WEB_PASSWORD");
+    throw new Error("系统至少需保留一个启用中的管理员账号或配置 AGENT_WEB_PASSWORD");
   }
   const nextAllowedRoots = patch.allowedRoots !== undefined ? normalizeRootList(patch.allowedRoots) : target.allowedRoots;
   const nextDefaultCwd = patch.defaultCwd !== undefined ? normalizeOptionalCwd(patch.defaultCwd) : target.defaultCwd;

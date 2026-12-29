@@ -21,7 +21,7 @@ test('manifest declares retired native-ts runtime with zero legacy chunk or imag
   assert.equal(manifest.optionalAssets?.['image-editor'], undefined);
   assert.equal(manifest.optionalAssets?.['usage-panel'], undefined);
 
-  const assetsDir = path.join(repoRoot, 'public/pi-web-assets');
+  const assetsDir = path.join(repoRoot, 'public/agent-web-assets');
   if (fs.existsSync(assetsDir)) {
     const legacy = fs.readdirSync(assetsDir).filter((n) => /^(enhancements|enh-chunk-.*|image-editor|usage-panel)-[a-f0-9]{16}\.js$/.test(n));
     assert.deepEqual(legacy, []);
@@ -44,10 +44,10 @@ test('native optional asset loader rejects tampered SHA-256 SRI entries before t
       createElement: () => ({ remove() {} }),
     },
   };
-  assert.equal(isValidOptionalAssetIntegrity({ path: '/pi-web-assets/tampered.js', sha256: 'bad', integrity: 'md5-invalid' }), false);
+  assert.equal(isValidOptionalAssetIntegrity({ path: '/agent-web-assets/tampered.js', sha256: 'bad', integrity: 'md5-invalid' }), false);
   await assert.rejects(
     () => loadXlsxEngine(win, {
-      'xlsx-engine': { path: '/pi-web-assets/tampered.js', sha256: 'bad', integrity: 'md5-invalid' },
+      'xlsx-engine': { path: '/agent-web-assets/tampered.js', sha256: 'bad', integrity: 'md5-invalid' },
     }),
     /完整性校验/,
   );

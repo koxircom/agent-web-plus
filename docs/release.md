@@ -1,6 +1,6 @@
 # Agent Web Plus 发布流程
 
-发布仓库为 [`koxircom/agent-web-plus`](https://github.com/koxircom/agent-web-plus/releases)。内部包名继续使用 `@agegr/pi-web`，保留 `pi-web`、`agent-web` 命令和旧数据目录；不发布到公共 npm 注册表。
+发布仓库为 [`koxircom/agent-web-plus`](https://github.com/koxircom/agent-web-plus/releases)。内部包名继续使用 `agent-web-plus`，保留 `agent-web`、`agent-web` 命令和旧数据目录；不发布到公共 npm 注册表。
 
 ## 唯一认证入口
 
@@ -30,7 +30,7 @@ npm run build
 npm pack
 ```
 
-`prepack` 也执行源码脱敏扫描及已有质量关卡。从 1.4.10 起，发布物规范命名为 `agent-web-plus-<版本>.tgz`；此前发布的 `pi-web-plus-<版本>.tgz` 作为历史兼容资产保留。检查压缩包结构、在隔离前缀安装，并验证 `pi-web --help` 和 `agent-web --help`。这些验收沿用当前变更的有效证据，不重复无关全量回归。
+`prepack` 也执行源码脱敏扫描及已有质量关卡。从 1.4.10 起，发布物规范命名为 `agent-web-plus-<版本>.tgz`；此前发布的 `agent-web-plus-<版本>.tgz` 作为历史兼容资产保留。检查压缩包结构、在隔离前缀安装，并验证 `agent-web --help` 和 `agent-web --help`。这些验收沿用当前变更的有效证据，不重复无关全量回归。
 
 ## 2. 提交并核对远程标签
 

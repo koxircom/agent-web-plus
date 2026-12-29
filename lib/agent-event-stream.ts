@@ -147,8 +147,8 @@ function logBackpressure(
   lastBackpressureLogAt = now;
   const queued = `${Math.round(queuedBytes / 1024)} KB`;
   console.warn(closing
-    ? `[pi-web] Agent event stream for ${sessionId} closed: client backlog ${queued} exceeds ${Math.round(limitBytes / 1024)} KB; it reconnects and re-snapshots.`
-    : `[pi-web] Agent event stream for ${sessionId} is behind (${queued} queued): dropping rebuildable deltas (${droppedEvents} so far).`);
+    ? `[agent-web] Agent event stream for ${sessionId} closed: client backlog ${queued} exceeds ${Math.round(limitBytes / 1024)} KB; it reconnects and re-snapshots.`
+    : `[agent-web] Agent event stream for ${sessionId} is behind (${queued} queued): dropping rebuildable deltas (${droppedEvents} so far).`);
 }
 
 /**
@@ -261,7 +261,7 @@ export function extractSessionSnapshotEvents(
       events.push({ type: "queue_update", ...queueSnapshot });
     }
   } catch (e) {
-    console.error("[pi-web] failed to push initial queue snapshot:", e);
+    console.error("[agent-web] failed to push initial queue snapshot:", e);
   }
 
   for (const event of bufferedEvents) {

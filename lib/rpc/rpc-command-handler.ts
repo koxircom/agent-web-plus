@@ -876,7 +876,7 @@ export async function executeRpcCommand(
           const controller = new AbortController();
           const waited = host.mcpHost.prepareForPrompt(controller.signal, { wait: mcpPreparation === "wait" })
             .catch((error: unknown) => {
-              console.error("[pi-web] MCP servers could not be prepared:", error instanceof Error ? error.message : error);
+              console.error("[agent-web] MCP servers could not be prepared:", error instanceof Error ? error.message : error);
             });
           const wait = { controller, done: waited.then(() => undefined, () => undefined) };
           host.mcpPromptWait = wait;
@@ -899,14 +899,14 @@ export async function executeRpcCommand(
             // The SDK has entered its run lifecycle here. Throwing would skip
             // its cleanup and leave isStreaming stuck. Use its native abort;
             // the admitted user message is delivered and persisted normally.
-            void host.inner.abort().catch((error: unknown) => console.error("[pi-web] preflight Stop failed:", error));
+            void host.inner.abort().catch((error: unknown) => console.error("[agent-web] preflight Stop failed:", error));
           }
           else if (disposition === "started" && !streamingBehavior && command.internalAutoResume !== true) {
             host.queuePausedByStop = false;
             // Only the existing fresh-prompt resume path clears a Stop fence;
             // queued follow-ups and extension notifications do not.
             try { setRegisteredWorkgroupReportPaused(host.sessionId, false); }
-            catch { console.error("[pi-web] workgroup report resume is unconfirmed; reports remain paused"); }
+            catch { console.error("[agent-web] workgroup report resume is unconfirmed; reports remain paused"); }
           }
           promptDisposition = disposition;
           if (requestId) {
@@ -996,7 +996,7 @@ export async function executeRpcCommand(
           }
         }).catch((error) => {
           console.error(
-            "[pi-web] prompt completion handler failed:",
+            "[agent-web] prompt completion handler failed:",
             error instanceof Error ? error.message : error,
           );
         });
@@ -1038,17 +1038,17 @@ export async function executeRpcCommand(
         });
         sidecarAbort = getDurableWorkerClient().abort({ sessionId: host.sessionId }).catch(() => {});
       } catch (error) {
-        console.error("[pi-web] failed to cancel deferred lock work on Stop:", error instanceof Error ? error.message : error);
+        console.error("[agent-web] failed to cancel deferred lock work on Stop:", error instanceof Error ? error.message : error);
       }
       try { setRegisteredWorkgroupReportPaused(host.sessionId, true); }
-      catch { console.error("[pi-web] workgroup report Stop fence persistence is unconfirmed"); }
+      catch { console.error("[agent-web] workgroup report Stop fence persistence is unconfirmed"); }
       host.forceShutdownOnIdle = true;
       host.currentTaskTiming = null;
       // Stop must unwind extension commands that have not started the agent yet.
       try {
         host.extensionUiAbortController.abort(new DOMException("Extension UI cancelled by Stop", "AbortError"));
       } catch (error) {
-        console.error("[pi-web] failed to cancel extension UI on Stop:", error instanceof Error ? error.message : error);
+        console.error("[agent-web] failed to cancel extension UI on Stop:", error instanceof Error ? error.message : error);
       }
       // A prompt still waiting for MCP servers is withdrawn before it starts a run.
       const mcpWait = host.mcpPromptWait;
@@ -1056,7 +1056,7 @@ export async function executeRpcCommand(
         try {
           mcpWait.controller.abort();
         } catch (error) {
-          console.error("[pi-web] failed to cancel MCP prompt wait on Stop:", error instanceof Error ? error.message : error);
+          console.error("[agent-web] failed to cancel MCP prompt wait on Stop:", error instanceof Error ? error.message : error);
         }
       }
       let sdkAbort: Promise<void>;
@@ -1079,22 +1079,22 @@ export async function executeRpcCommand(
             }
           }
           if (mcpResult.status === "rejected") {
-            console.error("[pi-web] MCP prompt wait cleanup failed after Stop:", mcpResult.reason instanceof Error ? mcpResult.reason.message : mcpResult.reason);
+            console.error("[agent-web] MCP prompt wait cleanup failed after Stop:", mcpResult.reason instanceof Error ? mcpResult.reason.message : mcpResult.reason);
           }
           if (abortResult.status === "rejected") {
-            console.error("[pi-web] SDK abort cleanup failed after Stop:", abortResult.reason instanceof Error ? abortResult.reason.message : abortResult.reason);
+            console.error("[agent-web] SDK abort cleanup failed after Stop:", abortResult.reason instanceof Error ? abortResult.reason.message : abortResult.reason);
             host.emit({ type: "extension_ui_request", id: randomUUID(), method: "notify", notifyType: "error", message: "停止请求未能完成，请重试；后台任务尚未确认结束。" } as ExtensionUiRequest as AgentEvent);
           }
         })
         .catch((error) => {
-          console.error("[pi-web] Stop cleanup failed:", error instanceof Error ? error.message : error);
+          console.error("[agent-web] Stop cleanup failed:", error instanceof Error ? error.message : error);
         })
         .finally(() => {
           try {
             if (!host.isRunning()) host.forceShutdownOnIdle = false;
             host.resetIdleTimer();
           } catch (error) {
-            console.error("[pi-web] failed to reset session idle timer after Stop:", error instanceof Error ? error.message : error);
+            console.error("[agent-web] failed to reset session idle timer after Stop:", error instanceof Error ? error.message : error);
           } finally {
             if (host.abortCleanupPromise === abortCleanupOwner) host.abortCleanupPromise = null;
             resolveAbortCleanup();
@@ -1528,7 +1528,7 @@ export async function executeRpcCommand(
           }, { triggerTurn: true });
           void Promise.resolve(start).catch((error: unknown) => {
             const message = error instanceof Error ? error.message : String(error);
-            console.error("[pi-web] idle queued message dispatch failed:", message);
+            console.error("[agent-web] idle queued message dispatch failed:", message);
             try {
               host.emit({
                 type: "extension_ui_request",

@@ -82,7 +82,7 @@ export function resolveMcpIdleMs(rawValue: string | undefined = process.env.PI_W
   if (rawValue !== undefined && rawValue.trim() !== "") {
     const parsed = Number(rawValue);
     if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 2_147_483_647) return parsed;
-    console.warn(`[pi-web] invalid PI_WEB_MCP_IDLE_MS "${rawValue}", falling back to 10 minutes`);
+    console.warn(`[agent-web] invalid PI_WEB_MCP_IDLE_MS "${rawValue}", falling back to 10 minutes`);
   }
   return DEFAULT_MCP_IDLE_MS;
 }
@@ -113,7 +113,7 @@ function logConfigErrorOnce(message: string): void {
   // would otherwise log every one of them again at each sync.
   if (logged.size >= CONFIG_ERRORS_LOGGED_MAX) logged.delete(logged.values().next().value as string);
   logged.add(message);
-  console.warn(`[pi-web] MCP config: ${message}`);
+  console.warn(`[agent-web] MCP config: ${message}`);
 }
 
 /**
@@ -601,7 +601,7 @@ class HostInstance {
     if (!count) return false;
     if (count > 1) this.abandoned.set(key, count - 1);
     else this.abandoned.delete(key);
-    console.warn(`[pi-web] MCP server "${entry.name}" was unregistered before its connection opened; its transport is refused`);
+    console.warn(`[agent-web] MCP server "${entry.name}" was unregistered before its connection opened; its transport is refused`);
     return true;
   }
 
@@ -840,7 +840,7 @@ class HostInstance {
   private enqueue(operation: () => Promise<void>): Promise<void> {
     const run = this.queue.then(operation);
     this.queue = run.catch((error: unknown) => {
-      console.error("[pi-web] MCP host operation failed:", errorMessage(error));
+      console.error("[agent-web] MCP host operation failed:", errorMessage(error));
     });
     return this.queue;
   }
@@ -963,7 +963,7 @@ class HostInstance {
     try {
       this.pi.unregisterMcpServer(name);
     } catch (error) {
-      console.error(`[pi-web] cannot unregister MCP server "${name}":`, errorMessage(error));
+      console.error(`[agent-web] cannot unregister MCP server "${name}":`, errorMessage(error));
     }
   }
 

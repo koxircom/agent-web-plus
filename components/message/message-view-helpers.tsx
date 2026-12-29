@@ -481,7 +481,7 @@ export function useMessageCopy() {
       }, 1500);
     }, () => {
       if (attempt === latestAttempt.current) setCopiedAttempt(null);
-      console.warn("[pi-web] Failed to copy message");
+      console.warn("[agent-web] Failed to copy message");
     });
   }
 

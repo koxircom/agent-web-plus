@@ -103,7 +103,7 @@ export class BatchEventSource implements AgentEventSourceLike {
         try {
           listener(event);
         } catch (e) {
-          console.error("[pi-web] BatchEventSource listener error:", e);
+          console.error("[agent-web] BatchEventSource listener error:", e);
         }
       }
     }

@@ -501,7 +501,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
             try {
               this.onAgentRunComplete?.(this.sessionId);
             } catch (error) {
-              console.error("[pi-web] durable completion listener failed:", error instanceof Error ? error.message : error);
+              console.error("[agent-web] durable completion listener failed:", error instanceof Error ? error.message : error);
             }
           }
         },
@@ -1090,9 +1090,9 @@ export class AgentSessionWrapper implements RpcCommandHost {
     // Once this wrapper is retired, even an uncertainty write is stale-owner
     // activity. Leave the durable original untouched for the current owner.
     if (!this._alive || this.deliveryCommitsSealed) return;
-    console.error("[pi-web] prompt persistence remains unconfirmed:", error instanceof Error ? error.message : String(error));
+    console.error("[agent-web] prompt persistence remains unconfirmed:", error instanceof Error ? error.message : String(error));
     try { markPromptDeliveryUnconfirmed(this.sessionId, requestId); }
-    catch (saveError) { console.error("[pi-web] could not persist failed receipt:", saveError instanceof Error ? saveError.message : String(saveError)); }
+    catch (saveError) { console.error("[agent-web] could not persist failed receipt:", saveError instanceof Error ? saveError.message : String(saveError)); }
     if (this._alive) this.emit({ type: "prompt_delivery", requestId, receipt: { status: "unconfirmed" } });
   }
 
@@ -1319,7 +1319,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
         void this.flushPendingPiRunSettlements();
         try { recordPiRunStarted(this.sessionId, this.activePiRunId, this.activePiRunStartedAt ?? Date.now()); }
         catch (error) {
-          console.error("[pi-web] Pi run start receipt is unavailable:", error instanceof Error ? error.message : error);
+          console.error("[agent-web] Pi run start receipt is unavailable:", error instanceof Error ? error.message : error);
         }
         this.activePiRunEnded = false;
         this.activePiRunSettled = false;
@@ -1566,7 +1566,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
       ), settings);
       return notices.length > 0 ? { ...event, transcriptNotices: notices } : event;
     } catch (error) {
-      console.warn("[pi-web] transcript notices failed:", error instanceof Error ? error.message : error);
+      console.warn("[agent-web] transcript notices failed:", error instanceof Error ? error.message : error);
       return event;
     }
   }
@@ -1634,7 +1634,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
         await recordPiRunSettled(this.sessionId, runId, receipt.startedAt, receipt.state, receipt.stopReason);
         this.pendingPiRunSettlements.delete(runId);
       } catch (error) {
-        console.error("[pi-web] Pi run settlement remains unknown:", error instanceof Error ? error.message : error);
+        console.error("[agent-web] Pi run settlement remains unknown:", error instanceof Error ? error.message : error);
       }
     }
   }
@@ -1670,7 +1670,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
     if (this.suppressCompletionNotifications) return;
     if (!this.chatOnly) {
       try { reviewCompletedLearning(this.inner as unknown as AgentSession, this.cwd, this.latestUserEntryId() ?? "unknown"); }
-      catch (error) { console.warn("[pi-web] 后台复盘未启动:", error instanceof Error ? error.message : "存储不可用"); }
+      catch (error) { console.warn("[agent-web] 后台复盘未启动:", error instanceof Error ? error.message : "存储不可用"); }
       try {
         let userEntryId: string | undefined;
         try { userEntryId = this.latestUserEntryId() ?? undefined; } catch { userEntryId = undefined; }
@@ -1708,13 +1708,13 @@ export class AgentSessionWrapper implements RpcCommandHost {
     try {
       this.onAgentRunComplete?.(this.sessionId);
     } catch (error) {
-      console.error("[pi-web] completion listener failed:", error instanceof Error ? error.message : error);
+      console.error("[agent-web] completion listener failed:", error instanceof Error ? error.message : error);
     }
   }
 
   beginExtensionBinding(): void {
     void this.ensureExtensionsBound().catch((err) => {
-      console.error("[pi-web] failed to dispatch session_start to extensions:", err instanceof Error ? err.message : err);
+      console.error("[agent-web] failed to dispatch session_start to extensions:", err instanceof Error ? err.message : err);
     });
   }
 
@@ -1761,7 +1761,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
       }
       this.extensionsBound = true;
       this.rememberCwdWebCards();
-      console.log(`[pi-web] session_start dispatched to extensions for session ${this.inner.sessionId}`);
+      console.log(`[agent-web] session_start dispatched to extensions for session ${this.inner.sessionId}`);
     })().catch((err) => {
       this.extensionBindingError = err;
       throw err;
@@ -1927,7 +1927,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
         const pending = this.deferredEvents!;
         while (pending.length) {
           try { pending.shift()!(); }
-          catch (error) { console.error("[pi-web] deferred event failed:", error instanceof Error ? error.message : error); }
+          catch (error) { console.error("[agent-web] deferred event failed:", error instanceof Error ? error.message : error); }
         }
         this.deferredEvents = null;
       });
@@ -1966,7 +1966,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
         listener(event);
       } catch (error) {
         console.error(
-          `[pi-web] failed to deliver ${event.type} event:`,
+          `[agent-web] failed to deliver ${event.type} event:`,
           error instanceof Error ? error.message : error,
         );
       }
@@ -2014,7 +2014,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
         return;
       }
       void this.shutdown().catch((error) => {
-        console.error("[pi-web] failed to shut down idle session:", error instanceof Error ? error.message : error);
+        console.error("[agent-web] failed to shut down idle session:", error instanceof Error ? error.message : error);
       });
     }, SESSION_IDLE_TIMEOUT_MS);
   }
@@ -2312,7 +2312,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
             listener(event);
           } catch (error) {
             console.error(
-              `[pi-web] failed to deliver ${event.type} event:`,
+              `[agent-web] failed to deliver ${event.type} event:`,
               error instanceof Error ? error.message : error,
             );
           }
@@ -2329,7 +2329,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
         listener(event);
       } catch (error) {
         console.error(
-          `[pi-web] failed to deliver ${event.type} event:`,
+          `[agent-web] failed to deliver ${event.type} event:`,
           error instanceof Error ? error.message : error,
         );
       }
@@ -2381,7 +2381,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
       await this.shutdown();
     } catch (error) {
       console.error(
-        `[pi-web] ${replacement} succeeded, but source session shutdown failed:`,
+        `[agent-web] ${replacement} succeeded, but source session shutdown failed:`,
         error instanceof Error ? error.message : error,
       );
     }
@@ -2397,7 +2397,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
     try {
       this.mcpHost?.dispose();
     } catch (error) {
-      console.error("[pi-web] MCP host dispose failed:", error instanceof Error ? error.message : error);
+      console.error("[agent-web] MCP host dispose failed:", error instanceof Error ? error.message : error);
     }
   }
 
@@ -2478,7 +2478,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
     void this.emitSessionShutdown(emit)
       .catch((error) => {
         console.error(
-          "[pi-web] session_shutdown before dispose failed:",
+          "[agent-web] session_shutdown before dispose failed:",
           error instanceof Error ? error.message : error,
         );
       })
@@ -2528,7 +2528,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
           bindingSettled = true;
         } catch (error) {
           console.error(
-            "[pi-web] extension binding failed before session shutdown:",
+            "[agent-web] extension binding failed before session shutdown:",
             error instanceof Error ? error.message : error,
           );
         }
@@ -2544,7 +2544,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
           if (bindingSettled && extensionsSettled) await this.preserveOwnedQueueBeforeShutdown();
         } catch {
           // Never log payload-bearing errors from persistence.
-          console.error("[pi-web] queue preservation before shutdown remains unconfirmed");
+          console.error("[agent-web] queue preservation before shutdown remains unconfirmed");
         }
         if (this.pendingCheckpoints.size > 0) {
           await Promise.race([
@@ -2583,7 +2583,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
     try {
       if (await Promise.race([handled, deadline]) === "timeout") {
         console.warn(
-          `[pi-web] extensions did not finish session_shutdown for session ${this.sessionId} within ${SESSION_SHUTDOWN_DEADLINE_MS} ms; disposing it anyway`,
+          `[agent-web] extensions did not finish session_shutdown for session ${this.sessionId} within ${SESSION_SHUTDOWN_DEADLINE_MS} ms; disposing it anyway`,
         );
         return false;
       }
@@ -2653,7 +2653,7 @@ export class AgentSessionWrapper implements RpcCommandHost {
     try {
       rememberWebCards(this.cwd, this.getWebCards());
     } catch (error) {
-      console.warn(`[pi-web] session ${this.sessionId}: could not list web cards:`, error instanceof Error ? error.message : error);
+      console.warn(`[agent-web] session ${this.sessionId}: could not list web cards:`, error instanceof Error ? error.message : error);
     }
   }
 

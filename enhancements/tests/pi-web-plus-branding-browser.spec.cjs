@@ -87,9 +87,9 @@ function buildBundleFromDir(dirPath) {
   return MODULE_FILES.map((file) => fs.readFileSync(path.join(dirPath, file), "utf8")).join("");
 }
 
-test("public SVG brand assets and repository metadata satisfy Pi Web Plus contract", () => {
-  const lightSvgPath = path.join(SOURCE_ROOT, "public", "icons", "pi-web-plus-logo-light.svg");
-  const darkSvgPath = path.join(SOURCE_ROOT, "public", "icons", "pi-web-plus-logo-dark.svg");
+test("public SVG brand assets and repository metadata satisfy Agent Web Plus contract", () => {
+  const lightSvgPath = path.join(SOURCE_ROOT, "public", "icons", "agent-web-plus-logo-light.svg");
+  const darkSvgPath = path.join(SOURCE_ROOT, "public", "icons", "agent-web-plus-logo-dark.svg");
   assert.equal(fs.existsSync(lightSvgPath), true, "light SVG asset must exist");
   assert.equal(fs.existsSync(darkSvgPath), true, "dark SVG asset must exist");
 
@@ -104,15 +104,15 @@ test("public SVG brand assets and repository metadata satisfy Pi Web Plus contra
     assert.match(svg, /data-pi-brand-part="bubble"/, `${name} svg must contain bubble path`);
     assert.match(svg, /data-pi-brand-part="pi-bar"/, `${name} svg must contain pi vector path`);
     assert.match(svg, /data-pi-brand-part="plus"/, `${name} svg must contain plus vector path`);
-    assert.match(svg, /Pi Web Plus<\/text>/, `${name} svg must contain Pi Web Plus wordmark`);
+    assert.match(svg, /Agent Web Plus<\/text>/, `${name} svg must contain Agent Web Plus wordmark`);
     assert.doesNotMatch(svg, /<image\b/i, `${name} svg must not embed raster <image>`);
     assert.equal(svg.includes(`fill="${expectedFill}"`), true, `${name} svg must use ${expectedFill}`);
   }
 
   const pkg = JSON.parse(fs.readFileSync(path.join(SOURCE_ROOT, "package.json"), "utf8"));
-  assert.equal(pkg.name, "@agegr/pi-web");
+  assert.equal(pkg.name, "agent-web-plus");
   assert.equal(pkg.version, "1.1.0");
-  assert.equal(pkg.piWebEdition, "koxir-standalone");
+  assert.equal(pkg.agentWebEdition, "koxir-standalone");
   assert.equal(pkg.standalone, true);
   assert.equal(pkg.homepage, "https://github.com/koxircom/agent-web-plus#readme");
   assert.equal(pkg.repository?.url, "git+https://github.com/koxircom/agent-web-plus.git");
@@ -136,7 +136,7 @@ async function verifyBundleInBrowser(chromium, bundleCode, label) {
 <html data-theme="light">
 <head>
   <meta charset="utf-8" />
-  <title>work - Pi Web</title>
+  <title>work - Agent Web Plus</title>
   <style>
     :root, [data-theme="light"] {
       --bg: #ffffff;
@@ -168,7 +168,7 @@ async function verifyBundleInBrowser(chromium, bundleCode, label) {
     <div style="display: flex; flex-direction: column; height: 100%;">
       <div style="padding: 12px 10px 10px; border-bottom: 1px solid var(--border); flex-shrink: 0;">
         <div id="sidebar-header-row" style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
-          <button id="sidebar-brand-btn" style="background: none; border: none; padding: 0; cursor: default; font-weight: 700; font-size: 15px; letter-spacing: -0.01em; color: var(--text); font-family: var(--font-mono); min-width: 6ch;">Pi Web</button>
+          <button id="sidebar-brand-btn" style="background: none; border: none; padding: 0; cursor: default; font-weight: 700; font-size: 15px; letter-spacing: -0.01em; color: var(--text); font-family: var(--font-mono); min-width: 6ch;">Agent Web Plus</button>
           <div id="sidebar-actions" style="display: flex; gap: 6px;">
             <button id="sidebar-new-btn" style="display: flex; align-items: center; justify-content: center; gap: 5px; background: var(--bg-hover); border: 1px solid var(--border); color: var(--text-muted); height: 32px; padding-left: 10px; padding-right: 12px; border-radius: 7px; font-size: 12px; font-weight: 500; flex-shrink: 0;">
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="6" y1="1" x2="6" y2="11"/><line x1="1" y1="6" x2="11" y2="6"/></svg>
@@ -190,7 +190,7 @@ async function verifyBundleInBrowser(chromium, bundleCode, label) {
       <div id="welcome-bar" style="display: flex; align-items: center; justify-content: space-between; gap: 12px; max-width: var(--chat-content-max-width, 820px); margin: 0 auto; font-family: var(--font-mono);">
         <div id="welcome-left" style="display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; line-height: 1.4; overflow: hidden;">
           <img id="welcome-logo" src="/icons/apple-touch-icon.png" srcset="/_next/image?url=%2Ficons%2Fapple-touch-icon.png&w=32&q=75 1x, /_next/image?url=%2Ficons%2Fapple-touch-icon.png&w=64&q=75 2x" sizes="32px" loading="eager" width="32" height="32" alt="" style="color: transparent; flex-shrink: 0;" />
-          <span id="welcome-text" style="font-size: 22px; color: var(--text); font-weight: 700; flex-shrink: 0; white-space: nowrap;">Pi Web</span>
+          <span id="welcome-text" style="font-size: 22px; color: var(--text); font-weight: 700; flex-shrink: 0; white-space: nowrap;">Agent Web Plus</span>
         </div>
         <div id="welcome-versions" style="display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex-shrink: 0;">
           <span style="font-size: 11px; color: var(--text-muted);">web <span style="color: var(--text);">v1.1.0</span></span>
@@ -272,7 +272,7 @@ async function verifyBundleInBrowser(chromium, bundleCode, label) {
       };
     });
 
-    assert.equal(initialState.plugin?.name, "Pi Web Plus SVG 品牌", `${label}: plugin name`);
+    assert.equal(initialState.plugin?.name, "Agent Web Plus 品牌装饰", `${label}: plugin name`);
     assert.equal(initialState.plugin?.version, "1.0.0", `${label}: plugin version`);
     assert.equal(initialState.plugin?.category, "显示增强", `${label}: plugin category`);
     assert.equal(initialState.plugin?.defaultEnabled, true, `${label}: defaultEnabled`);
@@ -284,14 +284,14 @@ async function verifyBundleInBrowser(chromium, bundleCode, label) {
     assert.equal(initialState.hasSizes, false, `${label}: sizes removed while SVG active`);
     assert.equal(initialState.imgWidthAttr, "200", `${label}: width=200`);
     assert.equal(initialState.imgHeightAttr, "32", `${label}: height=32`);
-    assert.equal(initialState.imgAlt, "π+ Pi Web Plus", `${label}: alt text`);
+    assert.equal(initialState.imgAlt, "π+ Agent Web Plus", `${label}: alt text`);
     assert.match(initialState.decodedSvg, /data-pi-brand-part="pi-bar"/, `${label}: vector pi path`);
     assert.match(initialState.decodedSvg, /data-pi-brand-part="plus"/, `${label}: vector plus path`);
-    assert.match(initialState.decodedSvg, /Pi Web Plus<\/text>/, `${label}: SVG wordmark`);
+    assert.match(initialState.decodedSvg, /Agent Web Plus<\/text>/, `${label}: SVG wordmark`);
     assert.doesNotMatch(initialState.decodedSvg, /<image\b/i, `${label}: no raster image in SVG`);
     assert.equal(initialState.decodedSvg.includes('fill="#1a1a1a"'), true, `${label}: light theme text color`);
-    assert.equal(initialState.spanDisplay, "none", `${label}: original Pi Web span hidden`);
-    assert.equal(initialState.sidebarText, "Pi Web Plus", `${label}: sidebar brand text`);
+    assert.equal(initialState.spanDisplay, "none", `${label}: original Agent Web Plus span hidden`);
+    assert.equal(initialState.sidebarText, "Agent Web Plus", `${label}: sidebar brand text`);
     assert.equal(initialState.desktopGeometry.imgWidth, 200, `${label}: rendered SVG width`);
     assert.equal(initialState.desktopGeometry.imgHeight, 32, `${label}: rendered SVG height`);
     assert.equal(initialState.desktopGeometry.welcomeGap > 20, true, `${label}: desktop welcome no overlap`);
@@ -344,33 +344,33 @@ async function verifyBundleInBrowser(chromium, bundleCode, label) {
     assert.equal(mobileGeometry.gap >= 8, true, `${label}: mobile 360px no overlap with versions (gap=${mobileGeometry.gap})`);
     await page.setViewportSize({ width: 1280, height: 800 });
 
-    // 4. Title sanitization compatibility with "Pi Web Plus" (no orphan "Plus")
+    // 4. Title sanitization compatibility with "Agent Web Plus" (no orphan "Plus")
     const titleResults = await page.evaluate(() => {
       const results = {};
-      document.title = "work - Pi Web Plus";
+      document.title = "work - Agent Web Plus";
       results.suffixPlus = document.title;
-      document.title = "Pi Web Plus - my-repo";
+      document.title = "Agent Web Plus - my-repo";
       results.prefixPlus = document.title;
-      document.title = "my-repo · Pi Web+";
+      document.title = "my-repo · Agent Web Plus+";
       results.dotPlusSymbol = document.title;
-      document.title = "Pi Web Plus";
+      document.title = "Agent Web Plus";
       results.barePlus = document.title;
-      document.title = "Pi Website research";
+      document.title = "Agent Web Plussite research";
       results.website = document.title;
-      document.title = "Pi Websocket diagnostics";
+      document.title = "Agent Web Plussocket diagnostics";
       results.websocket = document.title;
-      results.sidebarWebsite = window.__PI_ENH_COMPOSE_WINDOW_TITLE__("Pi Website research", "idle");
-      results.sidebarWebsocket = window.__PI_ENH_COMPOSE_WINDOW_TITLE__("Pi Websocket diagnostics", "idle");
+      results.sidebarWebsite = window.__PI_ENH_COMPOSE_WINDOW_TITLE__("Agent Web Plussite research", "idle");
+      results.sidebarWebsocket = window.__PI_ENH_COMPOSE_WINDOW_TITLE__("Agent Web Plussocket diagnostics", "idle");
       return results;
     });
-    assert.equal(titleResults.suffixPlus, "work", `${label}: 'work - Pi Web Plus' -> 'work'`);
-    assert.equal(titleResults.prefixPlus, "my-repo", `${label}: 'Pi Web Plus - my-repo' -> 'my-repo'`);
-    assert.equal(titleResults.dotPlusSymbol, "my-repo", `${label}: 'my-repo · Pi Web+' -> 'my-repo'`);
-    assert.equal(titleResults.barePlus, "work", `${label}: 'Pi Web Plus' -> fallback 'work' without orphan Plus`);
-    assert.equal(titleResults.website, "Pi Website research", `${label}: preserve non-brand Website title`);
-    assert.equal(titleResults.websocket, "Pi Websocket diagnostics", `${label}: preserve non-brand Websocket title`);
-    assert.equal(titleResults.sidebarWebsite, "Pi Website research", `${label}: sidebar preserves Website title`);
-    assert.equal(titleResults.sidebarWebsocket, "Pi Websocket diagnostics", `${label}: sidebar preserves Websocket title`);
+    assert.equal(titleResults.suffixPlus, "work", `${label}: 'work - Agent Web Plus' -> 'work'`);
+    assert.equal(titleResults.prefixPlus, "my-repo", `${label}: 'Agent Web Plus - my-repo' -> 'my-repo'`);
+    assert.equal(titleResults.dotPlusSymbol, "my-repo", `${label}: 'my-repo · Agent Web Plus+' -> 'my-repo'`);
+    assert.equal(titleResults.barePlus, "work", `${label}: 'Agent Web Plus' -> fallback 'work' without orphan Plus`);
+    assert.equal(titleResults.website, "Agent Web Plussite research", `${label}: preserve non-brand Website title`);
+    assert.equal(titleResults.websocket, "Agent Web Plussocket diagnostics", `${label}: preserve non-brand Websocket title`);
+    assert.equal(titleResults.sidebarWebsite, "Agent Web Plussite research", `${label}: sidebar preserves Website title`);
+    assert.equal(titleResults.sidebarWebsocket, "Agent Web Plussocket diagnostics", `${label}: sidebar preserves Websocket title`);
 
     // 5. Toggle OFF -> full reversible restoration -> Toggle ON -> Hot Unload Cleanup
     const toggleOffState = await page.evaluate(() => {
@@ -405,7 +405,7 @@ async function verifyBundleInBrowser(chromium, bundleCode, label) {
     assert.equal(toggleOffState.hasBrandAttr, false, `${label}: off removes data-pi-brand-logo`);
     assert.notEqual(toggleOffState.spanDisplay, "none", `${label}: off restores span visibility`);
     assert.equal(toggleOffState.spanHiddenLabelAttr, false, `${label}: off removes hidden label marker`);
-    assert.equal(toggleOffState.sidebarText, "Pi Web", `${label}: off restores sidebar title text`);
+    assert.equal(toggleOffState.sidebarText, "Agent Web Plus", `${label}: off restores sidebar title text`);
     assert.equal(toggleOffState.sidebarFontSize, "15px", `${label}: off restores sidebar font-size`);
 
     const toggleReOnState = await page.evaluate(() => {
@@ -423,7 +423,7 @@ async function verifyBundleInBrowser(chromium, bundleCode, label) {
     assert.equal(toggleReOnState.hasBrandAttr, "true", `${label}: re-on restores brand marker`);
     assert.equal(toggleReOnState.isSvgDataUri, true, `${label}: re-on restores SVG dataURI`);
     assert.equal(toggleReOnState.spanDisplay, "none", `${label}: re-on hides original span`);
-    assert.equal(toggleReOnState.sidebarText, "Pi Web Plus", `${label}: re-on restores sidebar Pi Web Plus`);
+    assert.equal(toggleReOnState.sidebarText, "Agent Web Plus", `${label}: re-on restores sidebar Agent Web Plus`);
 
     const cleanupState = await page.evaluate(() => {
       window.__PI_WEB_ENHANCEMENTS_CLEANUP__();
@@ -446,7 +446,7 @@ async function verifyBundleInBrowser(chromium, bundleCode, label) {
     assert.equal(cleanupState.height, "32", `${label}: cleanup restores height`);
     assert.equal(cleanupState.hasBrandAttr, false, `${label}: cleanup removes brand marker`);
     assert.notEqual(cleanupState.spanDisplay, "none", `${label}: cleanup restores span display`);
-    assert.equal(cleanupState.sidebarText, "Pi Web", `${label}: cleanup restores sidebar title`);
+    assert.equal(cleanupState.sidebarText, "Agent Web Plus", `${label}: cleanup restores sidebar title`);
 
     await context.close();
   } finally {

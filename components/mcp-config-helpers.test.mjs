@@ -896,7 +896,7 @@ test("the panel is read-only while MCP is off on the server, and for a project n
   for (const block of Object.keys(MCP_READ_ONLY_KEYS)) assert.equal(typeof messages[`mcp.reason.${block}`], "string", block);
 });
 
-test("a group switch sends only the servers it changes, and never turns on one that references PI_WEB_PASSWORD", () => {
+test("a group switch sends only the servers it changes, and never turns on one that references AGENT_WEB_PASSWORD", () => {
   const servers = [
     server({ name: "on" }),
     server({ name: "off", enabled: false }),
@@ -1256,9 +1256,9 @@ test("a test is posted to its own route with the project only when given, and en
   const refused = await postMcpTest({ scope: "global", name: "pw" }, null, async () => ({
     ok: false,
     status: 409,
-    json: async () => ({ error: "references PI_WEB_PASSWORD", reason: "web-password", name: "pw" }),
+    json: async () => ({ error: "references AGENT_WEB_PASSWORD", reason: "web-password", name: "pw" }),
   }));
-  assert.deepEqual(refused, { ok: false, error: { error: "references PI_WEB_PASSWORD", reason: "web-password", name: "pw" } });
+  assert.deepEqual(refused, { ok: false, error: { error: "references AGENT_WEB_PASSWORD", reason: "web-password", name: "pw" } });
   // An answer that is not a test result is a failure, not a result.
   assert.deepEqual(await postMcpTest({ scope: "global", name: "x" }, null, async () => ({ ok: true, status: 200, json: async () => ({ servers: [] }) })), {
     ok: false,

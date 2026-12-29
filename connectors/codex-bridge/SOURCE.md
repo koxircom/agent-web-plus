@@ -18,7 +18,7 @@
 - This is a connector-only maintenance revision; the Web application version remains 1.4.61.
 
 This optional connector is adapted from the local `Codex Mobile Bridge` Python
-version 2.0.3 plus the Pi Web standalone WSL adapter snapshot. That source directory had no Git metadata when inspected, so
+version 2.0.3 plus the Agent Web Plus standalone WSL adapter snapshot. That source directory had no Git metadata when inspected, so
 there is no source commit to record.
 
 ## Source layout and copied resources
@@ -70,7 +70,7 @@ allowed origins, CSRF tokens, project keys, native path validation, and session
 event routes remain authoritative. There is no alternate login or permission
 mode in this connector.
 
-Pi Web adapter modifications include lazy runtime startup, API-only routing, strict configured-project workspace/catalog APIs, stable client request identity, and atomic automatic queue selection. Relative imports are included in the source closure; no browser assets are served.
+Agent Web Plus adapter modifications include lazy runtime startup, API-only routing, strict configured-project workspace/catalog APIs, stable client request identity, and atomic automatic queue selection. Relative imports are included in the source closure; no browser assets are served.
 
 ## Windows attachment readability and submission phases
 

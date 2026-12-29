@@ -606,7 +606,7 @@ export async function executePiWebRestartWithProbe(
       <h3 class="pi-enh-probe-title">${instanceInfo.displayName} 重启中…</h3>
       <p class="pi-enh-probe-desc">${instanceInfo.type === "container"
         ? `正在通过群晖宿主机管理服务重启容器 ${instanceInfo.containerName}。确认容器服务恢复后才会更新状态。`
-        : `正在通过此电脑的本地桥接服务重启 Windows Pi Web。确认本机服务恢复后才会更新状态。`}</p>
+        : `正在通过此电脑的本地桥接服务重启 Windows Agent Web Plus。确认本机服务恢复后才会更新状态。`}</p>
       <div class="pi-enh-probe-status">📡 正在向管理桥接服务发送重启信号…</div>
       <div class="pi-enh-probe-actions" style="margin-top: 10px; display: flex; gap: 8px;">
         <button type="button" class="pi-enh-restart-btn-cancel pi-enh-probe-close-btn" style="font-size: 11px; padding: 5px 12px;">关闭遮罩</button>
@@ -697,7 +697,7 @@ export async function executePiWebRestartWithProbe(
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.warn("[Pi Enh] Synology Pi Web restart bridge failed:", err);
+      console.warn("[Pi Enh] Synology Agent Web Plus restart bridge failed:", err);
       if (titleEl) titleEl.textContent = "重启未执行";
       if (statusEl) {
         statusEl.style.color = "var(--pi-enh-probe-error-color, #b91c1c)";
@@ -723,7 +723,7 @@ export async function executePiWebRestartWithProbe(
         beforeStatus?.service !== "pi-local-bridge" ||
         typeof beforeStatus.running !== "boolean"
       ) {
-        throw new Error("Windows 桥接服务未返回有效的 Pi Web 状态");
+        throw new Error("Windows 桥接服务未返回有效的 Agent Web Plus 状态");
       }
       initialPiWebRunning = beforeStatus.running;
 
@@ -745,7 +745,7 @@ export async function executePiWebRestartWithProbe(
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.warn("[Pi Enh] Windows Pi Web restart bridge failed:", err);
+      console.warn("[Pi Enh] Windows Agent Web Plus restart bridge failed:", err);
       if (titleEl) titleEl.textContent = "重启未执行";
       if (statusEl) {
         statusEl.style.color = "var(--pi-enh-probe-error-color, #b91c1c)";
@@ -847,17 +847,17 @@ export async function executePiWebRestartWithProbe(
         if (!checkStatus.running) {
           sawServerDown = true;
           if (statusEl) {
-            statusEl.textContent = `📡 Windows Pi Web 已停止，等待重新启动 (${attempts}/${maxAttempts})…`;
+            statusEl.textContent = `📡 Windows Agent Web Plus 已停止，等待重新启动 (${attempts}/${maxAttempts})…`;
           }
         } else if (sawServerDown) {
           probeStopped = true;
           if (probeInterval) clearInterval(probeInterval);
-          if (titleEl) titleEl.textContent = "Windows Pi Web 已恢复";
+          if (titleEl) titleEl.textContent = "Windows Agent Web Plus 已恢复";
           if (statusEl) {
             statusEl.style.color = "var(--pi-enh-probe-success-color, #15803d)";
             statusEl.style.borderColor = "rgba(74, 222, 128, 0.3)";
             statusEl.style.background = "rgba(74, 222, 128, 0.1)";
-            statusEl.textContent = "🎉 Windows Pi Web 已恢复！正在打开本机服务…";
+            statusEl.textContent = "🎉 Windows Agent Web Plus 已恢复！正在打开本机服务…";
           }
           const spinner = modal.querySelector<HTMLElement>(".pi-enh-probe-spinner");
           if (spinner) {

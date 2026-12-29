@@ -3,6 +3,47 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.53.41] - 2026-12-29
+
+### Fixed
+- **Codex 引擎输入框模型胶囊名称被截断修复**：Codex 共享 Pi 模型列表的显示名形如 `Deepseek-V4.1-Flash (x0.00) · workbuddy2api`，此前 `composerModelLabel` 仅剥离尾部括号，中间的倍率括号与 provider 后缀导致按钮在 220px 宽度内被截断成 `(x0.00) · ...`；现先剥离尾部 ` · provider` 后缀并清理名称中的括号元数据，按钮仅显示简洁模型名（下拉列表仍保留完整名称以区分渠道）。
+
+## [1.53.40] - 2026-12-29
+
+### Fixed
+- **模型选择器“加载模型…”长时间等待修复**：`loadPiModelsForCwd` 不再为列出模型而调用 `createAgentSessionServices`（该路径会初始化完整资源加载器并加载扩展/MCP，单个 MCP 连接超时即可阻塞 3~5 秒）；改为仅创建 `ModelRuntime` 与 `SettingsManager` 读取模型目录与 enabledModels，并显式刷新模型目录后释放运行时。模型目录加载由约 3.2~4.9 秒降至约 40~90 毫秒，模型列表与启用范围保持不变。
+
+## [1.53.39] - 2026-12-29
+
+### Fixed
+- **批量删除单个损坏会话不再拖垮整批**：seal worker 改为按顶层会话（含级联子会话）分组原子封存，单个会话出现 malformed JSON / 截断行 / 不完整 ingestion 时只让该组失败并回执具体原因，同批其他正常会话继续完成删除；同时隔离组内失败会完整回滚账本 state/events，避免坏文件污染用量账本。
+- **批量删除卡顿与界面锁死修复**：seal worker 超时由固定 30 秒改为按待删除文件总体积动态放宽（20MB/s 追加，上限 10 分钟），避免大型历史会话批量封存被误杀；删除任务日志改为按 32 帧/100ms 批量 fsync，显著降低大批量删除期间主线程同步落盘阻塞；批量删除进行中允许退出多选并正常点击打开会话，不再全量禁用列表交互。
+
+## [1.53.38] - 2026-12-28
+
+### Fixed
+- **修复行内引用后输入框光标左偏压字及引用后空格被镜像层吞没的问题**：移除 `.awp-inline-quote-mirror-token` 的 `font-weight: 450` 字重加粗覆盖，改为严格继承底层 `<textarea>` 的 `font`/`font-weight`/`letter-spacing`/`word-spacing`，消除可变字体（如 `MiSans VF`、`Inter`）在镜像层比透明 `<textarea>` 宽 5~7px 导致点击「引用」后末尾空格视觉消失、继续输入正文时光标向左偏移压在最后一个字符（如句号 `。`）上的问题。
+- **完善引用镜像层排版同步与点击原子边界保护**：`ChatInput` 的 `syncMirror` 补齐 `font-variation-settings`、`font-kerning`、`font-feature-settings`、`word-spacing` 等字形度量同步及 `clientWidth`（扣减纵向滚动条宽度）与末尾换行符 `\u200b` 高度对齐；`NativeQuoteAnnotations` 在 `setSelectionRange` 后同步刷新 `composerSelectionMemory`，并在点击/轻触行内引用片段内部时自动将折叠光标吸附至引用末尾空格之后，避免移动端点击输入框误拆蓝色引用片段。
+
+## [1.53.37] - 2026-12-28
+
+### Added
+- 新增持久化 LSP / 静态检查工具链管理器（lib/lsp-toolchain.ts）与 /api/lsp-policy 工具链探测及一键安装接口，支持将 typescript-language-server（含 TypeScript 运行时）与 Ruff（SHA-256 校验）持久化安装至 <agentDir>/bin 与 <agentDir>/lsp-tools，主容器与 Durable 侧车共享且重建容器不丢失。
+- 打通 lib/lsp-auto-policy.ts 的 defaultCommandExists 对 <agentDir>/bin 持久化目录的优先检索，升级 scripts/sync-lsp-extension-policy.mjs 自动向 pi-lsp-extension（lsp-core.ts、formatter-core.ts、analyzer-core.ts）注入 <agentDir>/bin 搜索路径与子进程 PATH，并修复 lsp.ts 在 agent_end 及 Odoo 降级模式下吞掉 Ruff 格式化与静态诊断反馈的问题。
+- 优化「设置 → 常规 → LSP 智能启停与错误自学习」面板（components/settings/LspPolicySection.tsx），新增持久化检查引擎就绪状态、版本号、一键安装/重装与 Odoo Ruff 激活状态徽章，按钮组等高水平对齐并适配桌面/平板/手机端响应式布局。
+
+## [1.53.36] - 2026-12-27
+
+### Fixed
+- **长用户消息展开后不再溢出覆盖下方会话**：`components/message/UserMessageBubble.css` 为展开态用户气泡增加 `max-height: min(75vh, 600px)` 与内部纵向滚动，并显式渲染细滚动条；`app/enhancements.css` 移除会误伤新气泡的移动端 `max-height` 强制规则，长消息展开后可在气泡内滚动查看，不再与下方助手消息重叠。
+
+## [1.53.35] - 2026-12-27
+
+### Changed
+- **独立品牌化落地**：项目包名统一为 `agent-web-plus`，CLI 保留 `agent-web`；包内可见文案、组件名（`AgentWebBrand`）、图标、静态资源路径（`/agent-web-assets`）、增强脚本与加载器、日志前缀、Basic Auth 域及 README/docs/demo 全部切换为 Agent Web Plus，不再显示原分叉品牌字样。
+- **环境变量新命名**：新增 `AGENT_WEB_*` 环境变量并在启动时桥接到旧 `PI_WEB_*` 读取；设置页与 i18n 文案显示 `AGENT_WEB_PASSWORD` / `AGENT_WEB_DISABLE_MCP`，MCP 密码引用检测与子进程环境清洗同时兼容旧 `PI_WEB_PASSWORD` / `PI_WEB_DISABLE_MCP`。
+- **依赖声明对齐**：Pi SDK 依赖声明由 1.10.0 对齐到实际运行环境 1.12.0（`@earendil-works/pi-coding-agent`、`pi-agent-core`、`pi-ai`、`pi-mcp`、`pi-durable`、`pi-codemode`），并同步 `package-lock.json`。
+
 ## [1.53.34] - 2026-12-27
 
 ### Fixed
@@ -166,7 +207,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   - `lib/runtime-self-updater.ts` 放宽 `inspectAwpRuntimeLayout` 的 `sdkCanUpgrade` 判定：打包发行版（如 Windows npm 全局安装）只要安装目录可写且 `node_modules/@earendil-works` 中存在 Pi 核心依赖，即允许原地升级，不再被“预编译发行版随主版本统一打包升级”拦截。
   - 打包版升级跳过 `npm run build`（无源码树，运行时通过 `serverExternalPackages` 与 durable worker 从 `node_modules` 加载新版依赖），无 `package-lock.json` 时自动追加 `--no-package-lock`。
   - 修复 Windows 上 `execFile("npm.cmd")` 抛 `spawn EINVAL`：统一通过 `cmd.exe /d /s /c npm ...` 调用 npm。
-  - 升级完成后在 Windows 打包版自动安排 detached 重启（等待旧进程退出并释放端口后，以原端口/主机参数重新拉起 `bin/pi-web.js`），返回 `restarting: true`，前端自动轮询健康检查并刷新页面生效。
+  - 升级完成后在 Windows 打包版自动安排 detached 重启（等待旧进程退出并释放端口后，以原端口/主机参数重新拉起 `bin/agent-web.js`），返回 `restarting: true`，前端自动轮询健康检查并刷新页面生效。
   - `components/NewSessionBrandHeader.tsx` 使用 `/api/pi-update` 返回的运行时 `installedVersion` 显示 Pi 当前版本，升级后版本号即时更新，不再停留在构建时注入的旧版本。
 
 ## [1.53.12] - 2026-12-22
@@ -337,7 +378,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Fixed
 - **修复部署后频繁弹出 `Loading chunk ... failed` 白屏/报错框**：将既有 `lib/chunk-load-recovery.ts`（`isChunkLoadError` + 15 秒 `sessionStorage` 冷却防循环保护）接入 `app/error.tsx`、新增 `app/global-error.tsx` 与 `components/ChunkLoadRecoveryListener.tsx`（挂载于 `app/layout.tsx`），在渲染边界、根布局与动态 `import()` 失败时自动单次刷新加载新版本，并在冷却期内展示友好提示。
 - **修复会话导航（ChatMinimap）在单轮/已加载完成会话上显示「加载失败，点击重试」**：`hooks/useNavigationIndex.ts` 对普通 Pi 会话直接跳过服务端 `/navigation` 探测（消除无效请求与瞬断误报），对 `codex:`/`acp:` 增加 `cache: "no-store"` 与 1 次瞬断自动重试；`ChatMinimap.tsx` 在 `!historyState.hasEarlierMessages` 时自动清除陈旧 `loadError` 并在 `res === false` 前复核真实分页状态。
-- **消除 `/mcp reload` 弹出「Pi Web 增强自检失败；请查看守护日志」**：外部 `pi-web-enhancement-guardian.cjs`（Windows 与群晖双端同步）新增 `/app` 路径识别并适配 `retired: true && runtimeMode: "native-ts"`（不再要求已退役的 `/pi-web-enhancements.js`）；同步 Windows `pi-web-enhancement-self-heal.ts` 为静默诊断模式。
+- **消除 `/mcp reload` 弹出「Agent Web Plus 增强自检失败；请查看守护日志」**：外部 `agent-web-enhancement-guardian.cjs`（Windows 与群晖双端同步）新增 `/app` 路径识别并适配 `retired: true && runtimeMode: "native-ts"`（不再要求已退役的 `/agent-web-enhancements.js`）；同步 Windows `agent-web-enhancement-self-heal.ts` 为静默诊断模式。
 
 ## [1.52.39] - 2026-12-21
 
@@ -488,7 +529,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [1.52.24] - 2026-12-21
 
 ### Changed
-- **会话打开更快（整合上游 Pi Web v0.23.0 性能改进）**：
+- **会话打开更快（整合上游 Agent Web Plus v0.23.0 性能改进）**：
   - 打开已缓存但落后于会话最新活动的会话时，先以 `force` 重读最新窗口并替换缓存，再切换并只渲染一次最新消息，避免先渲染旧窗口、再因强制读取结果二次渲染；重读沿用原有 200ms 等待上限，慢或失败时仍直接打开旧缓存。
   - 启动或注册实时会话时立即释放同一会话文件的只读预览 SessionManager 缓存，避免只读预览与可写会话副本并存占用内存，同时保留其他会话缓存与在途读者快照。
 
@@ -684,7 +725,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 - P0 移除 app/error.tsx 自动 reload 与「应用版本已更新」全屏弹窗，改为极简内联重试/手动刷新兜底
-- public/sw.js activate 保留最近 2 代 pi-web-static-* 缓存，cacheFirst 仅缓存 HTTP 200 basic 响应
+- public/sw.js activate 保留最近 2 代 agent-web-static-* 缓存，cacheFirst 仅缓存 HTTP 200 basic 响应
 - lib/prompt-delivery.ts 支持按需回收超时 (>10m) 且无存活 owner 的普通 accepted 历史回执（默认保守关闭）
 - lib/execution-engines/acp-engine.ts 在提前 end_turn 暂停 followUp 自动出队时向前端发送可见通知并刷新队列状态
 - 修复 5 条过期/失配历史单测，保持真实行为覆盖且不删测试
@@ -777,7 +818,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 - 任务与协作弹层、`/swarm` 命令与协作看板入口统一改为打开右侧面板工作标签；切换会话时保留已打开的工作标签。
-- 侧栏隐藏 Swarm 后台 Worker 会话（`relation.kind = "swarm_worker"`）：新 Worker 会话写入 `pi-web:swarm-worker` 元数据，旧 Worker 会话按 `parentSession` 与 Swarm 任务提示前缀自动识别；同步排除未读统计、完成通知与父会话删除级联。
+- 侧栏隐藏 Swarm 后台 Worker 会话（`relation.kind = "swarm_worker"`）：新 Worker 会话写入 `agent-web:swarm-worker` 元数据，旧 Worker 会话按 `parentSession` 与 Swarm 任务提示前缀自动识别；同步排除未读统计、完成通知与父会话删除级联。
 - 将“发起并行协作”改为幂等请求序号，可重复从顶栏 / 任务列表重新打开新建表单而不丢失已有看板状态。
 
 ## [1.51.66] - 2026-12-20
@@ -1900,8 +1941,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Removed & Improved
 - **Phase 1 双轨清债与减重（净删 36 个文件、净删 6,492 行代码）**：
-  - **旧增强占位与构建脚手架彻底退场**：删除已退役的 `enhancements/modules/01..08.js`、`enhancements/pi-web-enhancements.js`、`public/pi-web-enhancements.js`、`public/pi-web-enhancement-loader.js`、`freeze-budget.json`、旧构建/冻结脚本及 13 个孤立单测；收敛为轻量 `scripts/build-static-assets.cjs`（仅保留图标雪碧图、设置目录生成及 `xlsx-engine`/`usage-panel` 构建哈希）与极简 `enhancements/modules/manifest.json`。
-  - **消除启动/强刷 404 隐患**：移除 `lib/native-app-maintenance.ts`、`lib/native-settings-panels-engine.ts`、`public/offline.html`、`public/clean-cache.html` 对已删 `/pi-web-enhancements.js` 与 `/pi-web-enhancement-loader.js` 的预抓和探测请求。
+  - **旧增强占位与构建脚手架彻底退场**：删除已退役的 `enhancements/modules/01..08.js`、`enhancements/agent-web-enhancements.js`、`public/agent-web-enhancements.js`、`public/agent-web-enhancement-loader.js`、`freeze-budget.json`、旧构建/冻结脚本及 13 个孤立单测；收敛为轻量 `scripts/build-static-assets.cjs`（仅保留图标雪碧图、设置目录生成及 `xlsx-engine`/`usage-panel` 构建哈希）与极简 `enhancements/modules/manifest.json`。
+  - **消除启动/强刷 404 隐患**：移除 `lib/native-app-maintenance.ts`、`lib/native-settings-panels-engine.ts`、`public/offline.html`、`public/clean-cache.html` 对已删 `/agent-web-enhancements.js` 与 `/agent-web-enhancement-loader.js` 的预抓和探测请求。
   - **旧图片编辑器退场与 Composer/Chat 死监听器清理**：删除 `enhancements/assets/image-editor.js`（1,822 行）与旧构建产物，历史图片与标注 100% 收口至原生 `NativeReadonlyImageGallery` + `NativeImageAnnotationEditor`；移除 `lib/enhancements-runtime/composer-and-chat.ts` 中 `initChatObserver`、`initSidebarObserverController` 两个冗余 `MutationObserver`、400ms 秒表轮询、`ALL_SYNC_STEPS` 死 DOM 扫描及无用 `window.__PI_ENH_*` 死桩，并将 `.markdown-body ol` 规则迁入 `app/composer.css`。
   - **内核注册表/生命周期/UI 引擎精简**：删除 `registry-and-sidebar.ts`、`core-lifecycle.ts`、`native-core-ui-engine.ts`、`index.ts` 中已被原生接管的旧通知扫描、全局 Escape 监听、死内核健康状态与 1500ms 更新定时器，确保 `settings-bridge.ts` 直接读取原生插件目录。
 ## [1.38.0] - 2026-12-10
@@ -2159,8 +2200,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 - **彻底修复已删除会话以「待核实的提交 / 未生成服务端会话」复活的 P0 生命周期缺陷（`lib/prompt-submissions.ts`、`lib/session-deletion-audit.ts`、`lib/session-catalog-client.ts`、`hooks/usePendingSubmissionRecovery.ts`、`hooks/useAppShellSessionLists.ts`、`components/AppShellSidebar.tsx`、`components/PendingSessionRecoveryCard.tsx`、`app/api/sessions/[id]/route.ts`、`app/api/sessions/batch-delete/route.ts`、`app/api/agent/[id]/route.ts` 等）**：
-  - 修复 `reconcileObservedPromptSubmission` 与 `usePendingSubmissionRecovery` 验证会话落盘后未及时释放 `pi-web-prompt-submissions-v1` IndexedDB 记录的问题。
-  - 删除与批量删除接口统一返回级联删除后的完整 `deletedSessionIds` 并清理 `state/prompt-deliveries-v1/<sha256(sid)>`，配合服务端删除 tombstone（`410 { code: "session_deleted" }`）与 `BroadcastChannel("pi-web:prompt-submissions-v1")` 跨标签同步，阻断多标签/平板/重连后的本地僵尸恢复。
+  - 修复 `reconcileObservedPromptSubmission` 与 `usePendingSubmissionRecovery` 验证会话落盘后未及时释放 `agent-web-prompt-submissions-v1` IndexedDB 记录的问题。
+  - 删除与批量删除接口统一返回级联删除后的完整 `deletedSessionIds` 并清理 `state/prompt-deliveries-v1/<sha256(sid)>`，配合服务端删除 tombstone（`410 { code: "session_deleted" }`）与 `BroadcastChannel("agent-web:prompt-submissions-v1")` 跨标签同步，阻断多标签/平板/重连后的本地僵尸恢复。
   - 修复 `AppShellSidebar` 中 Codex 会话列表未绑定 `onSessionDeleted`、纯黑主题下恢复卡片文案对比度不足及容器滚动边界问题。
 - **修复聊天流、后台压缩竞态与草稿完整性缺陷（`lib/rpc/AgentSessionWrapper.ts`、`lib/rpc/rpc-command-handler.ts`、`hooks/useAgentSession.ts`、`hooks/useSessionReconciliation.ts`、`components/NativeLiveStopwatch.tsx`、`components/composer/ComposerQueue.tsx`、`lib/draft-store.ts` 等）**：
   - 在 `prompt`/`bash`/`compact`/`fork`/`clone` 前等待 `abortBackgroundCompaction()` 完成，避免后台压缩并发冲突。
@@ -2195,7 +2236,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   - 新增线性扫描器 `splitInlineThinkingText` 与 `expandInlineThinkingBlocks`，自动识别助手公开 `text` 块中混入的 `<thinking>...</thinking>` 和 `<think>...</think>` 段落（含流式输出中的未闭合前导思考段），保留代码块与行内反引号中的字面标签不被误拆，并将提取出的思考内容归入进程分组折叠为「思考记录」。
   - `AssistantMessageView` 使用 `${entryId ?? "stream"}-${originalIndex}-${subIndex}` 隔离同源拆分块的 React Key 与耗时计时缓存，确保复制消息、`get_last_assistant_text` 与最终回答摘要只包含干净的公开正文，同时同步过滤仅含空格（`" "`）的占位思考块。
 - **上下文回传思考泄露清洗扩展（`lib/thinking-leak-sanitizer.ts`、`lib/rpc-manager.ts`、`lib/subagent-runtime.ts`）**：
-  - 新增内置隐藏扩展 `pi-web-thinking-leak-sanitizer`，在 `context` 钩子阶段仅对存在正文泄露标签的助手历史消息做原地重归类，将 `<thinking>`/`<think>` 转回带 `thinkingSignature` 的结构化 `thinking` 块并清除空白占位块，干净会话零改写以保持提示词缓存，切断多轮工具调用中的上下文模仿链。
+  - 新增内置隐藏扩展 `agent-web-thinking-leak-sanitizer`，在 `context` 钩子阶段仅对存在正文泄露标签的助手历史消息做原地重归类，将 `<thinking>`/`<think>` 转回带 `thinkingSignature` 的结构化 `thinking` 块并清除空白占位块，干净会话零改写以保持提示词缓存，切断多轮工具调用中的上下文模仿链。
 
 ## [1.32.4] - 2026-12-07
 
@@ -2254,7 +2295,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed & Improved
 - **彻底解决侧边栏遗留「待核实的提交」会话无法点击、无法删除的问题（`lib/prompt-submissions.ts`、`components/PendingDiscardButton.tsx`、`components/SessionSidebar.tsx`、`components/SavedPromptMenu.tsx`、`components/chat-window/PendingSessionRecoveryCard.tsx`、`components/AppShell.tsx`）**：
-  - 新增显式人工移除能力 `discardPromptSubmission` 与 `discardPromptSubmissionsForSession`：无论 Pi 还是 Codex（含缺失 `clientAttemptId` 的旧版异常记录），确认移除后均会立即从内存、IndexedDB（`pi-web-prompt-submissions-v1`）与 `sessionStorage` 兜底副本中彻底清除，且刷新后不会再被服务端快照复活；同时保持自动回执核对 `releasePromptSubmission` 原有安全护栏不变。
+  - 新增显式人工移除能力 `discardPromptSubmission` 与 `discardPromptSubmissionsForSession`：无论 Pi 还是 Codex（含缺失 `clientAttemptId` 的旧版异常记录），确认移除后均会立即从内存、IndexedDB（`agent-web-prompt-submissions-v1`）与 `sessionStorage` 兜底副本中彻底清除，且刷新后不会再被服务端快照复活；同时保持自动回执核对 `releasePromptSubmission` 原有安全护栏不变。
   - 在「待核实的提交」行右侧提供极简两步原地确认移除按钮（`.is-confirming`「确认移除」，支持点外重置、`Escape` 仅取消确认与 4.5s 自动复位，零弹窗干扰），并在 `SavedPromptMenu` 每条「已保留消息」旁同步补充「移除 / 确认移除」按钮。
   - 解除非 `new:` 草稿阶段的 `submissionPending` 会话行点击限制（保留右键磁盘菜单屏蔽契约与零 404 悬停预取）：点击「待核实的提交」后直接在主视图展示极简 `PendingSessionRecoveryCard`，可展开原文、一键复制、核对回执状态、下载保留图片，或直接移除该记录并回到正常新建会话状态。
 
@@ -2322,7 +2363,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed & Improved
 - **桌面端底部输入框与消息内容区严格对齐（`components/ChatInput.tsx`、`components/ChatWindow.tsx`、`components/ComposerQueue.css`、`app/composer.css`）**：取消桌面端 `+ 96px` 越界加宽，同步消费包含 minimap 导览轨道与经典滚动条槽位在内的 `columnEndInset` 与 `16px` 水平内边距，使消息气泡与底部输入框（含上方队列与新会话上下文胶囊）左右边缘在桌面端像素级对齐。
-- **修复暗黑单色主题 `提交` 按钮白底白字 + 新增顶栏 Git 交付显隐开关（`components/GitDeliveryPanel.tsx`、`lib/topbar-git-state.ts`、`components/app-shell/useAppShellLayoutAndPanels.ts`、`components/app-shell/AppShellTopBar.tsx`、`components/app-shell/AppShellModals.tsx`、`components/SettingsPanel.tsx`）**：将 3 处 `background: var(--accent)` 按钮前景色由硬编码 `#fff` 修正为 `var(--accent-contrast)` 并提亮下拉箭头；同时在「设置 › 常规」新增默认关闭的「顶栏显示 Git 交付（分支 / Diff / 提交）」开关（`pi-web:topbar-git:visible`），保持默认顶栏清爽并保留侧边栏 Git 与 Swarm Diff 审阅能力。
+- **修复暗黑单色主题 `提交` 按钮白底白字 + 新增顶栏 Git 交付显隐开关（`components/GitDeliveryPanel.tsx`、`lib/topbar-git-state.ts`、`components/app-shell/useAppShellLayoutAndPanels.ts`、`components/app-shell/AppShellTopBar.tsx`、`components/app-shell/AppShellModals.tsx`、`components/SettingsPanel.tsx`）**：将 3 处 `background: var(--accent)` 按钮前景色由硬编码 `#fff` 修正为 `var(--accent-contrast)` 并提亮下拉箭头；同时在「设置 › 常规」新增默认关闭的「顶栏显示 Git 交付（分支 / Diff / 提交）」开关（`agent-web:topbar-git:visible`），保持默认顶栏清爽并保留侧边栏 Git 与 Swarm Diff 审阅能力。
 - **模型友好显示名 SSR 首屏注水消除刷新闪烁（`lib/models-cache.ts`、`lib/model-names-bootstrap.ts`、`lib/sidebar-bootstrap.ts`、`app/page.tsx`、`hooks/use-agent-session/useSessionModelsAndTools.ts`、`components/chat-input/useChatInputUndoAndEffects.ts`）**：通过 `readBootstrapModelNames` 在 `app/page.tsx` SSR 首屏阶段直读 `models.json` 与暖缓存并通过 `ShellBootSnapshot.initialModelNames` 透传给会话 Hook，结合客户端 `pi-awp-model-names-v1` 与 `provider:modelId` 键拆分回退，使消息头与底部模型选择器首帧即显示友好名称（如 `Deepseek-V4.1-Flash (x0.00)`），告别刷新瞬间闪烁原始 slug。
 - **免费模型回合摘要去噪 & 测试同步（`components/NativeTurnUsage.tsx`、`tests/v131-3-chat-polish.test.mjs`、`tests/v131-3-chat-polish.pw.mjs`、`tests/v130-16-*`、`tests/v130-18-*`、`tests/v130-20-*`、`tests/v130-9-*`）**：0 费用回合不再展示 `$0.0000` 尾缀，补充单测与 Playwright 视觉/对比度回归测试并同步 `pw-tier-manifest.json`（82 项）。
 
@@ -2378,7 +2419,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Fixed & Improved
 - **右侧会话导航自适应收缩、队列避让优先与内部滚动（`components/ChatMinimap.tsx`、`components/ChatMinimap.module.css`）**：对话轮次较少时右侧导航栏不再僵硬拉伸铺满全屏高度，而是仅按已加载节点实际所需高度收缩并圆角收尾；最大底部严格限定在输入框上方，且当输入框上方出现排队队列时优先为队列让路、进一步向上退让留白；轮次过多超出可用高度时，支持通过鼠标滚轮与触屏竖向拖动顺畅上下滚动浏览。
 - **输入框加宽对齐与“继续”图标化精简（`components/ChatInput.tsx`、`app/composer.css`、`components/ComposerQueue.css`）**：移除输入框外层对右侧迷你栏的冗余 `36px` 额外内缩、改为更紧凑对称的左右留白并放宽桌面端最大宽度（同步对齐上方队列容器），带来接近 Antigravity 的舒展输入空间；去掉空闲恢复按钮上的“继续”两字，改为 `24×24px` 极简圆形向上箭头图标，点击仍保持原有一键发送“继续”功能。
-- **修复子 Agent 面板陈旧“运行中”误显示 Bug（`lib/subagent-session-snapshot.ts`、`lib/session-list.ts`、`lib/subagent-runtime.ts`、`lib/rpc/rpc-session-queries.ts`、`app/api/sessions/[id]/route.ts`）**：历史子会话若因进程重启或异常中断未写入终态 `pi-web:subagent-result`、磁盘残留 `status: "running"` / `"queued"`，现在会在会话列表汇总、RPC 会话读取、子 Agent 详情查询与单会话接口统一与内存活跃运行态对账，无活跃执行实例时自动纠正为 `interrupted`（“已中断”）而非永久卡在“运行中”。
+- **修复子 Agent 面板陈旧“运行中”误显示 Bug（`lib/subagent-session-snapshot.ts`、`lib/session-list.ts`、`lib/subagent-runtime.ts`、`lib/rpc/rpc-session-queries.ts`、`app/api/sessions/[id]/route.ts`）**：历史子会话若因进程重启或异常中断未写入终态 `agent-web:subagent-result`、磁盘残留 `status: "running"` / `"queued"`，现在会在会话列表汇总、RPC 会话读取、子 Agent 详情查询与单会话接口统一与内存活跃运行态对账，无活跃执行实例时自动纠正为 `interrupted`（“已中断”）而非永久卡在“运行中”。
 - **单测与浏览器回归（`tests/v130-16-ui-and-subagent-fixes.test.mjs`、`tests/v130-16-minimap-composer.pw.mjs`）**：新增 4 项单元/契约测试及 Playwright 全流程浏览器验收（覆盖短对话导航贴合收缩、队列避让优先级、滚轮与 CDP 触摸滚动、宽输入框点击无字继续按钮发送及子 Agent 状态纠偏），并同步更新 `scripts/pw-tier-manifest.json`（75 项：`tier1` 17 / `tier2` 58 / `tier3` 0）与 `docs/testing/pw-inventory.md`。
 
 ## [1.30.15] - 2026-12-06
@@ -2439,7 +2480,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Frontend & API Performance
 - **Idle CPU & 1s Poll Storm Fix (`lib/native-plugin-registry-engine.ts`, `lib/native-session-cache-engine.ts`, `lib/native-project-status-engine.ts`, `lib/enhancements-runtime/registry-and-sidebar.ts`, `components/SessionSidebar.tsx`, `lib/native-chat-view/agent-update-and-media.ts`, `hooks/use-agent-session/useAgentLeaseAndVisibility.ts`)**:
   - Added coherent in-memory config and `isPluginEnabled` lookup caching + `Map` indices to `createPluginRegistryController`, eliminating ~530k redundant synchronous `localStorage.getItem` calls during 3.2s idle/render cycles.
-  - Filtered passive `extension_ui_request` status/widget events (`setStatus`, `setWidget`, `notify`) out of `requestProjectStatusRefresh` / priority preloads, added an 800ms refresh cooldown, removed the duplicate `pi-web-project-status` window listener, added `waitingSessions` shallow equality & `localStorage.setItem` JSON dedupe, fast-exited `tickLiveDuration` when idle/hidden, and cleaned up the leaked `online` listener.
+  - Filtered passive `extension_ui_request` status/widget events (`setStatus`, `setWidget`, `notify`) out of `requestProjectStatusRefresh` / priority preloads, added an 800ms refresh cooldown, removed the duplicate `agent-web-project-status` window listener, added `waitingSessions` shallow equality & `localStorage.setItem` JSON dedupe, fast-exited `tickLiveDuration` when idle/hidden, and cleaned up the leaked `online` listener.
 - **Session Switch `409 Conflict` & Duplicate Fetch Elimination (`components/chat-window/useChatWindowSwarmAndStats.ts`, `lib/session-view-prefetch.ts`, `hooks/useAgentSession.ts`, `hooks/use-agent-session/useSessionReconciliation.ts`)**:
   - Gated eager `agent:<sid>` swarm SSE subscription until session history loads (or session is running) to avoid premature live wrapper creation during disk reads, coalesced mount loads with in-flight `waitForInFlightSessionPrefetch`, and skipped initial empty-to-hydrated catalog reloads.
 - **Typing Recalc, Virtual Scroll & DOM Scan Optimization (`lib/enhancement-chat-bridge.ts`, `app/enhancements.css`, `components/ChatWindow.tsx`, `components/chat-window/ProcessDetailsGroup.tsx`, `components/chat-window/useChatWindowScrollAndHistory.ts`, `lib/native-chat-view/dom-mutation-classifier.ts`, `lib/enhancements-runtime/composer-and-chat.ts`)**:
@@ -2481,7 +2522,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Bug Fixes & Interaction Integrity
 - **Restore Sidebar Batch-Selection Mode (`lib/enhancements-runtime/composer-and-chat.ts`)**:
-  - Exported the missing `__PI_ENH_IS_SESSION_BATCH_MODE__`, `__PI_ENH_IS_SESSION_BATCH_BUSY__`, and `__PI_ENH_GET_SELECTED_BATCH_SESSION_IDS__` runtime bridge getters plus fallback `pi-web:session-batch-change` notification, unblocking the sidebar "批量选择会话" toggle and batch-delete completion checks.
+  - Exported the missing `__PI_ENH_IS_SESSION_BATCH_MODE__`, `__PI_ENH_IS_SESSION_BATCH_BUSY__`, and `__PI_ENH_GET_SELECTED_BATCH_SESSION_IDS__` runtime bridge getters plus fallback `agent-web:session-batch-change` notification, unblocking the sidebar "批量选择会话" toggle and batch-delete completion checks.
 - **Prevent Settings & Account Workbench Mid-Open Remount (`components/app-shell/AppShellModals.tsx`)**:
   - Standardized `SettingsPanelHost` and `AccountPermissionsModalHost` on a single preloaded module reference so async chunk preloading never swaps React component types or snaps active tabs back to `General`.
 - **Top-Bar Alignment, Unclipped Brand Label & Open WebUI Polish (`components/BranchNavigator.tsx`, `app/globals.css`, `AppShellTopBar.tsx`, `AppShellToolbar.tsx`, `app/settings.css`, `app/swarm.css`, `app/checkpoint-ui.css`)**:
@@ -2717,7 +2758,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### 新增与重构
 - **Swarm 协同闭环与预算护栏（`lib/swarm-planner.ts`、`lib/swarm-orchestrator.ts`、`components/SwarmPanel.tsx`、`app/api/durable/route.ts`）**：接入可信工作区 `AGENTS.md`/Skills 加载、Planner `45s` 超时回退、`800ms` 节流进度、面板实时会话跳转/快照回滚交互、`maxTotalCostUsd`/`maxTotalTokens` 预算校验，以及 `GET /api/durable?includeEntries=1`。
 - **Durable Swarm 原生工具与 SQLite 用量汇总（`lib/swarm-durable-tools-core.mjs`、`bin/awp-durable-worker.mjs`、`lib/tool-safety-policy.ts`）**：为 Durable Worker 注入 `awp-swarm-tools`（将 `swarm_read_board`/`swarm_post_message` 纳入只读白名单），并将看板状态变更与用量汇总回写 Swarm 编排器。
-- **整合上游 `pi-web` 精选功能（PlantUML、模型批量删除、Slash 参数补全、跨会话 `#` 引用）**：整合 PlantUML 按需渲染块（`#1741`）、模型管理批量多选删除（`#1831`）、`get_argument_completions` 参数补全链路（`#1829`），以及 `#` 跨会话搜索/拖拽/展开引用系统（`#1801`+`#1825`+`#1837`）。
+- **整合上游 `agent-web` 精选功能（PlantUML、模型批量删除、Slash 参数补全、跨会话 `#` 引用）**：整合 PlantUML 按需渲染块（`#1741`）、模型管理批量多选删除（`#1831`）、`get_argument_completions` 参数补全链路（`#1829`），以及 `#` 跨会话搜索/拖拽/展开引用系统（`#1801`+`#1825`+`#1837`）。
 - **核心编排拆分与增强层瘦身（`lib/swarm-usage.ts`、`lib/swarm-worker-executors.ts`、`lib/swarm-git-ops.ts`、`enhancements/modules/`）**：将 `lib/swarm-orchestrator.ts`（`5,434` 行）拆分为独立模块（主文件降至 `2,320` 行以内）；清理增强模块未用空壳并将 `freeze-budget.json` 预算收紧至 `1,769` 行。
 
 ## [1.18.0] - 2026-12-02
@@ -2834,7 +2875,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - **Unified multiplex real-time transport (`app/api/events/multiplex/route.ts`, `lib/client-event-mux.ts`)**: Added `terminal:<id>` channel hub with offset deduplication and batch-polling fallback, and migrated `hooks/useAgentSession.ts` and `components/TerminalPanel.tsx` onto `/api/events/multiplex` with `agent:<sessionId>` pending extension UI snapshot replay.
 
 ### Changed
-- **Enhancement core slimming & React DOM isolation (`enhancements/build-pi-web-enhancements.cjs`, `enhancements/lazy-assets.js`, `enhancements/modules/01..08`)**: Split the monolithic enhancement bundle into a lightweight core (`<= 160 KB` gzip) plus SHA-256 SRI lazy chunks (`settings-panel`, `secondary-ui`), tightened `scripts/check-client-budget.cjs` `enhancementGzipBytes` limit from `600000` to `220000`, and excluded React-owned panels/modals/overlays from enhancement MutationObservers and DOM sync sweeps.
+- **Enhancement core slimming & React DOM isolation (`enhancements/build-agent-web-enhancements.cjs`, `enhancements/lazy-assets.js`, `enhancements/modules/01..08`)**: Split the monolithic enhancement bundle into a lightweight core (`<= 160 KB` gzip) plus SHA-256 SRI lazy chunks (`settings-panel`, `secondary-ui`), tightened `scripts/check-client-budget.cjs` `enhancementGzipBytes` limit from `600000` to `220000`, and excluded React-owned panels/modals/overlays from enhancement MutationObservers and DOM sync sweeps.
 
 ## [1.8.0] - 2026-11-29
 
@@ -2849,7 +2890,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Added
 - **Unified SSE event multiplexing & sequence replay**: Added bounded ring-buffer sequence replay (`lib/event-sequence-buffer.ts`, `maxItems=1000`, `maxBytes=8 MiB` with gap detection), `GET /api/events/multiplex` (`browser-title`, `running`, `agent:<sessionId>` over one stream with `Last-Event-ID`/`afterSeq`, unified heartbeats, 50ms delta coalescing, backpressure, and graceful shutdown), plus client multiplexer (`lib/client-event-mux.ts`) with cross-tab `BroadcastChannel` leader election and seamless fallback in `lib/browser-title-subscription.ts`.
 - **Large diff chunking & streaming stability**: Added `lib/large-diff-chunks.ts` and wired incremental chunked expansion + `React.memo` boundaries in `components/MessageView.tsx`, along with async resize scroll-anchor compensation in `lib/chat-virtual-window.ts` and `components/ChatWindow.tsx`.
-- **Upstream `pi-web v0.20.0` parity & DebugPanel telemetry UI**: Ported `lib/codemode-workers.ts`, `lib/startup-issues.ts`, `lib/deferred-provider-models.ts`, `lib/stream-token-rate.ts`, and `lib/agent-strip-lock.ts`; optimized `components/ModelsConfig.tsx` with `useDeferredValue` + O(1) selection lookup; added localized (`en`/`zh-CN`/`zh-TW`) server telemetry cards (Event Loop latency/jank, RSS/Heap memory, temp storage cleanup) to `components/DebugPanel.tsx`.
+- **Upstream `agent-web v0.20.0` parity & DebugPanel telemetry UI**: Ported `lib/codemode-workers.ts`, `lib/startup-issues.ts`, `lib/deferred-provider-models.ts`, `lib/stream-token-rate.ts`, and `lib/agent-strip-lock.ts`; optimized `components/ModelsConfig.tsx` with `useDeferredValue` + O(1) selection lookup; added localized (`en`/`zh-CN`/`zh-TW`) server telemetry cards (Event Loop latency/jank, RSS/Heap memory, temp storage cleanup) to `components/DebugPanel.tsx`.
 - **`/durable` long-running journal foundation & architecture ADR**: Added atomic cross-restart run journal (`lib/durable-run-journal.ts`) with fail-closed tool replay safety and 3-in-5m continuation circuit breaker, `/durable` slash command parser (`lib/durable-command.ts`) wired into `lib/rpc-manager.ts`, and ADR `docs/adr/001-pi-durable-and-swarm-architecture.md`.
 
 ### Changed
@@ -2890,12 +2931,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [1.7.2] - 2026-11-28
 
 ### Added
-- **Upstream `pi-web` v0.20.0 parity batch**: Ported global HTTP proxy settings UI (`/api/http-proxy`), built-in tools granularity toggles (`builtinTools` in `/api/tools/settings`), Pi 1.6.1+ transcript notices toggles (`/api/notices` and inline notice rendering), and the lazy-loaded read-only `DebugPanel` (`/api/agent/debug` with isolated `components/debug-messages.ts` i18n bundle).
+- **Upstream `agent-web` v0.20.0 parity batch**: Ported global HTTP proxy settings UI (`/api/http-proxy`), built-in tools granularity toggles (`builtinTools` in `/api/tools/settings`), Pi 1.6.1+ transcript notices toggles (`/api/notices` and inline notice rendering), and the lazy-loaded read-only `DebugPanel` (`/api/agent/debug` with isolated `components/debug-messages.ts` i18n bundle).
 
 ## [1.7.1] - 2026-11-28
 
 ### Added
-- Ported initial upstream `pi-web` v0.20.0 improvements and AWP compatibility polish on the `1.7.x` baseline.
+- Ported initial upstream `agent-web` v0.20.0 improvements and AWP compatibility polish on the `1.7.x` baseline.
 
 ## [1.7.0] - 2026-11-28
 

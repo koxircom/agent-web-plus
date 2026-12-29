@@ -16,6 +16,12 @@ import {
   type LspHookModeRecommendation,
   type LspWorkspaceOverride,
 } from "@/lib/lsp-auto-policy";
+import {
+  getLspToolchainStatus,
+  installLspToolchain,
+  syncInstalledPiLspExtension,
+  type LspToolchainInstallTarget,
+} from "@/lib/lsp-toolchain";
 
 export const dynamic = "force-dynamic";
 
@@ -73,10 +79,11 @@ function writeAgentLspHookMode(agentDir: string, hookMode: "agent_end" | "edit_w
   renameSync(tmpPath, settingsPath);
 }
 
-function buildSnapshot(cwd: string | null) {
+function buildSnapshot(cwd: string | null, forceRefreshToolchain = false) {
   const agentDir = resolvePolicyAgentDir();
   const policy = loadLspAutoPolicyStore(agentDir);
   const agentSettingsHookMode = readAgentLspHookMode(agentDir);
+  const toolchain = getLspToolchainStatus({ agentDir, forceRefresh: forceRefreshToolchain });
   const evaluation = cwd
     ? evaluateEffectiveLspDecision({
         cwd,
@@ -84,7 +91,7 @@ function buildSnapshot(cwd: string | null) {
         settingsHookMode: agentSettingsHookMode as LspHookModeRecommendation,
       })
     : null;
-  return { policy, evaluation, agentSettingsHookMode };
+  return { policy, evaluation, agentSettingsHookMode, toolchain };
 }
 
 export async function GET(request: Request) {
@@ -92,7 +99,8 @@ export async function GET(request: Request) {
   if (denied) return denied;
   const { searchParams } = new URL(request.url);
   const cwd = searchParams.get("cwd")?.trim() || null;
-  return NextResponse.json(buildSnapshot(cwd), { headers: NO_STORE });
+  const refresh = searchParams.get("refresh") === "1";
+  return NextResponse.json(buildSnapshot(cwd, refresh), { headers: NO_STORE });
 }
 
 export async function POST(request: Request) {
@@ -149,6 +157,22 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Invalid hookMode" }, { status: 400, headers: NO_STORE });
     }
     writeAgentLspHookMode(agentDir, mode);
+  } else if (action === "install_toolchain") {
+    const rawTarget = String(body.target || "recommended");
+    const allowedTargets = new Set<LspToolchainInstallTarget>(["recommended", "typescript-language-server", "ruff"]);
+    if (!allowedTargets.has(rawTarget as LspToolchainInstallTarget)) {
+      return NextResponse.json({ error: "Invalid toolchain target" }, { status: 400, headers: NO_STORE });
+    }
+    try {
+      await installLspToolchain(rawTarget as LspToolchainInstallTarget, { agentDir, awpRoot: process.cwd() });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return NextResponse.json({ error: msg }, { status: 502, headers: NO_STORE });
+    }
+    return NextResponse.json(buildSnapshot(cwd, true), { headers: NO_STORE });
+  } else if (action === "sync_extension") {
+    await syncInstalledPiLspExtension(agentDir, process.cwd());
+    return NextResponse.json(buildSnapshot(cwd, true), { headers: NO_STORE });
   } else {
     return NextResponse.json({ error: "Unsupported action" }, { status: 400, headers: NO_STORE });
   }

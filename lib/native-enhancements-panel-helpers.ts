@@ -768,7 +768,7 @@ export async function saveSubagentProfileOverride(
     deps.showToast?.(`子 Agent [${profileName}] 配置已保存`);
   } catch (error) {
     if (!control.isConnected || control.__piEnhSubagentModelState !== state) return;
-    console.warn(`[Pi Web Enhancements] 保存子 Agent ${profileName} 配置失败:`, error);
+    console.warn(`[Agent Web Plus Enhancements] 保存子 Agent ${profileName} 配置失败:`, error);
     state.savingProfiles.delete(profKey);
     modelSelect.value = prevModel || "";
     thinkingSelect.value = prevThinking || "";

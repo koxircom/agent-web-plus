@@ -54,7 +54,7 @@ export function appendConnectionDiagnostic(input: unknown): boolean {
     if (state.recent.size > 256) state.recent.delete(state.recent.keys().next().value!);
     return true;
   } catch {
-    if (!state.warned) { state.warned = true; console.warn("[pi-web] Connection diagnostic log could not be written; request handling continues."); }
+    if (!state.warned) { state.warned = true; console.warn("[agent-web] Connection diagnostic log could not be written; request handling continues."); }
     return false;
   }
 }

@@ -4,19 +4,19 @@
 
 # Release Checklist
 
-PI Web Plus releases are distributed exclusively through [`koxircom/pi-web-plus` GitHub Releases](https://github.com/koxircom/pi-web-plus/releases):
+PI Web Plus releases are distributed exclusively through [`koxircom/agent-web-plus` GitHub Releases](https://github.com/koxircom/agent-web-plus/releases):
 
-- GitHub Release tag: `v<version>` in `koxircom/pi-web-plus` (for example, `v1.3.8`)
-- Release tarball asset: `pi-web-plus-<version>.tgz` (for example, `pi-web-plus-1.3.8.tgz`)
+- GitHub Release tag: `v<version>` in `koxircom/agent-web-plus` (for example, `v1.3.8`)
+- Release tarball asset: `agent-web-plus-<version>.tgz` (for example, `agent-web-plus-1.3.8.tgz`)
 - Official install command (replace `<version>` when targeting another release):
   ```bash
-  npm install -g https://github.com/koxircom/pi-web-plus/releases/download/v1.3.8/pi-web-plus-1.3.8.tgz
+  npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.3.8/agent-web-plus-1.3.8.tgz
   ```
 
 > **Release Invariants**:
-> - `package.json` keeps `"name": "@agegr/pi-web"` (alongside `"piWebEdition": "koxir-standalone"` and `"standalone": true`) for internal runtime compatibility, but **never publish to or pull from the public npm registry**.
-> - **Web SDK `1.0.2` vs. Global Pi Agent CLI**: PI Web Plus `v1.3.8` unifies `@earendil-works/pi-*` Web dependencies at `1.0.2`; installing Pi Web does **not** automatically upgrade the global `pi` Agent CLI on the host.
-> - **Tarball excludes `node_modules/`**: `pi-web-plus-1.3.8.tgz` ships prebuilt `.next/`, `bin/`, and `public/` assets without `node_modules/`, requiring standard dependency installation (or verified offline `node_modules/` reuse).
+> - `package.json` keeps `"name": "agent-web-plus"` (alongside `"piWebEdition": "koxir-standalone"` and `"standalone": true`) for internal runtime compatibility, but **never publish to or pull from the public npm registry**.
+> - **Web SDK `1.0.2` vs. Global Pi Agent CLI**: PI Web Plus `v1.3.8` unifies `@earendil-works/pi-*` Web dependencies at `1.0.2`; installing Agent Web Plus does **not** automatically upgrade the global `pi` Agent CLI on the host.
+> - **Tarball excludes `node_modules/`**: `agent-web-plus-1.3.8.tgz` ships prebuilt `.next/`, `bin/`, and `public/` assets without `node_modules/`, requiring standard dependency installation (or verified offline `node_modules/` reuse).
 > - **Protect custom manifests, sessions, and ledgers**: Staging and instance upgrades must preserve instance-specific `public/pi-*-manifest.json`, session files (`~/.pi/agent/sessions/`), and usage ledgers (`pi-usage-ledger.json` / `~/.pi/agent/state/`).
 > - **Pushing `main` alone is not a release**: every release must complete all 5 steps below — preflight & version preparation, offline build + `npm pack` + tarball verification, clean install verification, GitHub Release asset upload + `Latest` verification, and running-instance synchronization.
 
@@ -41,8 +41,8 @@ Expected:
 
 - Node.js is `22.19.0` or newer (`>=22.19.0`).
 - `git status` is clean, or only contains the intentional version bump (`package.json` and `package-lock.json`, e.g. `1.3.8`).
-- `package.json` retains `"name": "@agegr/pi-web"`, `"piWebEdition": "koxir-standalone"`, and `"standalone": true`.
-- GitHub CLI is authenticated with write/release access to `koxircom/pi-web-plus`.
+- `package.json` retains `"name": "agent-web-plus"`, `"piWebEdition": "koxir-standalone"`, and `"standalone": true`.
+- GitHub CLI is authenticated with write/release access to `koxircom/agent-web-plus`.
 
 ## 2. Offline Build, `npm pack`, and Tarball Verification
 
@@ -52,32 +52,32 @@ Run the production build and pack the PI Web Plus tarball locally. Do not run `n
 VERSION=$(node -p "require('./package.json').version")
 npm run build
 PACK_FILE=$(npm pack)
-mv "$PACK_FILE" "pi-web-plus-${VERSION}.tgz"
-ls -lh "pi-web-plus-${VERSION}.tgz"
+mv "$PACK_FILE" "agent-web-plus-${VERSION}.tgz"
+ls -lh "agent-web-plus-${VERSION}.tgz"
 ```
 
 Inspect the archive to verify that required runtime files are included and development/cache artifacts are excluded:
 
 ```bash
-tar -ztvf "pi-web-plus-${VERSION}.tgz" | head -n 40
-tar -ztf "pi-web-plus-${VERSION}.tgz" | rg "^package/(bin/pi-web\.js|package\.json|\.next/BUILD_ID|public/)"
-! tar -ztf "pi-web-plus-${VERSION}.tgz" | rg "^package/\.next/(cache|dev)/|\.js\.map$"
+tar -ztvf "agent-web-plus-${VERSION}.tgz" | head -n 40
+tar -ztf "agent-web-plus-${VERSION}.tgz" | rg "^package/(bin/agent-web\.js|package\.json|\.next/BUILD_ID|public/)"
+! tar -ztf "agent-web-plus-${VERSION}.tgz" | rg "^package/\.next/(cache|dev)/|\.js\.map$"
 ```
 
 ## 3. Clean Install Verification
 
-Before tagging or uploading the release asset, verify that `pi-web-plus-${VERSION}.tgz` installs cleanly into an isolated prefix and that the `pi-web` CLI entrypoint works:
+Before tagging or uploading the release asset, verify that `agent-web-plus-${VERSION}.tgz` installs cleanly into an isolated prefix and that the `agent-web` CLI entrypoint works:
 
 ```bash
 TMP_PREFIX=$(mktemp -d)
-npm install -g --prefix "$TMP_PREFIX" "./pi-web-plus-${VERSION}.tgz"
-"$TMP_PREFIX/bin/pi-web" --help
+npm install -g --prefix "$TMP_PREFIX" "./agent-web-plus-${VERSION}.tgz"
+"$TMP_PREFIX/bin/agent-web" --help
 rm -rf "$TMP_PREFIX"
 ```
 
 ## 4. Commit, Tag, Upload GitHub Release Asset, and Verify `Latest`
 
-Commit the version bump (if not already committed), create the annotated `v<version>` tag, and push `main` and tags to `koxircom/pi-web-plus`:
+Commit the version bump (if not already committed), create the annotated `v<version>` tag, and push `main` and tags to `koxircom/agent-web-plus`:
 
 ```bash
 git diff -- package.json package-lock.json
@@ -94,12 +94,12 @@ git log --oneline --decorate "v<previous>..v${VERSION}"
 git diff --stat "v<previous>..v${VERSION}"
 ```
 
-Create the GitHub Release on `koxircom/pi-web-plus`, attach `pi-web-plus-${VERSION}.tgz`, and mark it as `Latest` (required because `/api/app-update` checks `releases/latest`):
+Create the GitHub Release on `koxircom/agent-web-plus`, attach `agent-web-plus-${VERSION}.tgz`, and mark it as `Latest` (required because `/api/app-update` checks `releases/latest`):
 
 ```bash
 gh release create "v${VERSION}" \
-  "./pi-web-plus-${VERSION}.tgz#pi-web-plus-${VERSION}.tgz" \
-  --repo koxircom/pi-web-plus \
+  "./agent-web-plus-${VERSION}.tgz#agent-web-plus-${VERSION}.tgz" \
+  --repo koxircom/agent-web-plus \
   --verify-tag \
   --latest \
   --title "v${VERSION}" \
@@ -110,29 +110,29 @@ Verify the published release metadata, asset URL, and `isLatest: true` status:
 
 ```bash
 gh release view "v${VERSION}" \
-  --repo koxircom/pi-web-plus \
+  --repo koxircom/agent-web-plus \
   --json tagName,isDraft,assets,url
-gh api repos/koxircom/pi-web-plus/releases/latest --jq '.tag_name'
+gh api repos/koxircom/agent-web-plus/releases/latest --jq '.tag_name'
 ```
 
 Expected:
 
 - `isDraft` is `false`, and the `/releases/latest` API returns `v${VERSION}`.
-- `assets` contains `pi-web-plus-${VERSION}.tgz` with download URL `https://github.com/koxircom/pi-web-plus/releases/download/v${VERSION}/pi-web-plus-${VERSION}.tgz`.
+- `assets` contains `agent-web-plus-${VERSION}.tgz` with download URL `https://github.com/koxircom/agent-web-plus/releases/download/v${VERSION}/agent-web-plus-${VERSION}.tgz`.
 
 ## 5. Synchronize Running Instances
 
-Pushing `main` or publishing a GitHub Release does **not** automatically update running Pi Web environments. After verifying the release asset and `Latest` status, upgrade target running instances from the official GitHub Release tarball (for example, `v1.3.8`):
+Pushing `main` or publishing a GitHub Release does **not** automatically update running Agent Web Plus environments. After verifying the release asset and `Latest` status, upgrade target running instances from the official GitHub Release tarball (for example, `v1.3.8`):
 
 ```bash
-npm install -g "https://github.com/koxircom/pi-web-plus/releases/download/v${VERSION}/pi-web-plus-${VERSION}.tgz"
+npm install -g "https://github.com/koxircom/agent-web-plus/releases/download/v${VERSION}/agent-web-plus-${VERSION}.tgz"
 ```
 
 After installation:
 
 - Verify the installed `package.json` reports `"version": "${VERSION}"`, `"piWebEdition": "koxir-standalone"`, and `"standalone": true`.
 - Restart or reload the target service following the environment's maintenance protocol and confirm `/login` (HTTP 200) and version status.
-- Remove the local temporary `pi-web-plus-${VERSION}.tgz` artifact from the working tree so `git status` remains clean.
+- Remove the local temporary `agent-web-plus-${VERSION}.tgz` artifact from the working tree so `git status` remains clean.
 
 
 ## 2026-10-14 主动质量门禁

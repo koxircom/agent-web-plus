@@ -27,7 +27,8 @@ import { PROJECT_SETTINGS_MAX_BYTES, readRegularFileText } from "./regular-file"
 // a local model server, not a feature of the session. Chat-only and subagent
 // sessions load none of them.
 
-export const MCP_DISABLE_VARIABLE = "PI_WEB_DISABLE_MCP";
+export const MCP_DISABLE_VARIABLE = "AGENT_WEB_DISABLE_MCP";
+export const LEGACY_MCP_DISABLE_VARIABLE = "PI_WEB_DISABLE_MCP";
 
 export type BuiltinFeatureStatus = { available: true } | { available: false; reason: string };
 
@@ -37,7 +38,8 @@ export type BuiltinFeatureStatus = { available: true } | { available: false; rea
  * be undone by spelling `yes` instead of `1`.
  */
 export function isMcpDisabledByOperator(environment: NodeJS.ProcessEnv = process.env): boolean {
-  const value = environment[MCP_DISABLE_VARIABLE]?.trim().toLowerCase();
+  const raw = environment[MCP_DISABLE_VARIABLE] ?? environment[LEGACY_MCP_DISABLE_VARIABLE];
+  const value = raw?.trim().toLowerCase();
   return value !== undefined && value !== "" && value !== "0" && value !== "false";
 }
 
@@ -134,7 +136,7 @@ const CODEMODE_SANDBOX_KEY: symbol = Symbol.for("pi-web.codemodeSandbox");
 export function checkCodemodeSandbox(): Promise<BuiltinFeatureStatus> {
   const store = globalThis as Record<symbol, Promise<BuiltinFeatureStatus> | undefined>;
   return store[CODEMODE_SANDBOX_KEY] ??= runCodemodeSelfTest().then((status) => {
-    if (!status.available) console.warn(`[pi-web] Code mode is off: ${status.reason}`);
+    if (!status.available) console.warn(`[agent-web] Code mode is off: ${status.reason}`);
     return status;
   });
 }
@@ -185,7 +187,7 @@ async function loadMcpRuntime(): Promise<McpRuntimeResult> {
   // The operator's switch is deliberate and needs no warning; a failed adapter does.
   if (!runtime.available && !isMcpDisabledByOperator() && store[MCP_WARNED_KEY] !== runtime.reason) {
     store[MCP_WARNED_KEY] = runtime.reason;
-    console.warn(`[pi-web] MCP is off: ${runtime.reason}`);
+    console.warn(`[agent-web] MCP is off: ${runtime.reason}`);
   }
   return runtime;
 }

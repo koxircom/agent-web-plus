@@ -1,4 +1,4 @@
-// The questionnaire as a pi TUI component: what the pi CLI shows, and what Pi Web shows in
+// The questionnaire as a pi TUI component: what the pi CLI shows, and what Agent Web Plus shows in
 // its extension panel when the web card cannot load.
 
 import type { Theme } from "@earendil-works/pi-coding-agent";

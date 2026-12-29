@@ -5,16 +5,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const root = path.resolve(__dirname, '../..');
-const { validateOptionalLoaderOwnership } = require('../build-pi-web-enhancements.cjs');
+const { validateOptionalLoaderOwnership } = require('../build-agent-web-enhancements.cjs');
 
 test('raw closure cannot replace the generated optional asset loader', () => {
   assert.doesNotThrow(() => validateOptionalLoaderOwnership('window.__PI_ENH_LOAD_OPTIONAL__("usage-panel")'));
   assert.throws(() => validateOptionalLoaderOwnership('root.__PI_ENH_LOAD_OPTIONAL__ = function () {}'), /可选组件加载器/);
-  assert.doesNotThrow(() => validateOptionalLoaderOwnership(fs.readFileSync(path.join(root, 'enhancements/pi-web-enhancements.js'), 'utf8')));
+  assert.doesNotThrow(() => validateOptionalLoaderOwnership(fs.readFileSync(path.join(root, 'enhancements/agent-web-enhancements.js'), 'utf8')));
 });
 
 test('native runtime owns optional asset loader and all generated optional assets match their integrity', () => {
-  const bundle = fs.readFileSync(path.join(root, 'public/pi-web-enhancements.js'), 'utf8');
+  const bundle = fs.readFileSync(path.join(root, 'public/agent-web-enhancements.js'), 'utf8');
   assert.match(bundle, /Retired in v1\.22\.0/);
   const optionalLoaderTs = fs.readFileSync(path.join(root, 'lib/enhancements-runtime/optional-assets.ts'), 'utf8');
   assert.match(optionalLoaderTs, /export function installOptionalAssetsLoader/);

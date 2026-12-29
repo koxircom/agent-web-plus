@@ -464,6 +464,7 @@ async function executeDeleteSessions(ids: string[], origin: SessionDeletionOrigi
   const persisted = new Map<string, string>();
   const unpersisted = new Map<string, string>();
   const deleted = new Set<string>();
+  const sealFailures = new Map<string, string>();
   const audit = createSessionDeletionAudit();
   let auditPlan: ReturnType<typeof audit.begin> | undefined;
   let deleteError: string | undefined;
@@ -512,22 +513,51 @@ async function executeDeleteSessions(ids: string[], origin: SessionDeletionOrigi
       await getRpcSession(id)?.shutdown();
     }
 
+    let persistedBytes = 0;
     for (const [id, path] of targets) {
-      try { await lstat(path); persisted.set(id, path); }
+      try {
+        const stat = await lstat(path);
+        persisted.set(id, path);
+        persistedBytes += Number(stat.size) || 0;
+      }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         unpersisted.set(id, path);
       }
     }
     // One ledger lock/worker for the entire batch; retain fingerprint verification and tombstones.
-    await sealAndDelete(persisted, confirm);
+    // Scale the seal timeout with the batch size so large historical sessions are not
+    // killed at the fixed 30s default while still keeping a hard upper bound.
+    const sealTimeoutMs = Math.min(
+      600000,
+      30000 + Math.ceil(persistedBytes / (20 * 1024 * 1024)) * 1000,
+    );
+    // Each top-level session (with its cascaded subagents) is one atomic seal
+    // group: a corrupt file fails only its own group while other selected
+    // sessions in the same batch still delete normally.
+    const targetGroups = new Map<string, string>();
+    for (const [topId, prepared] of planned) {
+      for (const sid of prepared.paths.keys()) {
+        if (!targetGroups.has(sid)) targetGroups.set(sid, topId);
+      }
+    }
+    for (const sid of targets.keys()) {
+      if (!targetGroups.has(sid)) targetGroups.set(sid, sid);
+    }
+    const sealResult = await sealAndDelete(persisted, confirm, { timeout: sealTimeoutMs, targetGroups });
+    if (sealResult?.failures) {
+      for (const [id, message] of Object.entries(sealResult.failures)) sealFailures.set(id, message);
+    }
     for (const [id, path] of unpersisted) { tombstones.add(resolvePath(path)); confirm(id, path); }
   } catch (error) { deleteError = String(error); }
   if (targets.size > 0) invalidateSessionListCache();
   await cleanupDeletedPromptDeliveries(deleted);
   for (const [id, paths] of planned) {
     const ok = [...paths.paths.keys()].every((deletedId) => deleted.has(deletedId));
-    results.set(id, { id, ok, ...(ok ? {} : { error: deleteError ?? "会话未能完全删除" }) });
+    const failure = [...paths.paths.keys()]
+      .map((deletedId) => sealFailures.get(deletedId))
+      .find((message): message is string => Boolean(message));
+    results.set(id, { id, ok, ...(ok ? {} : { error: failure ?? deleteError ?? "会话未能完全删除" }) });
   }
   const rows = ids.map((id) => results.get(id)!);
   let auditWarning: string | undefined;

@@ -204,7 +204,7 @@ function outcomeRefusal(outcome: McpEnabledOutcome<"web-password">, path: string
     case "not-an-object":
       return new Refusal(409, "entry-not-object", `${path} defines MCP server "${name}" as something other than an object, so it has nothing to switch`, { path, name });
     case "refused":
-      return new Refusal(409, "web-password", `"${name}" references PI_WEB_PASSWORD, so Agent Web Plus does not turn it on`, { name });
+      return new Refusal(409, "web-password", `"${name}" references AGENT_WEB_PASSWORD, so Agent Web Plus does not turn it on`, { name });
     default:
       return undefined;
   }

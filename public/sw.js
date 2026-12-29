@@ -1,4 +1,4 @@
-const CACHE_PREFIX = "pi-web";
+const CACHE_PREFIX = "agent-web";
 // The offline shell changed independently of the app version, so make this
 // worker precache it into a fresh cache instead of reusing an installed copy.
 const CACHE_VERSION = `${new URL(self.location.href).searchParams.get("v") || "dev"}-plus-offline-v2`;
@@ -44,7 +44,7 @@ self.addEventListener("activate", (event) => {
           keys
             .filter(
               (key) =>
-                key.startsWith(`${CACHE_PREFIX}-`) &&
+                (key.startsWith(`${CACHE_PREFIX}-`) || key.startsWith("pi-web-")) &&
                 key !== STATIC_CACHE &&
                 !keepStaticKeys.has(key),
             )

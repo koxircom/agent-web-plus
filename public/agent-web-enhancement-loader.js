@@ -13,8 +13,8 @@
     var doc = document;
     if (!doc) return;
     var s = doc.createElement("script");
-    s.id = "pi-web-enhancements-script";
-    s.src = "/pi-web-enhancements.js?v=koxir-1.2.11&t=" + Date.now();
+    s.id = "agent-web-enhancements-script";
+    s.src = "/agent-web-enhancements.js?v=koxir-1.2.11&t=" + Date.now();
     s.async = true;
     (doc.head || doc.documentElement || doc.body).appendChild(s);
   }

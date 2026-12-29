@@ -2,7 +2,7 @@
 
 **在电脑和手机的同一个网页工作台，使用 Pi Agent 与 Codex。**
 
-**Agent Web Plus** 是包含 **Pi Web Plus** 与 **Codex Web Plus** 两大入口的统一浏览器工作台。其中，**Pi Web Plus** 作为 Pi Agent 的 Web 入口，在 Web 服务所在环境运行；**Codex Web Plus** 作为 Codex 的 Web 入口，通过项目内置执行端连接你自己的 Codex CLI。两者共享同一个工作台前端与后台服务实例，无需分别安装；共用聊天、输入框、会话导航与设置界面，切换时保留各自的会话和工作目录。
+**Agent Web Plus** 是面向 **Pi Agent** 与 **Codex** 双引擎的统一浏览器工作台。Pi Agent 入口在 Web 服务所在环境运行；Codex 入口通过项目内置执行端连接你自己的 Codex CLI。两者共享同一个工作台前端与后台服务实例，无需分别安装；共用聊天、输入框、会话导航与设置界面，切换时保留各自的会话和工作目录。
 
 手机是同一后台的访问入口。将 Web 服务部署在自己的电脑、WSL 或服务器后，可以在另一台设备上继续查看同一会话、跟踪执行过程、发送后续消息。
 
@@ -20,7 +20,7 @@ https://github.com/user-attachments/assets/e9a60ee1-a29c-447c-8a8f-9ac49dc8a0ca
 
 ## 核心特性与 v1.30 全面升级
 
-面向个人开发者、团队协同与跨设备远程开发场景，**v1.53.24** 在视觉体验、权限隔离、工程闭环与响应性能上完成全面升级：
+面向个人开发者、团队协同与跨设备远程开发场景，**v1.53.41** 在视觉体验、权限隔离、工程闭环与响应性能上完成全面升级：
 
 - **黑曜石内嵌画布视觉系统与极简交互**：借鉴桌面级深色工作台设计语言，采用深石墨外框（`#111114`）包裹圆角黑曜石主画布（`#070708`），配合胶囊式悬浮会话栏、白色单色主点缀、全局去粗焦点框以及浅色/暗黑/纯黑多主题平滑切换；会话列表支持右键多选与 `Shift+Click` 连续多选，顶栏工具安全审批改为纯图标触发弹出菜单（请求批准 / 帮我批准 / 完全访问权限）。
 - **企业级多用户隔离与四层 ACL 权限工作台**：支持邮箱/bcrypt 账号认证与独立「账户与权限管理」弹窗；管理员可维护账号与权限组（内置销售、采购、生产、财务、研发 5 套岗位预设），普通成员可清晰查看个人生效权限明细；服务端硬隔离读写路由与写工具降权，前端按有效权限自适应隐藏受限入口并消除冗余 403 探测。
@@ -29,7 +29,7 @@ https://github.com/user-attachments/assets/e9a60ee1-a29c-447c-8a8f-9ac49dc8a0ca
 
 ## 在 Pi Agent 与 Codex Agent 之间切换
 
-**左上角的 Agent 名称就是切换入口。** 点击名称旁的下拉箭头，在 **Pi Agent**（对应 Pi Web Plus 入口）与 **Codex**（对应 Codex Web Plus 入口）之间选择。手机和电脑使用同一个入口。
+**左上角的 Agent 名称就是切换入口。** 点击名称旁的下拉箭头，在 **Pi Agent** 与 **Codex** 之间选择。手机和电脑使用同一个入口。
 
 ### 第一次启用 Codex
 
@@ -88,14 +88,14 @@ Codex 尚未对接 Pi 专用分支、工具预设、手动压缩、终端及 HTM
 
 ## 安装与启动
 
-项目统一总品牌为 **Agent Web Plus**，GitHub 仓库名为 `koxircom/agent-web-plus`。本文介绍面向 **1.53.24**，已验证配套 Pi Agent **1.10.0** 四 SDK 与 Durable 运行时。需要 Node.js **22.19.0 或更新版本**，推荐 Node.js 24 LTS。
+项目统一总品牌为 **Agent Web Plus**，GitHub 仓库名为 `koxircom/agent-web-plus`。本文介绍面向 **1.53.41**，已验证配套 Pi Agent **1.12.0** 四 SDK 与 Durable 运行时。需要 Node.js **22.19.0 或更新版本**，推荐 Node.js 24 LTS。
 
-从 **1.4.10** 起，官方 Release 规范安装包统一命名为 `agent-web-plus-<version>.tgz`；旧版历史命名的 `pi-web-plus-*.tgz` 仅供历史版本追溯。
+官方 Release 安装包统一命名为 `agent-web-plus-<version>.tgz`。
 
 > 本页介绍 **1.37.4 版本：彻底根治 `Nightly Playwright Regression` 全套 CI 失败——补齐 `OmpCapabilitiesSection` API 响应结构体校验消除设置页偶发崩溃，消除 `ChatInput` 粘贴与撤销异步 `rAF` 光标覆盖竞态，将 12 项 Tier-2 浏览器测试统一迁移至可移植 `os.tmpdir()` 与工程相对路径，并在 `run-pw-tier` 加入静态便携路径防线，同步继承 `v1.37.3` 全量 Provider 矢量图标、暗浅主题对比度与 OAuth 自动刷新优化**。本发行配套已验证 Pi Agent & Pi Durable `1.9.0` 运行环境。安装时请从本仓库 Releases 下载对应版本，并保留原数据目录；实际可用安装包以 Releases 页面为准。
 
 ```bash
-npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.53.24/agent-web-plus-1.53.24.tgz
+npm install -g https://github.com/koxircom/agent-web-plus/releases/download/v1.53.41/agent-web-plus-1.53.41.tgz
 agent-web --no-open
 ```
 
@@ -109,9 +109,9 @@ npm run build
 node bin/agent-web.js
 ```
 
-服务默认只监听 `127.0.0.1:30141`。浏览器没有自动打开时，访问 [本机工作台](http://127.0.0.1:30141)。运行源码无需全局安装其他 Pi Web 包。
+服务默认只监听 `127.0.0.1:30141`。浏览器没有自动打开时，访问 [本机工作台](http://127.0.0.1:30141)。运行源码无需全局安装其他 Agent Web Plus 包。
 
-正式构建包与 SHA256 校验文件在 [GitHub Releases](https://github.com/koxircom/agent-web-plus/releases/latest)。仅从本仓库正式发布的构建包安装；不要把 npm 上的上游 `@agegr/pi-web` 当作本项目的新版本。
+正式构建包与 SHA256 校验文件在 [GitHub Releases](https://github.com/koxircom/agent-web-plus/releases/latest)。仅从本仓库正式发布的构建包安装。
 
 ### 仅使用 Pi Agent
 
@@ -121,13 +121,11 @@ node bin/agent-web.js
 
 安装 Web 后，按上方 [第一次启用 Codex](#第一次启用-codex) 完成执行端配置，再从左上角切换。执行端随本项目提供，仍需要用户自己的 Codex CLI 和登录状态。详细配置见 [Codex 安装与连接](docs/codex-engine.md)。
 
-## 原用户升级：数据与命令兼容
+## 数据与升级
 
-- 推荐命令为 `agent-web`，原 `pi-web` 继续可用；源码直接启动可用 `node bin/agent-web.js` 或 `node bin/pi-web.js`。
-- 默认数据目录继续是 `~/.pi/agent`，原 `PI_CODING_AGENT_DIR` 与 `PI_WEB_*` 配置继续有效。
-- 新别名 `AGENT_WEB_DATA_DIR` 可以指向原数据目录。两个目录变量同时存在时必须指向同一目录，冲突时拒绝启动，不自动搬移或合并数据。
-- 会话身份、置顶、设置、Cookie、localStorage 和 IndexedDB 的兼容键保留。保持原主机和端口，浏览器仍能找到原草稿与偏好。
-- npm 包内部标识暂保留 `@agegr/pi-web`，以便既有构建包原位升级；项目品牌与源码仓库由本项目独立维护。不要同时安装另一份上游包覆盖它。
+- 启动命令为 `agent-web`；源码直接启动可用 `node bin/agent-web.js`。
+- 默认数据目录为 `~/.pi/agent`，`PI_CODING_AGENT_DIR` 与 `AGENT_WEB_DATA_DIR` 均可指定数据目录。两个目录变量同时存在时必须指向同一目录，冲突时拒绝启动，不自动搬移或合并数据。
+- 会话身份、置顶、设置与浏览器存储的既有数据保持兼容。保持原主机和端口，浏览器仍能找到原草稿与偏好。
 
 完整说明见 [改名兼容与数据接续](docs/agent-web-compatibility.md)。升级前停止旧进程，备份原数据目录；升级后继续使用同一目录，不需要清空历史或重新建立置顶。
 
@@ -137,20 +135,20 @@ node bin/agent-web.js
 
 ```bash
 # 将示例密码替换为自己的长随机密码，不要提交到仓库。
-PI_WEB_PASSWORD='replace-with-your-own-long-random-password' \
+AGENT_WEB_PASSWORD='replace-with-your-own-long-random-password' \
 node bin/agent-web.js --hostname 0.0.0.0 --no-open
 ```
 
 Windows PowerShell：
 
 ```powershell
-$env:PI_WEB_PASSWORD = "replace-with-your-own-long-random-password"
+$env:AGENT_WEB_PASSWORD = "replace-with-your-own-long-random-password"
 node bin/agent-web.js --hostname 0.0.0.0 --no-open
 ```
 
-手机访问 `http://你的主机地址:30141`。公网访问应使用 HTTPS 反向代理或可信 VPN；配置外部域名时，将准确域名加入 `PI_WEB_ALLOWED_HOSTS`。模型请求可使用标准 `HTTP_PROXY`、`HTTPS_PROXY` 与 `NO_PROXY`。
+手机访问 `http://你的主机地址:30141`。公网访问应使用 HTTPS 反向代理或可信 VPN；配置外部域名时，将准确域名加入 `AGENT_WEB_ALLOWED_HOSTS`。模型请求可使用标准 `HTTP_PROXY`、`HTTPS_PROXY` 与 `NO_PROXY`。
 
-`node bin/agent-web.js --help` 可查看端口和监听选项。原环境变量不因改名改变。
+`node bin/agent-web.js --help` 可查看端口和监听选项。`AGENT_WEB_*` 为当前环境变量名。
 
 ## 部署边界
 
@@ -173,6 +171,6 @@ python3 scripts/check-publication.py --root .
 
 ## 开源与署名
 
-本项目基于 [agegr/pi-web](https://github.com/agegr/pi-web) 持续维护，使用 [Pi Coding Agent](https://github.com/earendil-works/pi) 与可选的 [Codex CLI](https://github.com/openai/codex)。保留原作者版权与 MIT 许可证；依赖和连接器来源见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+本项目为独立维护的 **Agent Web Plus** 项目，使用 [Pi Coding Agent](https://github.com/earendil-works/pi) 与可选的 [Codex CLI](https://github.com/openai/codex)。项目保留 MIT 许可证及原版权声明；依赖和连接器来源见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 连接故障会默认记录脱敏诊断日志，包含请求关联、错误分类及恢复时长；查看和下载方法见 [连接故障日志](docs/connection-diagnostics.md)。

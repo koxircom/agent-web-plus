@@ -467,11 +467,11 @@ export function createIdleCompactionService(
         if (isNonTransientBillingOrAuthError(error)) {
           billingOrAuthPausedUntilMs = nowMs + authBackoffMs;
           logger.warn?.(
-            `[pi-web] idle compaction paused (${Math.round(authBackoffMs / 60_000)}m) due to billing/auth error: ${msg}`,
+            `[agent-web] idle compaction paused (${Math.round(authBackoffMs / 60_000)}m) due to billing/auth error: ${msg}`,
           );
         } else {
           logger.warn?.(
-            `[pi-web] idle compaction failed: ${msg}`,
+            `[agent-web] idle compaction failed: ${msg}`,
           );
         }
       }

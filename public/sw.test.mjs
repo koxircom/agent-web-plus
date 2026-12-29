@@ -232,7 +232,7 @@ test("a response that arrives in time is not cut off mid-stream", async () => {
   let signal;
   globalThis.fetch = async (_request, init) => {
     signal = init.signal;
-    return new Response("<!doctype html><title>Pi Web</title>", {
+    return new Response("<!doctype html><title>Agent Web Plus</title>", {
       status: 200,
       headers: { "Content-Type": "text/html" },
     });
@@ -247,7 +247,7 @@ test("a response that arrives in time is not cut off mid-stream", async () => {
 
     assert.equal(signal.aborted, false);
     assert.equal(cacheLookups, 0, "a successful navigation must use the network response first");
-    assert.match(await response.text(), /<title>Pi Web<\/title>/);
+    assert.match(await response.text(), /<title>Agent Web Plus<\/title>/);
   } finally {
     mock.timers.reset();
   }
@@ -265,11 +265,11 @@ test("API and service worker requests bypass the cache handler", () => {
   assert.equal(networkRequests, 0, "these requests stay under the browser's normal fetch path");
 });
 
-test("offline shell update precaches into a new version and removes only Pi Web caches", async () => {
+test("offline shell update precaches into a new version and removes only Agent Web Plus caches", async () => {
   const stored = new Map([
-    ["pi-web-static-oldest", new Map()],
-    ["pi-web-static-older", new Map()],
-    ["pi-web-static-test", new Map([["https://pi.test/offline.html", new Response("old offline page")]])],
+    ["agent-web-static-oldest", new Map()],
+    ["agent-web-static-older", new Map()],
+    ["agent-web-static-test", new Map([["https://pi.test/offline.html", new Response("old offline page")]])],
     ["unrelated-static-v1", new Map()],
   ]);
   const cacheFor = (name) => {
@@ -315,7 +315,7 @@ test("offline shell update precaches into a new version and removes only Pi Web 
   listeners.get("install")({ waitUntil: (promise) => { installPromise = promise; } });
   await installPromise;
 
-  const updatedCacheName = "pi-web-static-test-plus-offline-v2";
+  const updatedCacheName = "agent-web-static-test-plus-offline-v2";
   assert.ok(stored.has(updatedCacheName), "the installed worker must use a fresh cache key");
   const installedOfflinePage = await cacheFor(updatedCacheName).match("/offline.html");
   assert.match(await installedOfflinePage.text(), /Agent Web Plus 离线/);
@@ -332,7 +332,7 @@ test("offline shell update precaches into a new version and removes only Pi Web 
   listeners.get("activate")({ waitUntil: (promise) => { activatePromise = promise; } });
   await activatePromise;
 
-  assert.deepEqual([...stored.keys()].sort(), ["pi-web-static-older", "pi-web-static-test", updatedCacheName, "unrelated-static-v1"].sort());
+  assert.deepEqual([...stored.keys()].sort(), ["agent-web-static-older", "agent-web-static-test", updatedCacheName, "unrelated-static-v1"].sort());
   assert.equal(claimedClients, true);
 });
 

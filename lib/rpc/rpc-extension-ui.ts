@@ -520,7 +520,7 @@ export function createRpcExtensionUi(host: RpcExtensionUiHost) {
           if (type === "info" && /^Pi-Droid ready — \d+ tools registered, (?:no app adaptors|\d+ app adaptor\(s\): [^\r\n]+)$/.test(message)) return;
           // Compatibility for older Pi Mail producers: optional discovery only.
           if (type === "warning" && message === "Pi Mail presence could not start; peer discovery may be unavailable.") {
-            console.warn("[pi-web] optional mail discovery unavailable:", message);
+            console.warn("[agent-web] optional mail discovery unavailable:", message);
             return;
           }
           host.emit({

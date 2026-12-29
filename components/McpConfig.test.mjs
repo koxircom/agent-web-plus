@@ -271,7 +271,7 @@ test("a refused entry shows why, and nothing it would run or send", () => {
     selected: "global\0pw",
     load: { state: "loaded", data: overview({ servers: [server({ name: "pw", transport: "http", url: "https://x/mcp", webPasswordField: { kind: "header", name: "Authorization" } })] }) },
   }));
-  assert.match(password, /Status Refused: references PI_WEB_PASSWORD References PI_WEB_PASSWORD\. Agent Web Plus refuses to connect it/);
+  assert.match(password, /Status Refused: references AGENT_WEB_PASSWORD References AGENT_WEB_PASSWORD\. Agent Web Plus refuses to connect it/);
 });
 
 test("repository text is shown with its hidden characters escaped", () => {
@@ -289,7 +289,7 @@ test("repository text is shown with its hidden characters escaped", () => {
 
 test("MCP being off, a refused project folder, and file problems are said above and below the list", () => {
   const off = text(view({ load: { state: "loaded", data: overview({ mcp: { available: false, reason: "operator-disabled", error: "x" } }) } }));
-  assert.match(off, /MCP is off: PI_WEB_DISABLE_MCP is set where Agent Web Plus runs\./);
+  assert.match(off, /MCP is off: AGENT_WEB_DISABLE_MCP is set where Agent Web Plus runs\./);
   const internals = text(view({ load: { state: "loaded", data: overview({ mcp: { available: false, reason: "internals-unavailable", error: "x", detail: "cannot find module" } }) } }));
   assert.match(internals, /cannot load the SDK's MCP modules\. .* cannot find module/);
   const builtin = text(view({ load: { state: "loaded", data: overview({ mcp: { available: false, reason: "builtin-disabled", error: "x", settingsPath: "/Users/me/.pi/agent/settings.json" } }) } }));
@@ -946,7 +946,7 @@ test("why a server cannot be changed is the visible note its controls point at",
   const mcpOff = detailControls(offHtml);
   assert.equal(mcpOff.note, "MCP is off on this Agent Web Plus server, so it changes no server.");
   assert.match(mcpOff.toggle, /disabled=""/);
-  assert.match(text(offHtml), /MCP is off: PI_WEB_DISABLE_MCP is set where Agent Web Plus runs\. The servers are listed, but no session connects them\. Servers cannot be changed here while MCP is off\./);
+  assert.match(text(offHtml), /MCP is off: AGENT_WEB_DISABLE_MCP is set where Agent Web Plus runs\. The servers are listed, but no session connects them\. Servers cannot be changed here while MCP is off\./);
   const offSwitch = decode(offHtml).match(/<span class="config-sidebar-group-count">1\/2<\/span>(<button[^>]*>)/)[1];
   const bannerId = offSwitch.match(/aria-describedby="([^"]+)"/)?.[1];
   assert.ok(bannerId, "the disabled group switch points at the banner");
@@ -956,9 +956,9 @@ test("why a server cannot be changed is the visible note its controls point at",
   assert.doesNotMatch(detailControls(builtin).toggle, /disabled/);
   assert.doesNotMatch(text(builtin), /cannot be changed here/);
 
-  // An entry that references PI_WEB_PASSWORD is never turned on, but can be removed.
+  // An entry that references AGENT_WEB_PASSWORD is never turned on, but can be removed.
   const password = detailControls(writeView({ view: { selected: "global\0pw" } }));
-  assert.equal(password.note, "It references PI_WEB_PASSWORD, so Agent Web Plus does not turn it on.");
+  assert.equal(password.note, "It references AGENT_WEB_PASSWORD, so Agent Web Plus does not turn it on.");
   assert.match(password.toggle, /aria-checked="false"[^>]*disabled=""/);
   assert.doesNotMatch(password.remove[0], /disabled/);
 });
@@ -977,7 +977,7 @@ test("while a change is on its way every control waits, and the one in use says 
   assert.equal(switching.remove[1], "Remove");
   // A load on its way holds the controls too, so a click acts on the listing shown.
   assert.match(detailControls(writeView({ view: { refreshing: true } })).toggle, /disabled=""/);
-  // The group switch shows its own wait (on: the one server off references PI_WEB_PASSWORD).
+  // The group switch shows its own wait (on: the one server off references AGENT_WEB_PASSWORD).
   assert.match(decode(writeView({ view: { busy: "group:global" } })), /<span class="config-sidebar-group-count">1\/2<\/span><button type="button" role="switch" aria-checked="true" aria-busy="true"/);
 });
 
@@ -1002,7 +1002,7 @@ test("the group switch names what it left undone under the heading", () => {
   const status = html.match(/<div class="config-sidebar-group-status">([\s\S]*?)<\/div><\/div>/)?.[1];
   assert.ok(status, "the status sits under the Global heading");
   assert.ok(html.indexOf("config-sidebar-group-status") > html.indexOf(">global<"));
-  assert.match(status, /<div role="status" class="config-sidebar-group-note">1 server\(s\) that reference PI_WEB_PASSWORD stayed off\.<\/div>/);
+  assert.match(status, /<div role="status" class="config-sidebar-group-note">1 server\(s\) that reference AGENT_WEB_PASSWORD stayed off\.<\/div>/);
   assert.match(status, /<div role="alert" class="config-sidebar-group-error">Could not change 2 of 3 servers:\ngone: The file no longer defines this server\.\nodd: EIO/);
   const whole = decode(writeView({ view: { groupStatus: { scope: "project", keptOff: 0, failures: [], total: 1, error: { error: "x", reason: "project-untrusted" } } } }));
   assert.match(whole, /<div role="alert" class="config-sidebar-group-error">Could not change the server: This project is not trusted, so Agent Web Plus does not change its \.pi\/mcp\.json\.<\/div>/);
@@ -1036,7 +1036,7 @@ test("the container posts each change and shows the overview it answers with", (
   // Undo selects what it put back, and its notice goes when the route lets the removal go.
   assert.match(source, /\(data\) => \(data\.restored \? mcpServerKey\(data\.restored\) : undefined\)/);
   assert.match(source, /const timer = setTimeout\(\(\) => setUndo\(\(current\) => \(current\?\.token === undoToken \? null : current\)\), undoExpiresInMs\);/);
-  // The group switch leaves PI_WEB_PASSWORD entries off and reports what the route refused.
+  // The group switch leaves AGENT_WEB_PASSWORD entries off and reports what the route refused.
   assert.match(source, /const \{ targets, keptOff \} = mcpGroupSwitchTargets\(servers, enabled\);/);
   assert.match(source, /\{ action: "set-enabled", enabled, servers: targets\.map\(/);
   // When Remove takes the focused pane with it, focus goes to Undo; when the notice goes, to the
@@ -1057,7 +1057,7 @@ function groupSwitch(html, count) {
 }
 
 test("a group holding a server the switch never turns on can still be switched off from its heading", () => {
-  // docs is on and pw, the only server off, references PI_WEB_PASSWORD: the switch reads on and
+  // docs is on and pw, the only server off, references AGENT_WEB_PASSWORD: the switch reads on and
   // offers to turn the group off. Reading "every row on" kept it off for good, and each click
   // asked to turn on again and sent nothing.
   assert.match(groupSwitch(writeView(), "1/2"), /aria-checked="true" aria-label="Turn off every global server"/);
@@ -1285,7 +1285,7 @@ test("Test is disabled where the route would refuse it, and points at the visibl
   assert.equal(reason(testView({ invalidError: "legacy SSE" })), "Pi refuses this entry, so there is nothing to test.");
   assert.equal(
     reason(testView({ webPasswordField: { kind: "header", name: "Authorization" } })),
-    "It references PI_WEB_PASSWORD, so Agent Web Plus does not connect it.",
+    "It references AGENT_WEB_PASSWORD, so Agent Web Plus does not connect it.",
   );
   // -builtin:mcp leaves it as an explicit action.
   const builtin = connection(testView({}, { data: { mcp: { available: false, reason: "builtin-disabled", error: "x", settingsPath: "/s.json" } } }));

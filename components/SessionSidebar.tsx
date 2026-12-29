@@ -1959,7 +1959,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
               <button
                 type="button"
                 className="ow-batch-bar-btn is-exit"
-                disabled={batch.busy || retainedBatchMenuSessionId !== null}
+                disabled={retainedBatchMenuSessionId !== null}
                 aria-label="退出多选"
                 title="退出多选 (Esc)"
                 onClick={() => {
@@ -2392,10 +2392,10 @@ const SessionItem = memo(function SessionItem({
         startRename();
       }}
       onClick={event => {
-        if (renaming || isUnselectablePending || batch.busy) return;
+        if (renaming || isUnselectablePending) return;
         const target = event.target as HTMLElement | null;
         if (target?.closest?.("button, .pi-enh-odoo-addon-pill")) return;
-        if (!session.submissionPending && (batch.active || event.ctrlKey || event.metaKey || event.shiftKey)) {
+        if (!session.submissionPending && !batch.busy && (batch.active || event.ctrlKey || event.metaKey || event.shiftKey)) {
           event.preventDefault();
           if (event.shiftKey) window.getSelection()?.removeAllRanges();
           const trigger = onBatchSelect ?? selectSessionBatch;
@@ -2412,7 +2412,7 @@ const SessionItem = memo(function SessionItem({
         } else if (event.key === "Enter" || event.key === " ") {
           if (isUnselectablePending) return;
           event.preventDefault();
-          if (batch.active && !session.submissionPending) (onBatchSelect ?? selectSessionBatch)(session.id, !batch.ids.includes(session.id), event.shiftKey);
+          if (batch.active && !batch.busy && !session.submissionPending) (onBatchSelect ?? selectSessionBatch)(session.id, !batch.ids.includes(session.id), event.shiftKey);
           else selectRow();
         }
       }}

@@ -1,8 +1,8 @@
 # 可选 Codex 执行引擎
 
-Agent Web Plus 为 Pi Agent 与 Codex 提供统一的浏览器工作台。总产品包含 **Pi Web Plus**（Pi Agent 入口）与 **Codex Web Plus**（Codex 入口）；两者共享同一个网页工作台前端与同一套后台服务，并非独立安装的两个产品。左上角切换菜单的实际显示项仍为 **Pi Agent** 与 **Codex**。
+Agent Web Plus 为 Pi Agent 与 Codex 提供统一的浏览器工作台。产品包含 **Pi Agent** 与 **Codex** 两个入口；两者共享同一个网页工作台前端与同一套后台服务，并非独立安装的两个产品。左上角切换菜单的实际显示项仍为 **Pi Agent** 与 **Codex**。
 
-聊天、图片编辑、草稿、文件浏览和重连界面由原生组件统一负责。默认使用 Pi 引擎（Pi Web Plus）；在「设置 → 执行引擎」中启用 Codex、填写执行端地址，并按连接器认证模式填写账号后，即可在左上角切换至 Codex 引擎（Codex Web Plus）。
+聊天、图片编辑、草稿、文件浏览和重连界面由原生组件统一负责。默认使用 Pi 引擎；在「设置 → 执行引擎」中启用 Codex、填写执行端地址，并按连接器认证模式填写账号后，即可在左上角切换至 Codex 引擎（Codex）。
 
 ## 通用部署
 
@@ -11,7 +11,7 @@ Agent Web Plus 为 Pi Agent 与 Codex 提供统一的浏览器工作台。总产
 ### 执行主机与连接器
 
 - 执行端需要 Linux / WSL、Python 3.11+、已安装并能在该环境运行的 Codex CLI，以及真实存在的工作区目录。WSL 中应使用 WSL 内的 `codex` 程序和 Linux 路径；连接器本身使用 Python 标准库，不需要额外 pip 包或 Node.js。
-- 使用源码时，在包含 `connectors/codex-bridge/standalone_main.py` 的项目根目录运行下方命令。使用 GitHub Release npm 包时，包内也包含整个 `connectors/codex-bridge` 目录；若 Agent Web Plus 与 Codex 执行端不在同一台主机，将该目录完整复制到执行主机。若 npm 包已全局安装在执行主机，可用 `npm root -g` 找到全局模块目录，入口位于 `@agegr/pi-web/connectors/codex-bridge/standalone_main.py`。不需要在执行主机安装或启动整套 Agent Web Plus。
+- 使用源码时，在包含 `connectors/codex-bridge/standalone_main.py` 的项目根目录运行下方命令。使用 GitHub Release npm 包时，包内也包含整个 `connectors/codex-bridge` 目录；若 Agent Web Plus 与 Codex 执行端不在同一台主机，将该目录完整复制到执行主机。若 npm 包已全局安装在执行主机，可用 `npm root -g` 找到全局模块目录，入口位于 `agent-web-plus/connectors/codex-bridge/standalone_main.py`。不需要在执行主机安装或启动整套 Agent Web Plus。
 - 执行端的 `codex` 绝对路径可用 `command -v codex` 查询，并填入 `executable`。配置中的 `codexHome`、`workspace` 和每个 `workspaces[].path` 都必须是执行主机上已存在的目录；`dataDirectory` 不存在时连接器会创建。配置文件应限制为当前服务用户可读写（例如 `chmod 600`）；不要提交配置、Codex 登录目录或运行数据。
 
 先在执行主机创建独立登录目录与工作区，并让 Codex CLI 使用同一个 `CODEX_HOME` 登录。以下目录名仅为可替换示例：
@@ -47,7 +47,7 @@ CODEX_HOME=/srv/codex-web/codex-home codex login
 python3 connectors/codex-bridge/standalone_main.py --config /path/to/private-config.json
 
 # 若 npm Release 包已全局安装在执行主机：
-python3 "$(npm root -g)/@agegr/pi-web/connectors/codex-bridge/standalone_main.py" --config /path/to/private-config.json
+python3 "$(npm root -g)/agent-web-plus/connectors/codex-bridge/standalone_main.py" --config /path/to/private-config.json
 ```
 
 连接器固定只监听执行主机的 `127.0.0.1:<port>`。Agent Web Plus 与执行端位于不同主机时，在 Agent Web Plus 服务主机建立本地 SSH 转发，例如 `ssh -N -L 19098:127.0.0.1:19097 <执行主机账号>@<执行主机>`；Agent Web Plus 设置中的服务地址填 `http://127.0.0.1:19098`，并将配置示例中的 `origins` 改为完全相同的源 `http://127.0.0.1:19098`。同机部署时，示例端口 `19097` 可保持不变。`origins` 必须与 Agent Web Plus 服务端实际请求所用地址的协议、主机和端口一致；不要填写浏览器或手机专用地址。常驻时应让 SSH 隧道在 Agent Web Plus 服务主机保持运行，并使用 `ExitOnForwardFailure` / `ServerAliveInterval` 等 SSH 选项；连接器自身可由 systemd 配置 `Restart=on-failure`。

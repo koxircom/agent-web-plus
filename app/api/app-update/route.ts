@@ -43,7 +43,7 @@ async function fetchLatestVersion(): Promise<AppUpdateResponse> {
     redirect: "manual",
     cache: "no-store",
     headers: {
-      "User-Agent": "pi-web-standalone-update-check",
+      "User-Agent": "agent-web-plus-update-check",
     },
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   });

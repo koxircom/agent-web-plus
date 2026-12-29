@@ -1,7 +1,7 @@
 /** Fixed filesystem layout the demo pretends to run on. */
 export const HOME = "/Users/demo";
 export const AGENT_DIR = `${HOME}/.pi/agent`;
-export const PROJECT_ROOT = `${HOME}/code/pi-web`;
+export const PROJECT_ROOT = `${HOME}/code/agent-web-plus`;
 export const PROJECT_BRANCH = "main";
 export const SCRATCH_ROOT = `${HOME}/pi-cwd-20260918`;
 /** A linked Git worktree of the project, listed in the worktree switcher. */

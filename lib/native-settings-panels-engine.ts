@@ -1725,7 +1725,7 @@ export function getKernelHealthSummary(deps: PanelControlsSyncDeps): KernelHealt
   const kh = (typeof window !== "undefined" && (window as unknown as { __PI_ENH_KERNEL_HEALTH__?: Record<string, unknown> }).__PI_ENH_KERNEL_HEALTH__) || null;
   const isolatedList = Array.isArray(kh?.isolatedErrors) ? (kh.isolatedErrors as Array<{ step?: string; error?: string }>) : [];
   const totalIsolated = isolatedList.length + deps.getSyncOperationErrorsSize();
-  const isInline = typeof document !== "undefined" && !document.getElementById("pi-web-enhancements-script");
+  const isInline = typeof document !== "undefined" && !document.getElementById("agent-web-enhancements-script");
   const modeLabel = isInline ? "首帧 0ms 内联直出" : "热载沙箱运行中";
   const state = totalIsolated === 0 ? "healthy" : "isolated-warn";
   const text = totalIsolated === 0
@@ -1844,12 +1844,12 @@ export function isBrowserIdleForHotReload(deps: HotReloadDeps): boolean {
 }
 
 export async function checkScriptUpdate(_deps: HotReloadDeps): Promise<void> {
-  // Retired: legacy /pi-web-enhancements.js bundle removed in v1.39.0; Next.js native assets handle reloads.
+  // Retired: legacy /agent-web-enhancements.js bundle removed in v1.39.0; Next.js native assets handle reloads.
   return;
 }
 
 export async function checkImmutableBundleAndHotSyncOnBoot(_deps: HotReloadDeps): Promise<void> {
-  // Retired: legacy /pi-web-enhancement-loader.js removed in v1.39.0; avoid boot-time 404 requests.
+  // Retired: legacy /agent-web-enhancement-loader.js removed in v1.39.0; avoid boot-time 404 requests.
   return;
 }
 

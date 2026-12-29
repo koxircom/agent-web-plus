@@ -410,7 +410,7 @@ export default function composerModesExtension(pi: ExtensionAPI): void {
     }
   });
 
-  // Pi Web can restore its native preset after session_start; reapply before every turn.
+  // Agent Web Plus can restore its native preset after session_start; reapply before every turn.
   pi.on("turn_start", async () => {
     if (currentMode === "plan") enablePlanModeTools();
   });

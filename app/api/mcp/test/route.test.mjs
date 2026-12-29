@@ -161,7 +161,7 @@ test("MCP off on the server refuses every test", async () => {
   process.env.PI_WEB_DISABLE_MCP = "1";
   assert.deepEqual(await post({ scope: "global", name: "lint" }), {
     status: 409,
-    body: { error: "PI_WEB_DISABLE_MCP is set, so Agent Web Plus connects no MCP server", reason: "mcp-off" },
+    body: { error: "AGENT_WEB_DISABLE_MCP is set, so Agent Web Plus connects no MCP server", reason: "mcp-off" },
   });
   assert.equal((await get()).find((server) => server.name === "lint").status, undefined, "nothing was tested");
 });
@@ -169,7 +169,7 @@ test("MCP off on the server refuses every test", async () => {
 test("an entry Agent Web Plus would not connect is refused before anything runs", async () => {
   assert.deepEqual(await post({ scope: "global", name: "pw" }), {
     status: 409,
-    body: { error: "\"pw\" references PI_WEB_PASSWORD, so Agent Web Plus does not connect it", reason: "web-password", name: "pw" },
+    body: { error: "\"pw\" references AGENT_WEB_PASSWORD, so Agent Web Plus does not connect it", reason: "web-password", name: "pw" },
   });
   const invalid = await post({ scope: "global", name: "sse" });
   assert.equal(invalid.status, 409);

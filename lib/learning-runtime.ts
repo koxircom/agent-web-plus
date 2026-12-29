@@ -260,7 +260,7 @@ async function drain(): Promise<void> {
         try { record(job.cwd, job.id, learningEnabled() ? "failed" : "skipped", {
           sourceSessionId: job.sourceSessionId, model: job.model,
           error: redactLearningText(error instanceof Error ? error.message : "后台复盘失败").slice(0, 300),
-        }); } catch { console.warn("[pi-web] 无法保存后台复盘状态"); }
+        }); } catch { console.warn("[agent-web] 无法保存后台复盘状态"); }
       } finally {
         if (timer) clearTimeout(timer);
         // An abort only stops our wait, not necessarily the provider. Keep the
@@ -270,7 +270,7 @@ async function drain(): Promise<void> {
           try { record(job.cwd, job.id, learningEnabled() ? "failed" : "skipped", {
             sourceSessionId: job.sourceSessionId, model: job.model,
             error: "后台复盘已取消，底层请求尚未确认停止；队列暂停以防重复调用",
-          }); } catch { console.warn("[pi-web] 无法保存后台复盘等待状态"); }
+          }); } catch { console.warn("[agent-web] 无法保存后台复盘等待状态"); }
           await runPromise.catch(() => {});
         }
         state.active = null; state.ids.delete(job.id);

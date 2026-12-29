@@ -269,7 +269,10 @@ html:not(.dark):not([data-theme="dark"]):not([data-theme="black"]) .awp-inline-q
 
 .awp-inline-quote-mirror-token {
   color: #6ba5f9;
-  font-weight: 450;
+  font: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  word-spacing: inherit;
 }
 
 html:not(.dark):not([data-theme="dark"]):not([data-theme="black"]) .awp-inline-quote-mirror-token {

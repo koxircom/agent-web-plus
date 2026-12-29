@@ -3,7 +3,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 export const PI_WEB_AUTH_USERNAME = "pi";
 export const PI_WEB_SESSION_COOKIE = "pi_web_session";
 export const PI_WEB_SESSION_MAX_AGE = 60 * 60 * 24 * 30;
-export const PI_WEB_BASIC_AUTH_CHALLENGE = 'Basic realm="Pi Web", charset="UTF-8"';
+export const PI_WEB_BASIC_AUTH_CHALLENGE = 'Basic realm="Agent Web Plus", charset="UTF-8"';
 
 export type HeadersLike = {
   get(name: string): string | null | undefined;

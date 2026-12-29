@@ -880,7 +880,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
       handleSelectSession(data.info);
     } catch (error) {
       if (intent !== navigationIntentRef.current) return;
-      console.error("[pi-web] failed to open session:", error instanceof Error ? error.message : error);
+      console.error("[agent-web] failed to open session:", error instanceof Error ? error.message : error);
     }
   }, [advanceNavigationIntent, handleSelectSession, sessionCatalog]);
 

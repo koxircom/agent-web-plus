@@ -201,7 +201,7 @@ export async function readConnectableMcpEntry(req: Request): Promise<McpConnecta
       .find((server) => server.scope === scope && server.name === name);
     if (listed?.invalidError) return mcpEntryRefusal(409, "server-invalid", listed.invalidError, { name });
     if (findWebPasswordField(config, internals)) {
-      return mcpEntryRefusal(409, "web-password", `"${name}" references PI_WEB_PASSWORD, so Agent Web Plus does not connect it`, { name });
+      return mcpEntryRefusal(409, "web-password", `"${name}" references AGENT_WEB_PASSWORD, so Agent Web Plus does not connect it`, { name });
     }
     return {
       scope,

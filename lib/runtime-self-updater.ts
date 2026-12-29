@@ -674,7 +674,7 @@ function defaultScheduleRestart(): void {
 }
 
 function defaultScheduleWindowsRestart(cwd: string): void {
-  const entry = join(cwd, "bin", "pi-web.js");
+  const entry = join(cwd, "bin", "agent-web.js");
   if (!existsSync(entry)) {
     defaultScheduleRestart();
     return;
@@ -750,7 +750,7 @@ async function fetchLatestAppReleaseInfo(fetchImpl: typeof fetch): Promise<{
     method: "HEAD",
     redirect: "manual",
     cache: "no-store",
-    headers: { "User-Agent": "pi-web-standalone-update-check" },
+    headers: { "User-Agent": "agent-web-plus-update-check" },
     signal: AbortSignal.timeout(10_000),
   });
   if (![301, 302, 303, 307, 308].includes(response.status)) {
@@ -1183,7 +1183,7 @@ export async function upgradePiSdkOrDurable(
     const shouldRestartOnWindows = !shouldRestartInPlace
       && platform === "win32"
       && !layout.isSourceTree
-      && existsSync(join(cwd, "bin", "pi-web.js"));
+      && existsSync(join(cwd, "bin", "agent-web.js"));
     const willRestart = shouldRestartInPlace || shouldRestartOnWindows;
     const deferredRestart = willRestart && deps.deferRestart === true;
     if (willRestart) {

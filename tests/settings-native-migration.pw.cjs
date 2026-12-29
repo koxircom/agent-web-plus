@@ -25,7 +25,7 @@ function buildCandidateEnhancementsScript() {
     "08-settings-panels-and-lifecycle.js",
   ];
 
-  return fs.readFileSync(path.resolve(__dirname, "../public/pi-web-enhancements.js"), "utf8");
+  return fs.readFileSync(path.resolve(__dirname, "../public/agent-web-enhancements.js"), "utf8");
 }
 
 function buildReactFixtureBundle() {

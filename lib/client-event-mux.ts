@@ -1539,7 +1539,7 @@ export class MultiplexedAgentEventSource implements AgentEventSourceLike {
         try {
           listener(event as MessageEvent<string> | Event);
         } catch (e) {
-          console.error("[pi-web] MultiplexedAgentEventSource listener error:", e);
+          console.error("[agent-web] MultiplexedAgentEventSource listener error:", e);
         }
       }
     }

@@ -20,7 +20,7 @@ if (manifest.retired === true) {
   bytes = await readFile(join(root, '.next', assetPath.slice('/_next/'.length)));
   sha256 = createHash('sha256').update(bytes).digest('hex');
 } else {
-  if (!/^\/pi-web-assets\/enhancements-[a-f0-9]{16}\.js$/.test(assetPath)) throw new Error('Invalid enhancement resource path');
+  if (!/^\/agent-web-assets\/enhancements-[a-f0-9]{16}\.js$/.test(assetPath)) throw new Error('Invalid enhancement resource path');
   bytes = await readFile(join(root, 'public', assetPath));
   sha256 = createHash('sha256').update(bytes).digest('hex');
   if (!assetPath.endsWith(`enhancements-${sha256.slice(0,16)}.js`)) throw new Error('Candidate asset name does not match its bytes');

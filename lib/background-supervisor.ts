@@ -130,7 +130,7 @@ export class BackgroundSupervisorRegistry {
             record.lastError = toErrorMessage(err);
             console.error(
               record.spec.startupFailureMessage
-                ?? `[pi-web] background service "${record.spec.name}" failed asynchronously: ${record.lastError}`,
+                ?? `[agent-web] background service "${record.spec.name}" failed asynchronously: ${record.lastError}`,
             );
           });
         }
@@ -139,7 +139,7 @@ export class BackgroundSupervisorRegistry {
         record.lastError = toErrorMessage(err);
         console.error(
           record.spec.startupFailureMessage
-            ?? `[pi-web] background service "${record.spec.name}" unavailable: ${record.lastError}`,
+            ?? `[agent-web] background service "${record.spec.name}" unavailable: ${record.lastError}`,
         );
       }
     }
@@ -166,10 +166,10 @@ export class BackgroundSupervisorRegistry {
           record.stoppedAt = Date.now();
           if (outcome.timedOut) {
             record.lastError = `shutdown timed out after ${timeoutMs}ms`;
-            console.warn(`[pi-web] background service "${record.spec.name}" ${record.lastError}`);
+            console.warn(`[agent-web] background service "${record.spec.name}" ${record.lastError}`);
           } else if (outcome.error !== undefined) {
             record.lastError = toErrorMessage(outcome.error);
-            console.error(`[pi-web] background service "${record.spec.name}" stop error: ${record.lastError}`);
+            console.error(`[agent-web] background service "${record.spec.name}" stop error: ${record.lastError}`);
           }
         }),
       );

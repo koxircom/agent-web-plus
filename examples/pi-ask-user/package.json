@@ -1,7 +1,7 @@
 {
   "name": "pi-ask-user",
   "version": "0.1.0",
-  "description": "An ask_user tool for pi: up to four multiple-choice questions, drawn as a card in Pi Web",
+  "description": "An ask_user tool for pi: up to four multiple-choice questions, drawn as a card in Agent Web Plus",
   "private": true,
   "type": "module",
   "license": "MIT",

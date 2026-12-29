@@ -719,7 +719,7 @@ export function createProjectStatusController(deps: any) {
   async function unlockApprovalSound(preview = false) {
     if (isApprovalSoundUnlocked && !preview) return;
     if (!approvalSoundEnabled()) {
-      if (preview) deps.showToast("请开启审批提示音，并检查 Pi Web 声音总开关");
+      if (preview) deps.showToast("请开启审批提示音，并检查 Agent Web Plus 声音总开关");
       return;
     }
     const sound = getApprovalSound();
@@ -768,14 +768,14 @@ export function createProjectStatusController(deps: any) {
             try {
               const reg = await navigator.serviceWorker.getRegistration();
               if (reg) {
-                await reg.showNotification("Pi Web · 待你处理", options);
+                await reg.showNotification("Agent Web Plus · 待你处理", options);
                 return () => {
                   void reg.getNotifications({ tag: payload.tag }).then((items) => items.forEach((item) => item.close())).catch(() => {});
                 };
               }
             } catch {}
           }
-          const n = new Notification("Pi Web · 待你处理", options);
+          const n = new Notification("Agent Web Plus · 待你处理", options);
           n.onclick = () => {
             n.close();
             win.focus?.();

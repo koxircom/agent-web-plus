@@ -35,7 +35,7 @@ const fixtureSource = `
     const [showSettings, setShowSettings] = useState(true);
 
     useEffect(() => {
-      document.title = customTitle || "Pi Web";
+      document.title = customTitle || "Agent Web Plus";
     }, [customTitle]);
 
     window.fixture = {
@@ -50,7 +50,7 @@ const fixtureSource = `
       <I18nProvider initialLocale="zh-CN">
         <div id="app-container" style={{ minHeight: "100vh", background: "#121212", color: "#fff" }}>
           <header id="tab-header" style={{ padding: "12px 24px", borderBottom: "1px solid #333" }}>
-            <h1 id="page-title" style={{ fontSize: "16px", margin: 0 }}>{customTitle || "Pi Web"}</h1>
+            <h1 id="page-title" style={{ fontSize: "16px", margin: 0 }}>{customTitle || "Agent Web Plus"}</h1>
           </header>
           <main id="tab-main" style={{ padding: "24px" }}>
             <button id="toggle-settings" onClick={() => setShowSettings((v) => !v)}>
@@ -236,7 +236,7 @@ const server = http.createServer(async (req, res) => {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Pi Web</title>
+  <title>Agent Web Plus</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -273,8 +273,8 @@ try {
   await page2.waitForSelector('#settings-browser-tab-title');
 
   // --- 验证 1: 初始状态 (两者均为默认标题) ---
-  assert.equal(await page1.title(), 'Pi Web');
-  assert.equal(await page2.title(), 'Pi Web');
+  assert.equal(await page1.title(), 'Agent Web Plus');
+  assert.equal(await page2.title(), 'Agent Web Plus');
 
   // --- 验证 2: Context 1 修改标题并显式点击保存 -> Context 2 经 SSE 自动实时同步 ---
   const input1 = page1.locator('#settings-browser-tab-title');
@@ -318,19 +318,19 @@ try {
   assert.equal(await resetBtn1.isDisabled(), false);
   await resetBtn1.click();
 
-  await page1.waitForFunction(() => document.title === 'Pi Web');
-  assert.equal(await page1.title(), 'Pi Web');
+  await page1.waitForFunction(() => document.title === 'Agent Web Plus');
+  assert.equal(await page1.title(), 'Agent Web Plus');
   assert.equal(await input1.inputValue(), '');
 
-  await page2.waitForFunction(() => document.title === 'Pi Web');
-  assert.equal(await page2.title(), 'Pi Web');
+  await page2.waitForFunction(() => document.title === 'Agent Web Plus');
+  assert.equal(await page2.title(), 'Agent Web Plus');
 
   // --- 验证 6: 新开独立 Context 3 读取 Server 端持久化状态 ---
   const context3 = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page3 = await context3.newPage();
   await page3.goto(origin);
   await page3.waitForSelector('#settings-browser-tab-title');
-  assert.equal(await page3.title(), 'Pi Web');
+  assert.equal(await page3.title(), 'Agent Web Plus');
   await context3.close();
 
   // --- 验证 7: UI 几何空间拓扑与 Siblings 边界无重叠断言 (桌面与移动视口) ---

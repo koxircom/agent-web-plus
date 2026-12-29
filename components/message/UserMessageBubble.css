@@ -57,6 +57,39 @@ html[data-theme="black"] [data-user-message-bubble="true"] .markdown-user-messag
   color: rgba(241, 245, 249, 0.88);
 }
 
+/* Expanded long user messages scroll inside the bubble instead of overflowing into later messages. */
+[data-user-message-bubble="true"][data-user-message-expanded="true"] {
+  max-height: min(75vh, 600px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--user-fg, var(--text)) 42%, transparent) transparent;
+}
+
+[data-user-message-bubble="true"][data-user-message-expanded="true"]::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+[data-user-message-bubble="true"][data-user-message-expanded="true"]::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+[data-user-message-bubble="true"][data-user-message-expanded="true"]::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--user-fg, var(--text)) 42%, transparent);
+  border-radius: 999px;
+}
+
+[data-user-message-bubble="true"][data-user-message-expanded="true"]:hover,
+[data-user-message-bubble="true"][data-user-message-expanded="true"]:focus-within {
+  scrollbar-color: color-mix(in srgb, var(--user-fg, var(--text)) 62%, transparent) transparent;
+}
+
+[data-user-message-bubble="true"][data-user-message-expanded="true"]:hover::-webkit-scrollbar-thumb,
+[data-user-message-bubble="true"][data-user-message-expanded="true"]:focus-within::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--user-fg, var(--text)) 62%, transparent);
+}
+
 /* Hide scrollbars inside user bubbles until hovered or focused. */
 [data-user-message-bubble="true"] .awp-user-bubble-scroll,
 [data-user-message-bubble="true"] div[style*="overflow"] {

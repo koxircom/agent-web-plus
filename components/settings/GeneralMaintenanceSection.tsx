@@ -166,10 +166,10 @@ export function GeneralMaintenanceSection() {
               <ConfigButton
                 size="small"
                 variant="secondary"
-                title="手动重启 Pi Web 后台服务并在恢复后自动重新连接"
+                title="手动重启 Agent Web Plus 后台服务并在恢复后自动重新连接"
                 onClick={handleRestartService}
               >
-                重启 Pi Web
+                重启 Agent Web Plus
               </ConfigButton>
             </div>
           </div>

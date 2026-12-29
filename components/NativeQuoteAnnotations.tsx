@@ -475,6 +475,7 @@ function insertInlineQuoteTokenIntoComposer(quote: string): boolean {
     focusComposerWithCaret(textarea);
     if (textarea.isConnected) {
       textarea.setSelectionRange(caret, caret);
+      rememberComposerSelection(textarea);
     }
   } catch { /* 保持默认光标位置 */ }
   if (typeof requestAnimationFrame === "function") {
@@ -482,7 +483,10 @@ function insertInlineQuoteTokenIntoComposer(quote: string): boolean {
       try {
         if (!textarea.isConnected) return;
         focusComposerWithCaret(textarea);
-        textarea.setSelectionRange(caret, caret);
+        if (textarea.value === next) {
+          textarea.setSelectionRange(caret, caret);
+          rememberComposerSelection(textarea);
+        }
       } catch { /* 保持默认光标位置 */ }
     });
   }
@@ -1126,11 +1130,33 @@ export function NativeQuoteAnnotations({ sessionId: propSessionId }: { sessionId
   // changes) so quote insertion lands at the user's last caret position.
   useEffect(() => {
     if (typeof document === "undefined") return;
+    const snapCollapsedCaretOutOfQuoteToken = (textarea: HTMLTextAreaElement) => {
+      if (textarea.selectionStart !== textarea.selectionEnd) return;
+      const pos = textarea.selectionStart;
+      const value = textarea.value || "";
+      if (!value || pos <= 0 || !hasInlineQuoteTokens(value)) return;
+      const re = /❝ [^\n\u2063]*\u2063/g;
+      let match: RegExpExecArray | null;
+      while ((match = re.exec(value))) {
+        const tokenStart = match.index;
+        const tokenEnd = tokenStart + match[0].length;
+        const trailingSpaceAtEnd = value[tokenEnd] === " " && tokenEnd + 1 === value.length;
+        if ((pos > tokenStart && pos < tokenEnd) || (trailingSpaceAtEnd && pos === tokenEnd)) {
+          const nextCaret = trailingSpaceAtEnd ? tokenEnd + 1 : tokenEnd;
+          try { textarea.setSelectionRange(nextCaret, nextCaret); } catch { /* ignore */ }
+          return;
+        }
+      }
+    };
     const remember = (event: Event) => {
       const target = event.target as HTMLElement | null;
       if (!target || target.tagName !== "TEXTAREA" || !target.classList.contains("chat-input-textarea")) return;
       if (event.type !== "focusin" && document.activeElement !== target) return;
-      rememberComposerSelection(target as HTMLTextAreaElement);
+      const ta = target as HTMLTextAreaElement;
+      if (event.type === "click") {
+        snapCollapsedCaretOutOfQuoteToken(ta);
+      }
+      rememberComposerSelection(ta);
     };
     const types = ["focusin", "keyup", "click", "mouseup", "input", "compositionend"];
     for (const type of types) document.addEventListener(type, remember, true);

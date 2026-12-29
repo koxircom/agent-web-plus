@@ -246,20 +246,34 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       try {
         const cs = window.getComputedStyle(ta);
         const props = [
-          "font-family", "font-size", "font-weight", "font-style", "letter-spacing",
-          "line-height", "padding-top", "padding-right", "padding-bottom", "padding-left",
+          "font-family", "font-size", "font-weight", "font-style", "font-stretch",
+          "font-kerning", "font-variant-ligatures", "font-feature-settings",
+          "font-variation-settings", "font-optical-sizing",
+          "letter-spacing", "word-spacing", "line-height",
+          "padding-top", "padding-right", "padding-bottom", "padding-left",
           "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
           "text-transform", "text-indent", "white-space", "word-break", "overflow-wrap", "tab-size",
+          "text-rendering", "-webkit-font-smoothing",
         ];
         for (const prop of props) mirror.style.setProperty(prop, cs.getPropertyValue(prop));
+        if (ta.clientWidth > 0) {
+          mirror.style.width = `${ta.clientWidth}px`;
+          mirror.style.right = "auto";
+        } else {
+          mirror.style.removeProperty("width");
+          mirror.style.removeProperty("right");
+        }
         mirror.scrollTop = ta.scrollTop;
       } catch { /* ignore */ }
     };
     syncMirror();
+    let cancelled = false;
+    document.fonts?.ready?.then(() => { if (!cancelled) syncMirror(); }).catch(() => {});
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncMirror) : null;
     ro?.observe(ta);
     window.addEventListener("resize", syncMirror);
     return () => {
+      cancelled = true;
       ro?.disconnect();
       window.removeEventListener("resize", syncMirror);
     };
@@ -1679,6 +1693,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                     ? <span key={index} className="awp-inline-quote-mirror-token">{`❝ ${segment.preview ?? ""}`}</span>
                     : <React.Fragment key={index}>{segment.text}</React.Fragment>
                 ))}
+                {value.endsWith("\n") ? "\u200b" : null}
               </div>
             )}
           <textarea
