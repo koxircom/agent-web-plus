@@ -6,7 +6,9 @@ import { monitorEventLoopDelay, performance, type IntervalHistogram } from "node
 export const DEFAULT_EVENT_LOOP_RESOLUTION_MS = 20;
 export const DEFAULT_EVENT_LOOP_SAMPLE_INTERVAL_MS = 1_000;
 export const DEFAULT_EVENT_LOOP_JANK_THRESHOLD_MS = 100;
+export const DEFAULT_EVENT_LOOP_STALL_LOG_MS = 2_000;
 export const DEFAULT_EVENT_LOOP_HISTOGRAM_RESET_MS = 5 * 60 * 1_000;
+const MAX_RECENT_STALLS = 20;
 export const DEFAULT_TEMP_CLEANUP_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
 export const DEFAULT_TEMP_CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1_000;
 export const DEFAULT_TEMP_CLEANUP_INITIAL_DELAY_MS = 60 * 1_000;
@@ -56,6 +58,14 @@ export interface RuntimeMemoryTelemetry {
   arrayBuffersBytes: number;
 }
 
+export interface RuntimeEventLoopStallRecord {
+  at: number;
+  lagMs: number;
+  rssBytes: number;
+  activeRequests: number;
+  activeRoutes: Record<string, number>;
+}
+
 export interface RuntimeEventLoopTelemetry {
   active: boolean;
   source: "perf_hooks" | "timer_fallback" | "none";
@@ -67,6 +77,9 @@ export interface RuntimeEventLoopTelemetry {
   jankThresholdMs: number;
   lastJankAt: number | null;
   lastJankMs: number | null;
+  stallCount: number;
+  stallThresholdMs: number;
+  recentStalls: RuntimeEventLoopStallRecord[];
 }
 
 export interface RuntimeStorageCleanupTelemetry {
@@ -131,6 +144,8 @@ export interface RuntimeTelemetryOptions {
   resolutionMs?: number;
   sampleIntervalMs?: number;
   jankThresholdMs?: number;
+  stallThresholdMs?: number;
+  onStall?: (record: RuntimeEventLoopStallRecord) => void;
   histogramResetMs?: number;
   cleanupEnabled?: boolean;
   cleanupTtlMs?: number;
@@ -566,6 +581,20 @@ export function createRuntimeTelemetryController(
       60_000,
     ),
   );
+  const stallThresholdMs = Math.max(
+    100,
+    options.stallThresholdMs ?? parseDurationEnv(
+      process.env.PI_WEB_EVENT_LOOP_STALL_LOG_MS,
+      DEFAULT_EVENT_LOOP_STALL_LOG_MS,
+      100,
+      120_000,
+    ),
+  );
+  const onStall = options.onStall ?? ((record: RuntimeEventLoopStallRecord) => {
+    const rssMiB = Math.round((record.rssBytes / (1024 * 1024)) * 10) / 10;
+    const routes = Object.entries(record.activeRoutes).map(([k, v]) => `${k}=${v}`).join(",") || "none";
+    console.warn(`[event-loop-stall] lagMs=${record.lagMs} rssMiB=${rssMiB} active=${record.activeRequests} routes=${routes}`);
+  });
   const histogramResetMs = Math.max(sampleIntervalMs, options.histogramResetMs ?? DEFAULT_EVENT_LOOP_HISTOGRAM_RESET_MS);
   const cleanupEnabled = options.cleanupEnabled ?? parseBoolEnv(process.env.PI_WEB_TEMP_CLEANUP, true);
   const cleanupTtlMs = options.cleanupTtlMs ?? parseDurationEnv(
@@ -605,6 +634,8 @@ export function createRuntimeTelemetryController(
   let jankCount = 0;
   let lastJankAt: number | null = null;
   let lastJankMs: number | null = null;
+  let stallCount = 0;
+  const recentStalls: RuntimeEventLoopStallRecord[] = [];
   const fallbackSamples: number[] = [];
 
   const cleanupState: RuntimeStorageCleanupTelemetry = {
@@ -638,6 +669,24 @@ export function createRuntimeTelemetryController(
       jankCount += 1;
       lastJankAt = wallNow;
       lastJankMs = lagMs;
+    }
+    if (lagMs >= stallThresholdMs) {
+      stallCount += 1;
+      const inFlight = snapshotTrackedHttpRequests();
+      const record: RuntimeEventLoopStallRecord = {
+        at: wallNow,
+        lagMs,
+        rssBytes: safeByteCount(memoryUsageFn().rss),
+        activeRequests: inFlight.total,
+        activeRoutes: inFlight.routes,
+      };
+      recentStalls.push(record);
+      if (recentStalls.length > MAX_RECENT_STALLS) recentStalls.shift();
+      try {
+        onStall(record);
+      } catch {
+        // Diagnostics must never throw into the sample timer.
+      }
     }
 
     if (source === "timer_fallback") {
@@ -785,6 +834,9 @@ export function createRuntimeTelemetryController(
         jankThresholdMs,
         lastJankAt,
         lastJankMs,
+        stallCount,
+        stallThresholdMs,
+        recentStalls: [...recentStalls],
       };
     }
 
@@ -800,6 +852,9 @@ export function createRuntimeTelemetryController(
         jankThresholdMs,
         lastJankAt,
         lastJankMs,
+        stallCount,
+        stallThresholdMs,
+        recentStalls: [...recentStalls],
       };
     }
 
@@ -814,6 +869,9 @@ export function createRuntimeTelemetryController(
       jankThresholdMs,
       lastJankAt,
       lastJankMs,
+      stallCount,
+      stallThresholdMs,
+      recentStalls: [...recentStalls],
     };
   };
 
@@ -829,6 +887,49 @@ export function createRuntimeTelemetryController(
     }),
     runStorageCleanupNow,
   };
+}
+
+const ACTIVE_HTTP_ROUTES_KEY: symbol = Symbol.for("pi-web.activeHttpRoutes.v1");
+
+function getActiveHttpRoutesMap(): Map<string, number> {
+  const store = globalThis as Record<symbol, Map<string, number> | undefined>;
+  let map = store[ACTIVE_HTTP_ROUTES_KEY];
+  if (!map) {
+    map = new Map<string, number>();
+    store[ACTIVE_HTTP_ROUTES_KEY] = map;
+  }
+  return map;
+}
+
+/**
+ * Lightweight in-memory tracker for active route labels (no query strings,
+ * session IDs, or host paths) so event-loop stall records show concurrent work.
+ */
+export function beginTrackedHttpRequest(routeLabel: string): () => void {
+  const label = routeLabel.trim().slice(0, 64) || "unknown";
+  const map = getActiveHttpRoutesMap();
+  map.set(label, (map.get(label) ?? 0) + 1);
+  let closed = false;
+  return () => {
+    if (closed) return;
+    closed = true;
+    const next = (map.get(label) ?? 0) - 1;
+    if (next <= 0) map.delete(label);
+    else map.set(label, next);
+  };
+}
+
+export function snapshotTrackedHttpRequests(): { total: number; routes: Record<string, number> } {
+  const map = getActiveHttpRoutesMap();
+  const routes: Record<string, number> = {};
+  let total = 0;
+  for (const [label, count] of map.entries()) {
+    if (count > 0) {
+      routes[label] = count;
+      total += count;
+    }
+  }
+  return { total, routes };
 }
 
 const RUNTIME_TELEMETRY_KEY: symbol = Symbol.for("pi-web.runtimeTelemetry.v1");
@@ -869,6 +970,9 @@ export function getRuntimeTelemetrySnapshot(now = Date.now()): RuntimeTelemetryS
       jankThresholdMs: DEFAULT_EVENT_LOOP_JANK_THRESHOLD_MS,
       lastJankAt: null,
       lastJankMs: null,
+      stallCount: 0,
+      stallThresholdMs: DEFAULT_EVENT_LOOP_STALL_LOG_MS,
+      recentStalls: [],
     },
     storageCleanup: {
       enabled: parseBoolEnv(process.env.PI_WEB_TEMP_CLEANUP, true),

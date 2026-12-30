@@ -4,6 +4,7 @@
  * approval sound synthesizer, and React subscription store.
  */
 import { isEnhancementPluginEnabled } from "./enhancement-preferences-store";
+import { VISIBLE_STATUS_FRESHNESS_MS } from "./status-freshness";
 import {
   createCoreUiRuntime,
   createNotificationRuntimeController,
@@ -1096,7 +1097,9 @@ export function createProjectStatusController(deps: any) {
     const engine = currentProjectStatusEngine();
     if (!detail || !engine || detail.engine !== engine) return;
     const age = typeof detail.observedAt === "number" ? performance.now() - detail.observedAt : Infinity;
-    if (!detail.payload || !Array.isArray(detail.catalog) || age < 0 || age >= 12000) {
+    // Must match the sidebar's visible freshness window: a stalled poll keeps
+    // the last snapshot for up to 30s before it is downgraded to unavailable.
+    if (!detail.payload || !Array.isArray(detail.catalog) || age < 0 || age >= VISIBLE_STATUS_FRESHNESS_MS) {
       projectStatusLastPayload = null;
       projectStatusModel.unavailable("unavailable");
       syncProjectStatusIndicators();

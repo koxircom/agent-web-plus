@@ -6,7 +6,6 @@ import { isWindowsDrivePath } from "@/lib/cwd-os";
 import type { useRouter } from "next/navigation";
 import { withTabOpen, navigationEngine, type InitialNavigation } from "@/lib/initial-navigation";
 import { persistDraftNow, recordEngineComposerOwner, rekeyDraft } from "@/lib/draft-store";
-import { clearLastOpen, getLastOpenSession, workspaceKeyOf } from "@/lib/workspace-memory";
 import { getTabOpen } from "@/lib/tab-session";
 import { replaceSessionUrl, newSessionUrl } from "@/lib/session-navigation";
 import { missingCwdFromBody } from "@/lib/missing-cwd";
@@ -68,11 +67,10 @@ export function useAppShellExecutionEngine(params: {
   activeCwd: string | null;
   activeCwdRef: React.MutableRefObject<string | null>;
   navigationIntentRef: React.MutableRefObject<number>;
-  workspaceRestoreTokenRef: React.MutableRefObject<number>;
   sessionCatalog: SessionInfo[];
   activeNewSessionDraftKeyRef: React.MutableRefObject<string | null>;
   chatInputRef?: React.MutableRefObject<ChatInputHandle | null>;
-  suppressCwdBumpRef: React.MutableRefObject<boolean>;
+  suppressCwdBumpRef: React.MutableRefObject<string | null>;
   advanceNavigationIntent: () => number;
   invalidateWorkspaceRestore: () => void;
   newSessionRef: React.MutableRefObject<(sessionId: string, requestedCwd: string, requestedEngine?: "pi" | "codex" | "acp") => void>;
@@ -106,7 +104,6 @@ export function useAppShellExecutionEngine(params: {
     activeCwd,
     activeCwdRef,
     navigationIntentRef,
-    workspaceRestoreTokenRef,
     sessionCatalog,
     activeNewSessionDraftKeyRef,
     chatInputRef,
@@ -370,7 +367,7 @@ export function useAppShellExecutionEngine(params: {
 
         // The sidebar will notify us when it adopts this cwd. Avoid remounting
         // the just-created empty chat during that initial synchronization.
-        suppressCwdBumpRef.current = true;
+        suppressCwdBumpRef.current = data.cwd;
         const draftId = `initial:${requestedCwd}`;
         setNewSessionDraftId(draftId);
         activeNewSessionDraftKeyRef.current = buildNewSessionDraftKey(draftId, engine);
@@ -792,47 +789,6 @@ export function useAppShellExecutionEngine(params: {
   }, [applyExecutionEngine, beginCodexProjectCatalog, chatInputRef, finishCodexProjectCatalog]);
 
 
-  const restoreWorkspaceContext = useCallback((projectKey: string, cwd: string) => {
-    const token = ++workspaceRestoreTokenRef.current;
-    const lastOpenSessionId = getLastOpenSession(projectKey);
-    if (!lastOpenSessionId) return;
-    const adopt = (d: { sessions: SessionInfo[] } | null) => {
-      if (token !== workspaceRestoreTokenRef.current) return;
-      const s = d?.sessions.find((x) => x.id === lastOpenSessionId);
-      if (!s) {
-        if (d) clearLastOpen(projectKey);
-        return;
-      }
-      if (workspaceKeyOf(s) !== projectKey) {
-        clearLastOpen(projectKey);
-        return;
-      }
-      const activeDraftKey = activeNewSessionDraftKeyRef.current;
-      if (activeDraftKey) {
-        const draftEngine = engineOfNewSessionDraftKey(activeDraftKey) ?? executionEngineRef.current;
-        rekeyDraft(activeDraftKey, parkedNewSessionDraftKey(cwd, draftEngine));
-      }
-      activeNewSessionDraftKeyRef.current = null;
-      setSelectedSession(s);
-      setSessionKey((k) => k + 1);
-      if (new URLSearchParams(window.location.search).get("session") !== s.id) {
-        replaceSessionUrl(`?session=${encodeURIComponent(s.id)}`);
-      }
-    };
-    const engine = executionEngineRef.current;
-    const requestedSessionSource = initialSessionId ? codexSessionConnectionId(initialSessionId) : null;
-    const catalogConnectionId = requestedSessionSource ?? selectedCodexConnectionId ?? "legacy";
-    const engineSessions = sessionCatalog.filter((session) => classifySessionEngine(session.id) === engine
-      && (engine !== "codex" || codexSessionConnectionId(session.id) === catalogConnectionId));
-    if (engineSessions.length > 0) {
-      adopt({ sessions: engineSessions });
-      return;
-    }
-    void fetch(`/api/sessions?engine=${engine}${engine === "codex" ? connectionQuery(catalogConnectionId) : ""}`)
-      .then((r) => (r.ok ? (r.json() as Promise<{ sessions: SessionInfo[] }>) : null))
-      .then(adopt)
-      .catch(() => {});
-  }, [activeNewSessionDraftKeyRef, initialSessionId, selectedCodexConnectionId, sessionCatalog, setSelectedSession, setSessionKey, workspaceRestoreTokenRef]);
 
   const handleStartNewSessionFromStaleCwd = useCallback(() => {
     if (initialNavigation.requestedCwd) forgetRequestedCwd(initialNavigation.requestedCwd, router);
@@ -844,7 +800,6 @@ export function useAppShellExecutionEngine(params: {
   return {
     initialCwdStatus,
     handleStartNewSessionFromStaleCwd,
-    restoreWorkspaceContext,
     initialCwdError,
     handleRetryInitialCwd,
     executionEngine,

@@ -4,6 +4,8 @@
  * approval sound synthesizer, and runtime controller extracted from module 04.
  */
 
+import { VISIBLE_STATUS_FRESHNESS_MS } from "./status-freshness";
+
 export function createProjectStatusModel() {
   let catalog = new Map<string, any>();
   let entries = new Map<string, any>();
@@ -1147,7 +1149,9 @@ export function createProjectStatusController(deps: any) {
     const engine = currentProjectStatusEngine();
     if (!detail || !engine || detail.engine !== engine) return;
     const age = typeof detail.observedAt === "number" ? performance.now() - detail.observedAt : Infinity;
-    if (!detail.payload || !Array.isArray(detail.catalog) || age < 0 || age >= 12000) {
+    // Must match the sidebar's visible freshness window (30s) so a stalled
+    // status poll does not downgrade the whole sidebar early.
+    if (!detail.payload || !Array.isArray(detail.catalog) || age < 0 || age >= VISIBLE_STATUS_FRESHNESS_MS) {
       projectStatusLastPayload = null;
       projectStatusModel.unavailable("unavailable");
       syncProjectStatusIndicators();

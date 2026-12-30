@@ -1,5 +1,6 @@
 import "server-only";
 import { readExecutionEngineSettings } from "./execution-engine-settings";
+import { LEGACY_CODEX_CONNECTION_ID, readCodexConnectionRegistry } from "./codex-connection-registry";
 import { codexAttentionNotificationsEnabled, notifyCodexAttention } from "./codex-attention-notifications";
 import type { CodexRequest } from "./execution-engines/codex-projection";
 
@@ -14,7 +15,17 @@ type MonitorOptions = {
 export function createCodexAttentionMonitor(options: MonitorOptions = {}) {
   let active: Promise<void> | null = null;
   const controller = new AbortController();
-  const enabled = options.enabled ?? (async () => (await readExecutionEngineSettings()).codex.enabled && await codexAttentionNotificationsEnabled());
+  const isLegacyBridgeEnabled = async () => {
+    try {
+      const registry = await readCodexConnectionRegistry();
+      const legacy = registry.connections.find((item) => item.id === LEGACY_CODEX_CONNECTION_ID);
+      if (legacy && legacy.enabled === false) return false;
+    } catch {
+      // Missing or unreadable registry falls back to legacy execution-engines setting.
+    }
+    return true;
+  };
+  const enabled = options.enabled ?? (async () => (await readExecutionEngineSettings()).codex.enabled && await isLegacyBridgeEnabled() && await codexAttentionNotificationsEnabled());
   const read = options.read ?? (async signal => (await import("./execution-engines/codex-engine")).readCodexAttentionSnapshot(signal));
   const notify = options.notify ?? notifyCodexAttention;
   const tick = () => active ||= (async () => {

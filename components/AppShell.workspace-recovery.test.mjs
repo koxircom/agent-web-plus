@@ -95,7 +95,7 @@ function createHarness({
     selectedCodexConnectionIdRef: { current: null },
     connectionQuery: () => '',
     newSessionCwdRef: { current: null },
-    suppressCwdBumpRef: { current: false },
+    suppressCwdBumpRef: { current: null },
     activeNewSessionDraftKeyRef: { current: null },
     initialCwdStatus: status,
     initialCwdError: error,

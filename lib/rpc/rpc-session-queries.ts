@@ -240,7 +240,10 @@ export function getRpcProjectStatusSnapshot() {
   const status = getProjectStatusLedger().snapshot(runningIds, [...getRegistry().values()]
     .filter(session => session.isAlive())
     .map(session => ({ sessionId: session.sessionId, pendingRequests: session.getPendingProjectRequests() })), completionReview);
-  return { ...status, completionReview };
+  // runningSessionIds must come from the same sample as statusSnapshot;
+  // re-sampling in the route can disagree on a run boundary and the client
+  // rejects the whole snapshot as unavailable.
+  return { ...status, completionReview, runningSessionIds: runningIds };
 }
 
 export async function markPiCompletionsViewed(sessionId: string, runIds: string[]) {

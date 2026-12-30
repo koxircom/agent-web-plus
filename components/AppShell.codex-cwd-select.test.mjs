@@ -35,7 +35,7 @@ test("selecting a Codex worktree session survives subsequent sidebar handleCwdCh
     useCallback: (cb) => cb,
     activeNewSessionDraftKeyRef: { current: null },
     activeProjectKeyRef: { current: "synology|work" },
-    suppressCwdBumpRef: { current: false },
+    suppressCwdBumpRef: { current: null },
     branchLeafChangeFnRef: { current: null },
     activeCwd: "/home/koxir/Work",
     activeFileTabId: null,

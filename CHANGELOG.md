@@ -3,6 +3,27 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.53.44] - 2026-12-30
+
+### Fixed
+- **统一状态新鲜期常量与漏改位置对齐**：新增共享模块 `lib/status-freshness.ts`，将 `hooks/useTabFavicon.ts`、`lib/session-completion-view.ts`、`components/SessionSidebar.tsx`（BroadcastChannel 接收窗口与 Codex 过旧校验）、`lib/project-status-store.ts`、`lib/native-project-status-engine.ts` 全部对齐至可见 30 秒 / 后台 12 秒。
+- **真正重叠执行等待快照查询与状态采样**：`/api/agent/running` 与 `/api/events/multiplex` 改为先发起异步 `getRpcWaitingSessionsSnapshot()` 再执行同步 `getRpcProjectStatusSnapshot()`，并去掉 `Promise.resolve` 假并行包装。
+- **终结已停用 legacy Codex 桥接的 15 秒 502 日志风暴**：`lib/codex-attention-monitor.ts` 在 `codex-connections.json` 明确将 `legacy` 置为 `enabled: false` 时跳过后台轮询，避免持续向 `127.0.0.1:19099/api/login` 发起失败连接淹没诊断日志。
+- **项目切换边界与死代码清理**：`components/AppShell.tsx` 中 `activeProjectKeyRef` 改在 `suppressCwdBumpRef` 返回之后更新并对 cwd 做斜杠/盘符归一化比较；移除 `components/app-shell/useAppShellExecutionEngine.ts` 中已无调用方的 `restoreWorkspaceContext` 死代码及多余参数/导入。
+- **增强服务端事件循环卡顿诊断**：复用 `lib/runtime-telemetry.ts` 新增 `stallCount`、`stallThresholdMs`、`recentStalls` 环形缓冲与脱敏路由并发计数（`beginTrackedHttpRequest`），冻结 ≥2 秒时记录单行 `[event-loop-stall]` 告警并暴露于 `/api/health?detail=1`。
+
+## [1.53.43] - 2026-12-30
+
+### Fixed
+- **状态轮询偶发慢响应导致整页“状态待确认”修复**：`/api/agent/running` 轮询失败此前会立即清空快照并把所有会话降级为未知状态；现保留最近一次已校验快照直到新鲜期（可见标签 30 秒，后台标签 12 秒），仅持续不可用才降级。
+- **服务端状态快照同源化**：`runningSessionIds` 与 `statusSnapshot.executions` 改为同一次采样（Pi/ACP），避免运行边界瞬间两次采样不一致被客户端整包拒绝。（注：`multiplex` 异步重叠与 `Promise.resolve` 假并行已在 `1.53.44` 修正。）
+
+## [1.53.42] - 2026-12-30
+
+### Fixed
+- **切换工作项目后底部 composer 项目未跟随修复**：`suppressCwdBumpRef` 由一次性布尔改为记录待抑制的目标 cwd，仅当侧栏同步的 cwd 与目标一致时才跳过重挂载；初始 cwd 校验后残留的抑制标志不再吞掉用户第一次项目切换，左上角切换项目后底部 composer 立即跟随到新项目并同步更新 URL。
+- **切换项目不再自动跳回上次打开的会话**：跨项目切换始终停留在目标项目的新会话创建界面（保留该项目新会话草稿），不再由 `restoreWorkspaceContext` 自动恢复旧会话。
+
 ## [1.53.41] - 2026-12-29
 
 ### Fixed

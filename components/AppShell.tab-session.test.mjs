@@ -40,7 +40,11 @@ test("New session is remembered as this tab's selection", () => {
 test("explicit cwd arms initial synchronization before child effects can restore history", () => {
   assert.match(
     source,
-    /const suppressCwdBumpRef = useRef\(initialNavigation\.requestedCwd !== null\);/,
+    /const suppressCwdBumpRef = useRef<string \| null>\(initialNavigation\.requestedCwd\);/,
+  );
+  assert.match(
+    source,
+    /const suppressedCwd = suppressCwdBumpRef\.current;[\s\S]*?normalizeCwdKey\(cwd\) === normalizeCwdKey\(suppressedCwd\)[\s\S]*?return;[\s\S]*?activeProjectKeyRef\.current = newProject;/,
   );
   assert.ok(
     source.indexOf("const suppressCwdBumpRef") < source.indexOf("const handleCwdChange"),

@@ -1,5 +1,9 @@
 "use client";
 import {
+  HIDDEN_STATUS_FRESHNESS_MS,
+  VISIBLE_STATUS_FRESHNESS_MS,
+} from "../lib/status-freshness";
+import {
   SESSION_LIST_ITEM_HEIGHT,
   SESSION_TAG_ROW_EXTRA,
   getSessionListIndices,
@@ -997,10 +1001,11 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       clearExpiry();
       // A hidden tab cannot keep proving the last status. Expire the shared
       // snapshot rather than silently retaining running/idle indefinitely.
+      const freshnessMs = document.visibilityState === "visible" ? VISIBLE_STATUS_FRESHNESS_MS : HIDDEN_STATUS_FRESHNESS_MS;
       if (!stopped) expiryTimer = setTimeout(() => {
         if (document.visibilityState === "visible") unavailable();
         else invalidateSnapshot(); // A suspended native picker is not a transport failure.
-      }, 12000);
+      }, freshnessMs);
     };
     const accept = (data: { runningSessionIds: string[]; nativeUnreadSessionIds?: string[]; completionNotificationSuppressedSessionIds?: string[];
       statusSnapshot?: { epoch: string; revision: number; executions: { state: string; sessionId: string; terminalEntryId?: string }[] };
@@ -1081,7 +1086,8 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     let consecutivePollFailures = 0;
     let authPollRejected = false;
     if (channel) channel.onmessage = event => {
-      if (event.data?.payload && Date.now() - event.data.at < 12000 && accept(event.data.payload, false, event.data.catalog, event.data.startedAt ?? event.data.at)) {
+      const broadcastMaxAge = document.visibilityState === "visible" ? VISIBLE_STATUS_FRESHNESS_MS : HIDDEN_STATUS_FRESHNESS_MS;
+      if (event.data?.payload && Date.now() - event.data.at < broadcastMaxAge && accept(event.data.payload, false, event.data.catalog, event.data.startedAt ?? event.data.at)) {
         // A fresh sibling snapshot makes another background request unnecessary.
         if (document.visibilityState !== "visible") schedule();
       }
@@ -1131,7 +1137,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         // A long request can finish after the freshness window has elapsed.
         // Its catalog may warm the next poll, but it cannot make stale task
         // facts authoritative again.
-        if (executionEngine === "codex" && performance.now() - startedAt >= 12000) {
+        if (executionEngine === "codex" && performance.now() - startedAt >= VISIBLE_STATUS_FRESHNESS_MS) {
           unavailable();
           diagnostic.fail(new Error("Status snapshot expired"), { status: responseStatus });
           return;
@@ -1146,11 +1152,10 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         if (aborted && !timedOut) outcome = "aborted";
         if (!aborted) consecutivePollFailures += 1;
         diagnostic.fail(error, { status: responseStatus, timedOut, cancelled: aborted });
-        if (!stopped && controller === current && current.signal.reason !== "tab-hidden") {
-          // Discard stale task indicators immediately, but let the existing
-          // visible freshness deadline distinguish one failed read from outage.
-          invalidateSnapshot();
-        }
+        // Keep the last verified snapshot until the freshness deadline: one
+        // slow/aborted poll (server busy, network blip) must not blank every
+        // session into unknown. The expiry timer still downgrades a sustained
+        // outage to unavailable.
       } finally {
         noteRunningPoll(pollStartedAt, outcome, responseStatus ?? null, answeredAt);
         clearTimeout(timeout);
