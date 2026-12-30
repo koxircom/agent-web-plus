@@ -483,11 +483,11 @@ test("generateUsageLedger properly releases and closes lock fd on both success a
     assert.equal(fs.existsSync(lockFile), false, "Lock file must not remain after successful ledger run");
 
     // 3. scan 抛错场景验证：锁外扫描抛错，不曾持锁，也不会泄露锁
-    const malformedFile = path.join(sb.sessionsDir, "malformed-session.jsonl");
+    //    （畸形 JSON 行现在是容错跳过，不再作为抛错触发器；改用 session 头缺 id）
+    const malformedFile = path.join(sb.sessionsDir, "broken-header-session.jsonl");
     fs.writeFileSync(
       malformedFile,
-      JSON.stringify({ type: "session", id: "sess-scan-error" }) + "\n" +
-      "{\"invalid-json-line-causing-malformed-error\n" +
+      JSON.stringify({ type: "session" }) + "\n" +
       JSON.stringify({ type: "message", id: "msg-after" }) + "\n",
       "utf8"
     );
@@ -501,11 +501,53 @@ test("generateUsageLedger properly releases and closes lock fd on both success a
     });
 
     assert.equal(errorOutcome.ok, false, "generateUsageLedger must throw when session scan fails");
-    assert.match(errorOutcome.error.message, /malformed JSON/);
+    assert.match(errorOutcome.error.message, /Session header missing id/);
     const errorTrace = errorOutcome.events;
     const errOpen = errorTrace.find(e => e.action === "open");
     assert.equal(errOpen, undefined, "When scan throws outside lock, write lock must not have been acquired");
     assert.equal(fs.existsSync(lockFile), false, "Lock file must not exist when scan throws");
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test("generateUsageLedger skips malformed session lines and records them in audit", async () => {
+  const sb = createSandbox();
+  try {
+    const malformedFile = path.join(sb.sessionsDir, "malformed-line-session.jsonl");
+    fs.writeFileSync(
+      malformedFile,
+      JSON.stringify({ type: "session", id: "sess-malformed-line" }) + "\n" +
+      JSON.stringify({
+        type: "message",
+        id: "msg-before",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: { role: "assistant", content: [{ type: "text", text: "ok" }], usage: { input: 1, output: 2, totalTokens: 3 } },
+      }) + "\n" +
+      "\u0000".repeat(64) + "\n" +
+      JSON.stringify({
+        type: "message",
+        id: "msg-after",
+        timestamp: "2026-01-01T00:01:00.000Z",
+        message: { role: "assistant", content: [{ type: "text", text: "ok" }], usage: { input: 4, output: 5, totalTokens: 9 } },
+      }) + "\n",
+      "utf8"
+    );
+
+    const { ledger } = await generateUsageLedger({
+      sessionsRoot: sb.sessionsDir,
+      colleagueSessionsRoot: null,
+      dataDir: sb.dataDir,
+    });
+
+    const sourceKey = Object.keys(ledger.sources)[0];
+    const audit = ledger.sources[sourceKey].audit;
+    assert.equal(audit.malformedLines, 1, "Malformed line must be counted in audit");
+    assert.ok(
+      audit.malformedSamples.some(s => s.includes("malformed-line-session.jsonl")),
+      "Audit must keep a bounded sample of malformed lines"
+    );
+    assert.equal(ledger.totals.totalTokens, 12, "Usage after the malformed line must still be aggregated");
   } finally {
     sb.cleanup();
   }
