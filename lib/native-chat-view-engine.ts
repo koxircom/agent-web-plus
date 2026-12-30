@@ -86,13 +86,15 @@ export function upsertModelSpeedBadge(msg: any, metrics: any, docArg?: any): voi
       if (!doc) continue;
       badge = doc.createElement("span");
       badge.className = "pi-enh-model-speed";
-      badge.style.padding = "1px 6px";
+      badge.style.padding = "2px 6px";
       badge.style.borderRadius = "4px";
       badge.style.color = "#fff";
       badge.style.fontSize = "11px";
       badge.style.fontWeight = "400";
+      badge.style.lineHeight = "1";
       badge.style.display = "inline-flex";
       badge.style.alignItems = "center";
+      badge.style.justifyContent = "center";
       badge.style.cursor = "default";
       host.appendChild(badge);
     }
