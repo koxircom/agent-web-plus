@@ -374,7 +374,14 @@ async function scanSession(file, state, source, audit, options = {}) {
     try { e = JSON.parse(line); }
     catch (err) {
       if (final) { audit.partialLines++; return; }
-      throw new Error(`${path.basename(file)}:${lineNo}: malformed JSON`);
+      // One corrupted line (e.g. a NUL-filled line left by an interrupted
+      // write) must not invalidate the whole ledger snapshot. Skip it, keep an
+      // auditable count plus a bounded sample, and continue scanning.
+      audit.malformedLines = (audit.malformedLines || 0) + 1;
+      if (!Array.isArray(audit.malformedSamples)) audit.malformedSamples = [];
+      if (audit.malformedSamples.length < 5) audit.malformedSamples.push(`${path.basename(file)}:${lineNo}`);
+      console.warn(`[usage] Skipped malformed session line ${path.basename(file)}:${lineNo}`);
+      return;
     }
     if (e.type === "session") {
       sessionId = e.id;
@@ -894,7 +901,7 @@ async function generateUsageLedger(options = {}) {
     }
   }
 
-  const audit = { assistant: 0, subagentResults: 0, system: 0, partialLines: 0, aggregateOnlyTasks: 0, abandonedToolCalls: 0 };
+  const audit = { assistant: 0, subagentResults: 0, system: 0, partialLines: 0, malformedLines: 0, malformedSamples: [], aggregateOnlyTasks: 0, abandonedToolCalls: 0 };
   const files = scanFiles(root);
   const colleagueRoot = options.colleagueSessionsRoot !== undefined
     ? options.colleagueSessionsRoot

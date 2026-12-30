@@ -44,7 +44,7 @@ port.on("message", (message: { id: number; refresh: boolean }) => {
     } catch (error) {
       const markedMode = (error as { mode?: unknown } | null)?.mode;
       if (markedMode === "legacy-central" || markedMode === "native-local") mode = markedMode;
-      console.warn("[usage-ledger] Snapshot computation failed");
+      console.warn("[usage-ledger] Snapshot computation failed:", error instanceof Error ? error.message : String(error));
       const body = new TextEncoder().encode(JSON.stringify({ error: "未能获取到有效的账本快照数据" }));
       port.postMessage({ id: message.id, mode, body, status: 503 }, [body.buffer]);
     }
