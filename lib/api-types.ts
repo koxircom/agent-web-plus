@@ -812,6 +812,7 @@ export interface RuntimeUpgradeProgress {
   target: "app" | "pi" | "durable";
   state:
     | "idle"
+    | "queued"
     | "preparing"
     | "resolving"
     | "downloading"

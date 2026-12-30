@@ -45,7 +45,7 @@ var require_windows_private_config_store = __commonJS({
     var { StringDecoder } = __require("node:string_decoder");
     var fs4 = __require("node:fs");
     var path7 = __require("node:path");
-    var CONFIG_FILES = /* @__PURE__ */ new Set(["execution-engines.json", "codex-connections.json"]);
+    var CONFIG_FILES = /* @__PURE__ */ new Set(["execution-engines.json", "codex-connections.json", "acp-settings.json"]);
     var MAX_CONFIG_BYTES = 8 * 1024 * 1024;
     var HELPER_RELATIVE_PATH = path7.join("bin", "windows-private-config-store.ps1");
     var lockContext = new AsyncLocalStorage();
@@ -1054,12 +1054,12 @@ function findDotNextPackageRoot(startDir) {
   }
   return null;
 }
-function isPiWebPackageRoot(dir) {
+function isAgentWebPackageRoot(dir) {
   const pkgJsonPath = join(dir, "package.json");
   if (!existsSync(pkgJsonPath)) return false;
   try {
     const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
-    return pkg.name === "@agegr/pi-web";
+    return pkg.name === "agent-web-plus";
   } catch {
     return false;
   }
@@ -1070,7 +1070,7 @@ function findOwningPackageRoot(startDir) {
   let current = resolvePath(startDir);
   for (let depth = 0; depth < 12; depth += 1) {
     const guardBinDir2 = join(current, "bin", "usage-guard");
-    if (existsSync(guardBinDir2) || isPiWebPackageRoot(current)) {
+    if (existsSync(guardBinDir2) || isAgentWebPackageRoot(current)) {
       return current;
     }
     const parent = dirname(current);

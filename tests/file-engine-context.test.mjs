@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createJiti } from "jiti";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NextRequest } from "next/server.js";
@@ -10,15 +10,17 @@ import { openFileTab } from "../components/file-tab-state.ts";
 const sandbox = mkdtempSync(join(tmpdir(), "file-engine-test-"));
 process.env.PI_CODING_AGENT_DIR = sandbox;
 
-// Mock settings with codex enabled
+// Mock settings with codex enabled (private 0o600 required by execution-engine-settings)
 const settingsDir = sandbox;
-writeFileSync(
-  join(settingsDir, "execution-engines.json"),
-  JSON.stringify({
-    defaultEngine: "pi",
-    codex: { enabled: true, url: "http://127.0.0.1:30149" },
-  }),
-);
+function writePrivateExecutionEngines(payload) {
+  const target = join(settingsDir, "execution-engines.json");
+  writeFileSync(target, JSON.stringify(payload), { mode: 0o600 });
+  chmodSync(target, 0o600);
+}
+writePrivateExecutionEngines({
+  defaultEngine: "pi",
+  codex: { enabled: true, url: "http://127.0.0.1:30149" },
+});
 
 const originalFetch = globalThis.fetch;
 const uploadedFixtures = [];
@@ -131,13 +133,10 @@ test("反例1: defaultPi + sessionless engineCodex: 显式访问Codex工作区�
 
 test("反例2: defaultCodex + explicitPi: 真实切换配置后显式访问Pi，不走Codex工作区，随后恢复状态", async () => {
   // 在隔离 settings 中真实切换为 defaultCodex
-  writeFileSync(
-    join(settingsDir, "execution-engines.json"),
-    JSON.stringify({
-      defaultEngine: "codex",
-      codex: { enabled: true, url: "http://127.0.0.1:30149" },
-    }),
-  );
+  writePrivateExecutionEngines({
+    defaultEngine: "codex",
+    codex: { enabled: true, url: "http://127.0.0.1:30149" },
+  });
   try {
     assert.equal(await shouldUseCodexWorkspace(null), true, "默认应为Codex");
     const result = await shouldUseCodexWorkspace(null, "pi");
@@ -155,13 +154,10 @@ test("反例2: defaultCodex + explicitPi: 真实切换配置后显式访问Pi，
     assert(!local.entries.some((entry) => entry.name === "codex-only-native-entry.ts"));
   } finally {
     // 恢复测试状态
-    writeFileSync(
-      join(settingsDir, "execution-engines.json"),
-      JSON.stringify({
-        defaultEngine: "pi",
-        codex: { enabled: true, url: "http://127.0.0.1:30149" },
-      }),
-    );
+    writePrivateExecutionEngines({
+      defaultEngine: "pi",
+      codex: { enabled: true, url: "http://127.0.0.1:30149" },
+    });
   }
 });
 

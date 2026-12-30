@@ -18,7 +18,10 @@ type JobMeta = {
   interruptedAt?: string; cancelRequestedAt?: string;
 };
 type IdentityCapture = { identities: Record<string, string>; errors: Record<string, string> };
-type Job = { meta: JobMeta; events: DeleteJobEvent[]; controller?: AbortController };
+type Job = {
+  meta: JobMeta; events: DeleteJobEvent[]; controller?: AbortController;
+  fd?: number; unsyncedFrames?: number; lastFsyncAt?: number;
+};
 export class DeleteJobError extends Error {
   readonly code = "session_delete_job_error";
   constructor(message: string, public status = 400) { super(message); }
@@ -72,9 +75,30 @@ export function createSessionDeleteJobStore(agentDir: string, dependencies: {
   const eventPath = (id: string) => join(directory, id + ".ndjson");
   function append(job: Job, frame: BatchDeleteFrame) {
     const event = { seq: job.events.length + 1, frame };
-    const fd = openSync(eventPath(job.meta.id), "a", 0o600);
-    try { writeFileSync(fd, JSON.stringify(event) + "\n"); fsyncSync(fd); }
-    finally { closeSync(fd); }
+    if (job.fd === undefined) job.fd = openSync(eventPath(job.meta.id), "a", 0o600);
+    try {
+      writeFileSync(job.fd, JSON.stringify(event) + "\n");
+    } catch (error) {
+      try { closeSync(job.fd); } catch { /* ignore */ }
+      job.fd = undefined;
+      throw error;
+    }
+    job.unsyncedFrames = (job.unsyncedFrames ?? 0) + 1;
+    const now = Date.now();
+    // Batch fsyncs instead of syncing every single frame: a 113-item batch emits
+    // 200+ frames back-to-back, and per-frame fsync blocks the whole event loop.
+    // Progress stays durable on disk within 100ms/32 frames and at terminal frames.
+    if (
+      frame.type === "start" || frame.type === "done" ||
+      job.unsyncedFrames >= 32 || now - (job.lastFsyncAt ?? 0) >= 100
+    ) {
+      fsyncSync(job.fd);
+      job.lastFsyncAt = now;
+      job.unsyncedFrames = 0;
+    }
+    if (frame.type === "done") {
+      try { closeSync(job.fd); } finally { job.fd = undefined; }
+    }
     job.events.push(event);
   }
   function saveMeta(job: Job) { writePrivateFileAtomicSync(metaPath(job.meta.id), JSON.stringify(job.meta)); }
@@ -206,7 +230,14 @@ export function createSessionDeleteJobStore(agentDir: string, dependencies: {
     } catch {
       // A persisted item-start without a persisted result stays unknown, never replayed.
       recover(job, "后台任务中断；请核对已派发项结果，未派发项没有执行。不会自动重复删除。");
-    } finally { active.delete(job.meta.id); }
+    } finally {
+      if (job.fd !== undefined) {
+        try { fsyncSync(job.fd); } catch { /* best effort */ }
+        try { closeSync(job.fd); } catch { /* best effort */ }
+        job.fd = undefined;
+      }
+      active.delete(job.meta.id);
+    }
   }
   return {
     create(id: string, requested: string[]): ReturnType<typeof info> {

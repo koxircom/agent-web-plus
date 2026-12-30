@@ -5,10 +5,11 @@ import { mountTabThemeColor } from "@/lib/browser-tab-appearance";
 import { mountTabFavicon, type TabFaviconController } from "@/lib/tab-favicon";
 import { deriveNativeTabStatus, type NativeTabStatusEnvelope } from "@/lib/tab-status";
 import { isSettingsPluginEnabled, settingsExtensionRegistry } from "@/lib/settings-extensions";
+import { VISIBLE_STATUS_FRESHNESS_MS } from "../lib/status-freshness";
 
 type PublishedStatus = NativeTabStatusEnvelope & { observedAt: number };
 type TabWindow = Window & { __PI_WEB_TAB_STATUS_CONTEXT__?: PublishedStatus };
-const STATUS_TTL_MS = 12000;
+const STATUS_TTL_MS = VISIBLE_STATUS_FRESHNESS_MS;
 
 /** SessionSidebar owns the status transport; this hook only renders its latest
  * engine-scoped snapshot and stops its icon when the snapshot becomes stale. */

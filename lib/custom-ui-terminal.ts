@@ -19,7 +19,7 @@ export interface HeadlessCustomUiTui {
 // server's own stdio is no terminal the person sees, so there is nothing to hand over. Say so,
 // instead of "tui.stop is not a function", before the extension spawns anything.
 export const NO_TERMINAL_HANDOVER =
-  "Pi Web draws this extension's UI in the browser and has no terminal to hand over (tui.stop/tui.start)";
+  "Agent Web Plus draws this extension's UI in the browser and has no terminal to hand over (tui.stop/tui.start)";
 
 function noTerminalHandover(): never {
   throw new Error(NO_TERMINAL_HANDOVER);

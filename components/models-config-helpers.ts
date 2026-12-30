@@ -1,7 +1,21 @@
 import type { EnabledModelsModelView, EnabledModelsProviderView } from "@/lib/enabled-models";
 import type { ModelCatalogPreset } from "@/lib/model-catalog";
 import type { DiscoveredModel } from "@/lib/model-discovery";
+import { stripModelsConfigOverlaysInPlace } from "@/lib/shared-models-config-fetch";
 import type { ModelEntry } from "./models-config/models-config-types";
+
+/**
+ * Strips archive, canonical decorator, and sidebar UI-slice fields returned by GET /api/models-config
+ * so saving provider/model edits never false-conflicts (HTTP 409) or overwrites concurrent pin,
+ * read-watermark, or shortcut updates on disk.
+ */
+export function stripAuthoritativeModelsConfigFields<T extends object>(
+  input: T,
+): T {
+  const next: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+  stripModelsConfigOverlaysInPlace(next, { includeUiSlices: true });
+  return next as T;
+}
 
 export interface CompatEntry {
   compat?: Record<string, unknown>;

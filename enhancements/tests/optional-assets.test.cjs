@@ -4,7 +4,7 @@ const root=path.resolve(__dirname,'..');
 function fixture(){
  const nodes=[],timers=new Map();let next=0;
  const context={Map,Promise,Error,setTimeout:cb=>{timers.set(++next,cb);return next;},clearTimeout:id=>timers.delete(id),document:{createElement:()=>({dataset:{},remove(){this.removed=true;}}),head:{appendChild:n=>nodes.push(n)}}};context.window=context;
- const assets={'xlsx-engine':{path:'/pi-web-assets/xlsx-engine-owned.js',integrity:'sha256-owned'},'usage-panel':{path:'/pi-web-assets/usage-panel-owned.js',integrity:'sha256-panel'},'image-editor':{path:'/pi-web-assets/image-editor-owned.js',integrity:'sha256-editor'}};
+ const assets={'xlsx-engine':{path:'/agent-web-assets/xlsx-engine-owned.js',integrity:'sha256-owned'},'usage-panel':{path:'/agent-web-assets/usage-panel-owned.js',integrity:'sha256-panel'},'image-editor':{path:'/agent-web-assets/image-editor-owned.js',integrity:'sha256-editor'}};
  vm.runInNewContext(fs.readFileSync(root+'/lazy-assets.js','utf8').replace('__PI_OPTIONAL_ASSET_MANIFEST_PLACEHOLDER__',JSON.stringify(assets)),context);
  return{context,nodes,timers,load:context.__PI_ENH_LOAD_OPTIONAL__};
 }

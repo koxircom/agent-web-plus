@@ -39,6 +39,7 @@ import { maskArgs, maskCommand, maskUrl } from "./mcp-secrets";
 import { mcpOAuthStoreKeys } from "./mcp-sign-out";
 import { readMcpHostInactive, withMcpStatuses } from "./mcp-status";
 import { findWebPasswordField, resolvedConfigValues, WEB_PASSWORD_VARIABLE } from "./mcp-transport";
+import { LEGACY_WEB_PASSWORD_VARIABLE } from "./mcp-config-values";
 import { samePath } from "./paths";
 import { hasParentDirectorySegment, isPathWithinRoots, resolveRealRoots } from "./path-security";
 import { loadPiSdkInternals, type PiSdkInternals } from "./pi-sdk-internals";
@@ -502,7 +503,10 @@ function describeServer(
     .filter((reference) => reference.variables.length > 0);
   const webPasswordField = internals
     ? findWebPasswordField(config, internals)
-    : values.find((field) => field.value.toUpperCase().includes(WEB_PASSWORD_VARIABLE));
+    : values.find((field) => {
+        const upper = field.value.toUpperCase();
+        return upper.includes(WEB_PASSWORD_VARIABLE) || upper.includes(LEGACY_WEB_PASSWORD_VARIABLE);
+      });
   if (webPasswordField) info.webPasswordField = fieldRef(webPasswordField);
 
   const sendsProviderToken = "url" in config && Boolean(config.auth);
@@ -822,7 +826,7 @@ export async function readMcpOverview(options: McpOverviewOptions): Promise<McpR
     });
   } catch (error) {
     // A settings file that cannot be read leaves the built-ins as the session would find them: on.
-    console.warn(`[pi-web] cannot read the extensions settings for Settings › MCP: ${errorMessage(error)}`);
+    console.warn(`[agent-web] cannot read the extensions settings for Settings › MCP: ${errorMessage(error)}`);
   }
   const { files, servers } = readMcpServerConfigs({
     agentDir,

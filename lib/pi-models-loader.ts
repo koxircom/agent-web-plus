@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises";
-import { resolve } from "node:path";
-import { createAgentSessionServices, getAgentDir, type SettingsManager } from "@earendil-works/pi-coding-agent";
+import { join, resolve } from "node:path";
+import { ModelRuntime, SettingsManager, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { getSupportedThinkingLevels } from "@earendil-works/pi-ai";
 import { isCwdCompatibleWithLocalServer } from "@/lib/cwd-os";
 import { resolveVisibleModels, selectInitialModelScope } from "@/lib/model-scope";
@@ -9,7 +9,6 @@ import {
   withModelRuntimeError,
   type ModelsData,
 } from "@/lib/models-cache";
-import { projectTrustReloadOptions } from "@/lib/project-trust";
 
 const modelNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
 
@@ -30,67 +29,71 @@ export async function loadPiModelsForCwd(cwd: string): Promise<ModelsData> {
   const thinkingLevelMaps: Record<string, Record<string, string | null>> = {};
 
   const agentDir = getAgentDir();
-  // Gate untrusted project extensions: enumerating models still imports and
-  // runs a repository's .pi/extensions factories, so honor project trust here
-  // too (see lib/project-trust.ts, #236).
-  const trustReloadOptions = projectTrustReloadOptions(cwd, agentDir);
-  const services = await createAgentSessionServices({
-    cwd,
-    agentDir,
-    ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
+  // Enumerating models only needs the model runtime and settings. Creating
+  // full AgentSessionServices would load every extension (including MCP
+  // bridges whose network timeouts can block this call for seconds) just to
+  // list models, which made the model picker show "loading models" for 3-5s.
+  const modelRuntime = await ModelRuntime.create({
+    authPath: join(agentDir, "auth.json"),
+    modelsPath: join(agentDir, "models.json"),
   });
-  const modelError = services.modelRuntime.getError();
-  const settings: SettingsManager = services.settingsManager;
-  // `enabledModels` supports globs and fuzzy patterns, so resolve it the same
-  // way the CLI does instead of comparing pattern strings literally (#307).
-  const scope = await resolveVisibleModels(
-    services.modelRuntime,
-    settings.getEnabledModels(),
-  );
-  const { visible, thinkingLevelPins, warnings } = scope;
-  modelList = visible.map((m) => ({
-    id: m.id,
-    name: m.name,
-    provider: m.provider,
-    input: m.input,
-  })).sort(compareModelEntries);
-  for (const m of visible) {
-    const key = `${m.provider}:${m.id}`;
-    nameMap.set(key, m.name);
-    thinkingLevels[key] = getSupportedThinkingLevels(m);
-    if (m.thinkingLevelMap) thinkingLevelMaps[key] = m.thinkingLevelMap;
-  }
+  try {
+    await modelRuntime.refresh({ allowNetwork: false });
+    const modelError = modelRuntime.getError();
+    const settings: SettingsManager = SettingsManager.create(cwd, agentDir);
+    // `enabledModels` supports globs and fuzzy patterns, so resolve it the same
+    // way the CLI does instead of comparing pattern strings literally (#307).
+    const scope = await resolveVisibleModels(
+      modelRuntime,
+      settings.getEnabledModels(),
+    );
+    const { visible, thinkingLevelPins, warnings } = scope;
+    modelList = visible.map((m) => ({
+      id: m.id,
+      name: m.name,
+      provider: m.provider,
+      input: m.input,
+    })).sort(compareModelEntries);
+    for (const m of visible) {
+      const key = `${m.provider}:${m.id}`;
+      nameMap.set(key, m.name);
+      thinkingLevels[key] = getSupportedThinkingLevels(m);
+      if (m.thinkingLevelMap) thinkingLevelMaps[key] = m.thinkingLevelMap;
+    }
 
-  const defaultProvider = settings.getDefaultProvider();
-  const defaultModelId = settings.getDefaultModel();
-  const initial = selectInitialModelScope(scope, {
-    ...(defaultProvider && defaultModelId
-      ? { defaultModel: { provider: defaultProvider, modelId: defaultModelId } }
-      : {}),
-  });
-  if (initial.model) {
-    defaultModel = { provider: initial.model.provider, modelId: initial.model.id };
-  }
-  const defaultThinkingLevel = initial.thinkingLevel
-    ?? (initial.model
-      ? settings.getModelThinkingLevel(initial.model.provider, initial.model.id)
-      : undefined)
-    ?? settings.getDefaultThinkingLevel()
-    ?? null;
+    const defaultProvider = settings.getDefaultProvider();
+    const defaultModelId = settings.getDefaultModel();
+    const initial = selectInitialModelScope(scope, {
+      ...(defaultProvider && defaultModelId
+        ? { defaultModel: { provider: defaultProvider, modelId: defaultModelId } }
+        : {}),
+    });
+    if (initial.model) {
+      defaultModel = { provider: initial.model.provider, modelId: initial.model.id };
+    }
+    const defaultThinkingLevel = initial.thinkingLevel
+      ?? (initial.model
+        ? settings.getModelThinkingLevel(initial.model.provider, initial.model.id)
+        : undefined)
+      ?? settings.getDefaultThinkingLevel()
+      ?? null;
 
-  return withModelRuntimeError(
-    {
-      models: Object.fromEntries(nameMap),
-      modelList,
-      defaultModel,
-      defaultThinkingLevel,
-      thinkingLevels,
-      thinkingLevelMaps,
-      thinkingLevelPins,
-      ...(warnings.length > 0 ? { modelScopeWarnings: warnings } : {}),
-    },
-    modelError,
-  );
+    return withModelRuntimeError(
+      {
+        models: Object.fromEntries(nameMap),
+        modelList,
+        defaultModel,
+        defaultThinkingLevel,
+        thinkingLevels,
+        thinkingLevelMaps,
+        thinkingLevelPins,
+        ...(warnings.length > 0 ? { modelScopeWarnings: warnings } : {}),
+      },
+      modelError,
+    );
+  } finally {
+    await modelRuntime.dispose().catch(() => {});
+  }
 }
 
 export async function warmPiModelsForCwds(cwds: readonly string[], maxCwds = 4): Promise<void> {
@@ -112,7 +115,7 @@ export async function warmPiModelsForCwds(cwds: readonly string[], maxCwds = 4):
   }
   for (const target of targets) {
     await warmModelsWithCache(target, () => loadPiModelsForCwd(target)).catch(() => {
-      console.warn("[pi-web] background Pi models warmup skipped a workspace catalog");
+      console.warn("[agent-web] background Pi models warmup skipped a workspace catalog");
     });
   }
 }

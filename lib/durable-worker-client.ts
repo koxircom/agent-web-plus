@@ -1277,7 +1277,7 @@ export function createDurableWorkerClient(
         fallbackAllowed: true,
         reason: input.backendOverride === "journal-rpc"
           ? "调用方显式指定 journal-rpc 后端"
-          : "PI_WEB_DURABLE_BACKEND 已设置为 journal-rpc",
+          : "AGENT_WEB_DURABLE_BACKEND 已设置为 journal-rpc",
         worker: makeDisabledStatus(),
       };
     }

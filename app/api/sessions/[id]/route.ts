@@ -358,7 +358,15 @@ async function handleGet(
       const noticeEntries = noticeCwd && hasAnyNoticeSetting(noticeCwd)
         ? (liveRpc
             ? (liveRpc.inner.sessionManager.getEntries() as unknown as SessionEntry[])
-            : (actualFilePath ? (openSessionManager(actualFilePath).getEntries() as unknown as SessionEntry[]) : undefined))
+            : (actualFilePath
+                ? (() => {
+                    try {
+                      return openSessionManager(actualFilePath).getEntries() as unknown as SessionEntry[];
+                    } catch {
+                      throw sessionSnapshotChanged("读取会话详情期间，会话文件发生变化，请重试。");
+                    }
+                  })()
+                : undefined))
         : undefined;
       const contextWithNotices = noticeEntries
         ? attachTranscriptNotices(context, readSessionTranscriptNotices({
@@ -537,6 +545,9 @@ export async function PATCH(
     invalidateSessionListCache();
     return NextResponse.json({ ok: true });
   } catch (error) {
+    if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+      return NextResponse.json({ error: "Session not found" }, { status: 404 });
+    }
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }
 }

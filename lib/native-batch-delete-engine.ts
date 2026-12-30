@@ -840,11 +840,14 @@ export function createSessionBatchStateController(deps: {
   }
 
   function setSessionBatchMode(active: boolean): void {
-    if (deps.getBatchDeleteInFlight()) return;
     const next = Boolean(active);
+    const inFlight = deps.getBatchDeleteInFlight();
+    // While a durable delete job is running, entering batch mode is blocked but
+    // leaving the batch view is allowed so the sidebar stays clickable.
+    if (inFlight && next) return;
     if (deps.getBatchMode() !== next) resetBatchRangeState();
     deps.setBatchMode(next);
-    if (!next) {
+    if (!next && !inFlight) {
       deps.getSelectedSessionBatchIds().clear();
       resetBatchRangeState();
     }

@@ -13,11 +13,14 @@ export interface SealAndDeleteOptions {
   timeout?: number;
   lockTimeoutMs?: number;
   sealForDelete?: boolean;
+  /** Atomic seal groups: sessionId -> top-level delete unit id (defaults to one shared group). */
+  targetGroups?: Map<string, string> | Record<string, string>;
 }
 
 export interface SealAndDeleteResult {
   ok: boolean;
   deletedCount: number;
+  failures?: Record<string, string>;
 }
 
 export type OnSessionDeletedCallback = (sessionId: string, filePath: string) => void;
@@ -101,12 +104,12 @@ function findDotNextPackageRoot(startDir: string): string | null {
   return null;
 }
 
-function isPiWebPackageRoot(dir: string): boolean {
+function isAgentWebPackageRoot(dir: string): boolean {
   const pkgJsonPath = join(dir, "package.json");
   if (!existsSync(pkgJsonPath)) return false;
   try {
     const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8")) as { name?: string };
-    return pkg.name === "@agegr/pi-web";
+    return pkg.name === "agent-web-plus";
   } catch {
     return false;
   }
@@ -119,7 +122,7 @@ function findOwningPackageRoot(startDir: string): string | null {
   let current = resolvePath(startDir);
   for (let depth = 0; depth < 12; depth += 1) {
     const guardBinDir = join(current, "bin", "usage-guard");
-    if (existsSync(guardBinDir) || isPiWebPackageRoot(current)) {
+    if (existsSync(guardBinDir) || isAgentWebPackageRoot(current)) {
       return current;
     }
     const parent = dirname(current);

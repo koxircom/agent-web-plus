@@ -1,6 +1,6 @@
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 
-export const PROGRESS_COMMENTARY_GUIDANCE = `[Pi Web progress communication / 关键步骤进展前置提示与 Steering 引导规范 (Codex 范式)]
+export const PROGRESS_COMMENTARY_GUIDANCE = `[Agent Web Plus progress communication / 关键步骤进展前置提示与 Steering 引导规范 (Codex 范式)]
 执行非简单单步任务或多步工具调用时，必须严格遵循以下前台沟通规则（完全对齐 Codex 行为），方便用户实时掌握进展并随时进行 Steering 转向引导：
 
 1. 【调用工具前必须发言 (Start with an update before tools)】：
@@ -26,7 +26,7 @@ If the user's request requires calling tools, start with a message in public ass
 
 /** Append once to the SDK's current prompt; retain project/user/extension instructions. */
 export function withProgressCommentary(systemPrompt: string): string {
-  return systemPrompt.includes("[Pi Web progress communication")
+  return systemPrompt.includes("[Agent Web Plus progress communication")
     ? systemPrompt
     : `${systemPrompt}\n\n${PROGRESS_COMMENTARY_GUIDANCE}`;
 }

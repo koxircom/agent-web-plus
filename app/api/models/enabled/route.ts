@@ -205,7 +205,12 @@ export async function PUT(req: Request) {
   if ("error" in resolved) return resolved.error;
 
   try {
-    const context = await loadContext(resolved.cwd);
+    // The cached runtime is enough here: this route only reads the model
+    // catalog and writes one settings key, and the cache fingerprint covers
+    // auth.json / models.json / settings.json / extensions. Building a fresh
+    // runtime per toggle made every switch wait for the whole agent bootstrap
+    // (extensions plus MCP bridges) before it moved.
+    const context = await loadContext(resolved.cwd, { cachedRuntime: true });
     const { patterns, scope } = readEnabledModelsSettings(context.settingsManager, context.paths);
     if (scope === "project") {
       return Response.json(
@@ -256,6 +261,10 @@ export async function PUT(req: Request) {
     if (edit.changed) {
       await writeEnabledModels(context.settingsManager, edit.patterns);
       invalidateModelsCache();
+      // The settings file just moved, so the cached runtime's fingerprint no
+      // longer matches. Rebuild it in the background instead of making the
+      // next read pay for it inline.
+      void getCachedModelRuntimeWithExtensions().catch(() => {});
     }
 
     return Response.json(await buildView(context));

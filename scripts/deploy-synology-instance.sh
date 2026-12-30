@@ -333,7 +333,7 @@ else
     --exclude='.awp-build.lock' \
     --exclude='.awp-locks' \
     .
-  rm -rf "$TARGET/.next" "$TARGET/public/pi-web-assets"
+  rm -rf "$TARGET/.next" "$TARGET/public/agent-web-assets"
   tar -xf "$TAR_PATH" -C "$TARGET"
   rm -f "$TAR_PATH"
 fi
@@ -381,14 +381,23 @@ print(f"GIT_BRANCH={shlex.quote(branch or 'unknown')}")
 PY
 )"
 fi
-"$PY_BIN" - "$TARGET/.awp-deploy-meta.json" "$SRC_VER" "$PREV_VER" "$GIT_COMMIT" "$GIT_BRANCH" "$CONTAINER" "$PORT" <<'PY'
+# Exported source trees carry no .git, so gitCommit/gitBranch stay "unknown".
+# Record where the build came from and which build it was, so a deployed
+# instance stays traceable even without git metadata.
+DEPLOY_BUILD_ID=""
+if [ -f "$SRC/.next/BUILD_ID" ]; then
+  DEPLOY_BUILD_ID="$(head -c 200 "$SRC/.next/BUILD_ID" 2>/dev/null | tr -d '\n\r' || true)"
+fi
+"$PY_BIN" - "$TARGET/.awp-deploy-meta.json" "$SRC_VER" "$PREV_VER" "$GIT_COMMIT" "$GIT_BRANCH" "$CONTAINER" "$PORT" "$SRC" "$DEPLOY_BUILD_ID" <<'PY'
 import datetime, json, sys
-out_path, ver, prev, commit, branch, container, port = sys.argv[1:8]
+out_path, ver, prev, commit, branch, container, port, src_dir, build_id = sys.argv[1:10]
 meta = {
     "version": ver,
     "previousVersion": prev,
     "gitCommit": commit,
     "gitBranch": branch,
+    "sourceDir": src_dir,
+    "buildId": build_id or None,
     "container": container,
     "port": int(port),
     "deployedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),

@@ -175,6 +175,10 @@ export function resolvePolicyAgentDir(explicitDir?: string): string {
   return path.join(os.homedir(), ".pi", "agent");
 }
 
+export function resolveAgentBinDir(explicitDir?: string): string {
+  return path.join(resolvePolicyAgentDir(explicitDir), "bin");
+}
+
 export function getLspPolicyFilePath(agentDir?: string): string {
   return path.join(resolvePolicyAgentDir(agentDir), STORE_FILENAME);
 }
@@ -200,21 +204,50 @@ export function clearCommandExistsCache(): void {
   commandExistsCache.clear();
 }
 
-export function defaultCommandExists(binary: string): boolean {
+function hasExecutableInDir(dirPath: string, binary: string): boolean {
+  if (!dirPath) return false;
+  const exts = process.platform === "win32"
+    ? [...(process.env.PATHEXT?.split(";") ?? [".EXE", ".CMD", ".BAT"]), ""]
+    : [""];
+  for (const ext of exts) {
+    const full = path.join(dirPath, binary + ext);
+    try {
+      if (existsSync(full) && statSync(full).isFile()) return true;
+    } catch {
+      // ignore broken symlink or permission error
+    }
+  }
+  return false;
+}
+
+export function defaultCommandExists(binary: string, agentDir?: string): boolean {
   if (!binary || !/^[A-Za-z0-9._-]+$/.test(binary)) return false;
-  const cacheKey = `${process.env.PATH || ""}::${binary}`;
+  const agentBinDir = resolveAgentBinDir(agentDir);
+  const cacheKey = `${agentBinDir}::${process.env.PATH || ""}::${binary}`;
   const now = Date.now();
   const cached = commandExistsCache.get(cacheKey);
   if (cached && cached.expiresAt > now) {
     return cached.exists;
   }
-  const cmd = process.platform === "win32" ? "where" : "which";
-  let exists = false;
-  try {
-    const res = spawnSync(cmd, [binary], { stdio: "ignore", timeout: 2000, shell: false });
-    exists = res.status === 0;
-  } catch {
-    exists = false;
+  let exists = hasExecutableInDir(agentBinDir, binary);
+  if (!exists) {
+    const cmd = process.platform === "win32" ? "where" : "which";
+    const delimiter = process.platform === "win32" ? ";" : ":";
+    const currentPath = process.env.PATH || "";
+    const nextPath = currentPath.split(delimiter).includes(agentBinDir)
+      ? currentPath
+      : [agentBinDir, currentPath].filter(Boolean).join(delimiter);
+    try {
+      const res = spawnSync(cmd, [binary], {
+        stdio: "ignore",
+        timeout: 2000,
+        shell: false,
+        env: { ...process.env, PATH: nextPath },
+      });
+      exists = res.status === 0;
+    } catch {
+      exists = false;
+    }
   }
   commandExistsCache.set(cacheKey, { exists, expiresAt: now + COMMAND_EXISTS_TTL_MS });
   return exists;
@@ -363,10 +396,10 @@ function detectOdooLayout(dirPath: string, entries: Array<{ name: string; isDire
 
 export function classifyWorkspaceForLsp(
   cwd: string,
-  options: { commandExists?: (binary: string) => boolean } = {},
+  options: { commandExists?: (binary: string) => boolean; agentDir?: string } = {},
 ): WorkspaceLspClassification {
   const normalized = normalizeWorkspacePath(cwd);
-  const cmdExists = options.commandExists ?? defaultCommandExists;
+  const cmdExists = options.commandExists ?? ((binary: string) => defaultCommandExists(binary, options.agentDir));
 
   if (!normalized || !existsSync(normalized)) {
     return {
@@ -599,7 +632,10 @@ export function evaluateEffectiveLspDecision(options: {
 }): EffectiveLspDecision {
   const normalizedCwd = normalizeWorkspacePath(options.cwd);
   const store = loadLspAutoPolicyStore(options.agentDir);
-  const classification = classifyWorkspaceForLsp(normalizedCwd, { commandExists: options.commandExists });
+  const classification = classifyWorkspaceForLsp(normalizedCwd, {
+    commandExists: options.commandExists,
+    agentDir: options.agentDir,
+  });
   const override: LspWorkspaceOverride = (normalizedCwd && store.overrides[normalizedCwd]) || "auto";
   const serverKey = (options.serverId || "").trim().toLowerCase();
   const nowMs = options.nowMs ?? Date.now();
@@ -789,7 +825,7 @@ export function recordLspOutcome(
   const key = blockKey(root, serverId);
   const store = loadLspAutoPolicyStore(agentDir);
   const nowIso = new Date().toISOString();
-  const classification = classifyWorkspaceForLsp(root);
+  const classification = classifyWorkspaceForLsp(root, { agentDir });
   const fingerprint = input.fingerprint || classification.fingerprint;
 
   if (input.outcome === "ok") {

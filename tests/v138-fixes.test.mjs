@@ -33,7 +33,7 @@ const { NoticeShelf } = await jiti.import("@/components/NoticeShelf");
 test("next.config.ts configures private no-store cache-control for / without weakening static assets", () => {
   const src = readFileSync(new URL("../next.config.ts", import.meta.url), "utf8");
   assert.match(src, /source:\s*"\/"[\s\S]*?private,\s*no-cache,\s*no-store,\s*max-age=0,\s*must-revalidate/);
-  assert.match(src, /source:\s*"\/pi-web-assets\/:path\*"[\s\S]*?immutable/);
+  assert.match(src, /source:\s*"\/agent-web-assets\/:path\*"[\s\S]*?immutable/);
 });
 
 test("createRuntimeSyncTabId falls back cleanly when crypto.randomUUID is unavailable", () => {

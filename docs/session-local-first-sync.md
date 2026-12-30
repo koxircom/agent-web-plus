@@ -1,12 +1,12 @@
 # Local-first session synchronization — implementation contract
 
-Status: SOURCE IMPLEMENTED AND ISOLATION-VERIFIED; BACKEND NOT DEPLOYED (2026-09-25). Source checkout `/workspace/pi-web` (0.9.3) is NOT the installed 0.9.1 runtime. Do not restart/start Pi Web, overwrite running `.next/server`, or claim server deployment from source edits. Production session/config data must remain untouched. Existing unrelated changes in ChatMinimap and enhancements must be preserved.
+Status: SOURCE IMPLEMENTED AND ISOLATION-VERIFIED; BACKEND NOT DEPLOYED (2026-09-25). Source checkout `/workspace/agent-web` (0.9.3) is NOT the installed 0.9.1 runtime. Do not restart/start Agent Web Plus, overwrite running `.next/server`, or claim server deployment from source edits. Production session/config data must remain untouched. Existing unrelated changes in ChatMinimap and enhancements must be preserved.
 
 ## Scope / order
 1. [done] Versioned read-only sync service and bounded delta protocol; keep legacy GET behavior unless `sync=1`.
 2. [done] Native client coordinator and hook: cached history first, one negotiation, exact-base merges, stream-race guards, existing plugin toggle. Exact wire snapshots now have bounded IndexedDB backing for hard refresh.
 3. [done] Isolated real route/protocol tests plus real-browser React-hook integration; HTTP-loaded compatibility script verified against embedded source.
-4. [done] Independent diff review, typecheck, evidence below. [BLOCKED ON CONTROLLED RELEASE] New backend/native hook activation: must build/publish an approved package and have the user manually restart Pi Web. No running server bundle was overwritten. Persistent history *block/page* redesign and optional prefetch remain out of this first release.
+4. [done] Independent diff review, typecheck, evidence below. [BLOCKED ON CONTROLLED RELEASE] New backend/native hook activation: must build/publish an approved package and have the user manually restart Agent Web Plus. No running server bundle was overwritten. Persistent history *block/page* redesign and optional prefetch remain out of this first release.
 
 ## Wire contract (v1)
 Use existing authenticated `GET /api/sessions/:id` with `sync=1` and optional `baseRevision=<opaque>`. Existing params (`tree=summary`, tail/defer flags, force) retain meaning. Canonical scope includes session identity and the actual projection params, not baseRevision/force. Protocol responses use `Cache-Control: private, no-store` and header `X-Pi-Session-Sync: 1`. No CORS/authentication changes, new port, or filesystem path accepted from clients.

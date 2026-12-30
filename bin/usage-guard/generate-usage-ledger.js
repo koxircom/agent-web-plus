@@ -343,8 +343,11 @@ async function scanSession(file, state, source, audit, options = {}) {
     }
   }
 
+  // Stage events until the whole session is parsed so a malformed line or
+  // conflict never leaves partially committed usage events in the shared state.
+  const stagedEvents = [];
   function emitEvent(event) {
-    putEvent(state, event);
+    stagedEvents.push(event);
     if (options.touchedSessionIds instanceof Set && event && event.sessionId) {
       options.touchedSessionIds.add(event.sessionId);
     }
@@ -374,7 +377,14 @@ async function scanSession(file, state, source, audit, options = {}) {
     try { e = JSON.parse(line); }
     catch (err) {
       if (final) { audit.partialLines++; return; }
-      throw new Error(`${path.basename(file)}:${lineNo}: malformed JSON`);
+      // One corrupted line (e.g. a NUL-filled line left by an interrupted
+      // write) must not invalidate the whole ledger snapshot. Skip it, keep an
+      // auditable count plus a bounded sample, and continue scanning.
+      audit.malformedLines = (audit.malformedLines || 0) + 1;
+      if (!Array.isArray(audit.malformedSamples)) audit.malformedSamples = [];
+      if (audit.malformedSamples.length < 5) audit.malformedSamples.push(`${path.basename(file)}:${lineNo}`);
+      console.warn(`[usage] Skipped malformed session line ${path.basename(file)}:${lineNo}`);
+      return;
     }
     if (e.type === "session") {
       sessionId = e.id;
@@ -672,6 +682,31 @@ async function scanSession(file, state, source, audit, options = {}) {
     throw new Error(`Empty or missing session header: ${path.basename(file)}`);
   }
 
+  // Reject conflicting events (including duplicates inside this file) before
+  // mutating state, then commit atomically.
+  const seenStaged = new Map();
+  for (const event of stagedEvents) {
+    const old = seenStaged.get(event.key) || state.events[event.key];
+    if (old) {
+      const a = core.fields.map((k) => old[k] || 0);
+      const b = core.fields.map((k) => event[k] || 0);
+      if (JSON.stringify(a) !== JSON.stringify(b)) {
+        throw new Error(`Conflicting usage event ${event.key}`);
+      }
+    }
+    if (!seenStaged.has(event.key)) seenStaged.set(event.key, event);
+  }
+  const eventJournal = Array.isArray(options.eventJournal) ? options.eventJournal : null;
+  for (const event of stagedEvents) {
+    if (eventJournal) {
+      const existing = state.events[event.key];
+      eventJournal.push(existing
+        ? { key: event.key, snapshot: { ...existing } }
+        : { key: event.key, created: true });
+    }
+    putEvent(state, event);
+  }
+
   let statAfter = null;
   try {
     if (fs.existsSync(file)) {
@@ -894,7 +929,7 @@ async function generateUsageLedger(options = {}) {
     }
   }
 
-  const audit = { assistant: 0, subagentResults: 0, system: 0, partialLines: 0, aggregateOnlyTasks: 0, abandonedToolCalls: 0 };
+  const audit = { assistant: 0, subagentResults: 0, system: 0, partialLines: 0, malformedLines: 0, malformedSamples: [], aggregateOnlyTasks: 0, abandonedToolCalls: 0 };
   const files = scanFiles(root);
   const colleagueRoot = options.colleagueSessionsRoot !== undefined
     ? options.colleagueSessionsRoot

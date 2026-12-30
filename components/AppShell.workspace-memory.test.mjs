@@ -9,7 +9,6 @@ import { newSessionUrl } from "../lib/session-navigation.ts";
 import { createJiti } from "jiti";
 
 const source = await readFile(new URL("./AppShell.tsx", import.meta.url), "utf8");
-const engineSource = await readFile(new URL("./app-shell/useAppShellExecutionEngine.ts", import.meta.url), "utf8");
 const chatAreaSource = await readFile(new URL("./app-shell/AppShellChatWindowArea.tsx", import.meta.url), "utf8");
 const jiti = createJiti(import.meta.url, { alias: { "@": fileURLToPath(new URL("..", import.meta.url)) } });
 const draftStore = await jiti.import("../lib/draft-store.ts");
@@ -53,16 +52,20 @@ test("keeps chat scroll positions in page memory by session id", () => {
   assert.doesNotMatch(source, /localStorage[^\n]*sessionScroll/i);
 });
 
-test("workspace restoration remains inside the cross-project branch", () => {
-  assert.match(
-    callbackBody("handleCwdChange", "handleSelectSession"),
-    /if \(currentProject !== newProject\) \{[\s\S]*?restoreWorkspaceContext\(newProject, cwd\);[\s\S]*?\}/,
-  );
+test("switching projects keeps the new-session composer instead of restoring a session", () => {
+  const body = callbackBody("handleCwdChange", "handleSelectSession");
+  assert.match(body, /if \(currentProject !== newProject\) \{/);
+  assert.doesNotMatch(body, /restoreWorkspaceContext\(/);
 });
 
-test("New restores the draft after session navigation and workspace auto-restore", async (t) => {
+test("dead restoreWorkspaceContext helper is removed from execution engine hook", async () => {
+  const engSource = await readFile(new URL("./app-shell/useAppShellExecutionEngine.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(engSource, /const restoreWorkspaceContext\b/);
+  assert.doesNotMatch(engSource, /getLastOpenSession/);
+});
+
+test("New restores the draft after session navigation and project switches", async (t) => {
   const callbacks = [
-    callbackBody("restoreWorkspaceContext", "handleStartNewSessionFromStaleCwd", engineSource),
     callbackBody("handleCwdChange", "handleSelectSession"),
     callbackBody("handleSelectSession", "handleNewSession"),
     callbackBody("handleNewSession", "hydrateSelectedSession"),
@@ -87,6 +90,7 @@ test("New restores the draft after session navigation and workspace auto-restore
         URLSearchParams,
         window: { location: { pathname: "/", search: "" } },
         replaceSessionUrl() {},
+        focusComposerNextFrame() {},
         newSessionUrl,
         resolveExecutionEngine,
         selectedSessionIdRef: { current: null },
@@ -108,7 +112,7 @@ test("New restores the draft after session navigation and workspace auto-restore
         activeProjectKeyRef: { current: cwd },
         workspaceRestoreTokenRef: { current: 0 },
         navigationIntentRef: { current: 0 },
-        suppressCwdBumpRef: { current: false },
+        suppressCwdBumpRef: { current: null },
         rpcPromptPendingRef: { current: false },
         branchLeafChangeFnRef: { current: null },
         liveFollowFrameRef: { current: null },
@@ -187,11 +191,16 @@ test("New restores the draft after session navigation and workspace auto-restore
       context.navigate.handleCwdChange(cwd, cwd, cwd);
       await commit();
       assert.deepEqual(draftStore.getDraft(context.activeNewSessionDraftKeyRef.current), draft);
+      // Switching projects must stay on the fresh composer, never auto-open the
+      // remembered session of the target project.
+      assert.equal(context.selectedSession, null);
+      assert.equal(context.newSessionCwd, cwd);
       response.resolve({ ok: true, json: async () => ({ sessions: [session] }) });
       await new Promise((resolve) => setImmediate(resolve));
       await commit();
-      assert.equal(context.selectedSession.id, session.id);
-      context.navigate.handleNewSession("after-auto-restore", cwd);
+      assert.equal(context.selectedSession, null);
+      assert.equal(context.newSessionCwd, cwd);
+      context.navigate.handleNewSession("after-project-switch", cwd);
       await commit();
       assert.deepEqual(draftStore.getDraft(context.activeNewSessionDraftKeyRef.current), draft);
       draftStore.clearDraft(context.activeNewSessionDraftKeyRef.current);

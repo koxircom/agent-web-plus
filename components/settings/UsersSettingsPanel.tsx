@@ -164,7 +164,7 @@ export function UsersSettingsPanel() {
         <div className="settings-card-header">
           <h3 className="settings-card-title">当前登录身份与轻量多用户隔离</h3>
           <p className="settings-general-description">
-            为同团队成员分配独立账号、工作目录白名单与会话隔离（主实例单密码 PI_WEB_PASSWORD 始终作为主管理员兼容保留）。同容器 bash 终端仍共享系统 UID，适合可信团队/家庭轻量化合署。
+            为同团队成员分配独立账号、工作目录白名单与会话隔离（主实例单密码 AGENT_WEB_PASSWORD 始终作为主管理员兼容保留）。同容器 bash 终端仍共享系统 UID，适合可信团队/家庭轻量化合署。
           </p>
         </div>
         <div className="settings-card-body" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -179,7 +179,7 @@ export function UsersSettingsPanel() {
                   </span>
                   <div className="settings-row-description">
                     角色：{data?.currentUser?.role === "member" ? "普通成员（受目录与会话白名单限制）" : "管理员（全局目录与全部会话）"}
-                    {data?.hasEnvPassword ? " · 已配置 PI_WEB_PASSWORD 兜底主管理员" : ""}
+                    {data?.hasEnvPassword ? " · 已配置 AGENT_WEB_PASSWORD 兜底主管理员" : ""}
                   </div>
                 </div>
                 <div className="settings-row-control">

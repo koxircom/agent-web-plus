@@ -1,6 +1,6 @@
 "use client";
 
-import { PiWebBrandIcon } from "@/components/PiWebBrand";
+import { AgentWebBrandIcon } from "@/components/AgentWebBrand";
 import { BRAND_NAME } from "@/lib/branding";
 import { useEffect, useState, type FormEvent } from "react";
 import { EyeIcon, EyeOffIcon } from "@/components/PasswordIcons";
@@ -71,7 +71,7 @@ function LoginForm() {
     <main className="web-login-page">
       <div className="web-login-shell">
         <header className="web-login-brand">
-          <PiWebBrandIcon size={52} />
+          <AgentWebBrandIcon size={52} />
           <div>
             <h1>{BRAND_NAME}</h1>
             <p>{t("auth.prompt")}</p>

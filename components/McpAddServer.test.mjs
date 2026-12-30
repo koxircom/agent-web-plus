@@ -319,7 +319,7 @@ test("a refused Add says why; host variables are added only through an explicit 
   assert.match(text(html), /Not added: pi refuses it as filled in: server "server": url must be an http or https URL/);
   assert.doesNotMatch(text(html), /does not connect it/);
   html = pane({ draft: { text: "https://api.example.com/mcp" }, failure: { error: "x", reason: "web-password", name: "server" } });
-  assert.match(text(html), /Not added: It references PI_WEB_PASSWORD, so Agent Web Plus does not add it\./);
+  assert.match(text(html), /Not added: It references AGENT_WEB_PASSWORD, so Agent Web Plus does not add it\./);
   for (const key of Object.values(MCP_ADD_REFUSAL_KEYS)) {
     for (const [locale, plugin] of Object.entries(locales)) assert.equal(typeof plugin[key], "string", `${key} in ${locale}`);
   }

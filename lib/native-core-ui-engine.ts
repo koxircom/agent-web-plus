@@ -153,7 +153,7 @@ export const NOTIFICATION_CHANNELS = [
   { id: "native-success", name: "成功提示", desc: "操作成功或服务完成时的成功通知。", group: "日常提示", defaultEnabled: true },
   { id: "native-warning", name: "警告提示", desc: "服务或配置告警类的警告通知。", group: "异常与安全", defaultEnabled: true },
   { id: "native-error", name: "错误提示", desc: "故障与异常类的错误提示，建议保持开启。", group: "异常与安全", defaultEnabled: true },
-  { id: "security-guard", name: "安全拦截与防护", desc: "WSL、NAS、Pi Web 重启及超时看门狗等高危操作拦截提示。", group: "异常与安全", defaultEnabled: true },
+  { id: "security-guard", name: "安全拦截与防护", desc: "WSL、NAS、Agent Web Plus 重启及超时看门狗等高危操作拦截提示。", group: "异常与安全", defaultEnabled: true },
   { id: "enhancement-toast", name: "网页增强操作提示", desc: "复制、归档、缓存、插件切换等网页操作的轻量提示。", group: "网页提醒", defaultEnabled: true },
   { id: "attention-sound", name: "审批提示音", desc: "后台任务等待人工处理时播放提示音。", group: "后台任务", defaultEnabled: true },
   { id: "attention-desktop", name: "桌面待处理通知", desc: "后台任务需要处理时发送浏览器/系统桌面通知。", group: "后台任务", defaultEnabled: false },
@@ -218,7 +218,7 @@ export function createNotificationRuntimeController(deps: {
     if (channel === "attention-desktop") return "attention-desktop";
     if (/会话标题(?:已自动提炼|自动提炼)/i.test(text)) return "session-title";
     if (/\bMCP\b|Registered\s+\d+\s+tool|MCP tools|工具.*(?:注册|重新加载)|(?:注册|重新加载).*工具/i.test(text)) return "mcp";
-    if (/已(?:物理)?拦截|WSL|NAS|Pi Web.*(?:杀死|重启|高危)|看门狗|超时兜底/i.test(text)) return "security-guard";
+    if (/已(?:物理)?拦截|WSL|NAS|Agent Web Plus.*(?:杀死|重启|高危)|看门狗|超时兜底/i.test(text)) return "security-guard";
     if (type === "error") return "native-error";
     if (type === "warning") return "native-warning";
     if (type === "success") return "native-success";

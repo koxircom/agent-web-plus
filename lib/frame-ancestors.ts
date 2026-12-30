@@ -8,7 +8,7 @@ export function frameAncestorSources(value = process.env.PI_WEB_FRAME_ANCESTORS)
   if (valid.length !== entries.length && warnedValue !== value) {
     warnedValue = value;
     const invalid = entries.filter((entry) => !valid.includes(entry));
-    console.warn(`[pi-web] PI_WEB_FRAME_ANCESTORS: ignoring ${invalid.map((entry) => JSON.stringify(entry)).join(", ")}`);
+    console.warn(`[agent-web] PI_WEB_FRAME_ANCESTORS: ignoring ${invalid.map((entry) => JSON.stringify(entry)).join(", ")}`);
   }
   return valid;
 }

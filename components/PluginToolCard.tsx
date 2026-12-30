@@ -103,7 +103,7 @@ export function PluginToolCard({ sessionId, cwd, tool, requestId, onAnswer, onFa
   const fail = useCallback((reason: string) => {
     if (failedRef.current) return;
     failedRef.current = true;
-    console.warn(`[pi-web] web card for ${tool.name} failed: ${reason}`);
+    console.warn(`[agent-web] web card for ${tool.name} failed: ${reason}`);
     if (requestIdRef.current) onFallBack(requestIdRef.current);
     onFailed();
   }, [onFailed, onFallBack, tool.name]);

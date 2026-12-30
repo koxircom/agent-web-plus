@@ -120,7 +120,7 @@ export function createLocalCodexSupervisor(root: string, options: Options = {}) 
     const retry = (reason: string) => {
       if (stopped || timer) return;
       const wait = Math.min(base * 2 ** Math.min(failures++, 16), max);
-      log(`[pi-web] local Codex gateway exited (${reason}, age_ms=${Date.now() - start}); retrying with bounded backoff`);
+      log(`[agent-web] local Codex gateway exited (${reason}, age_ms=${Date.now() - start}); retrying with bounded backoff`);
       timer = setTimeout(() => { timer = null; run(); }, wait);
       timer.unref?.();
     };
@@ -179,7 +179,7 @@ export function startLocalCodexSupervisor(): void {
   const codexRoot = getLocalCodexRoot();
   if (typeof process.getuid !== "function" || !privateDirectory(dirname(codexRoot), process.getuid())
       || !isTrustedLocalCodexLauncher(codexRoot, process.getuid())) {
-    console.error("[pi-web] local Codex gateway launcher is not private; not starting it");
+    console.error("[agent-web] local Codex gateway launcher is not private; not starting it");
     return;
   }
   const controller = createLocalCodexSupervisor(codexRoot);

@@ -15,7 +15,7 @@ try {
   const { prepareWindowsShellEnvironment } = bootstrapRequire("./windows-shells.cjs");
   prepareWindowsShellEnvironment();
 } catch (error) {
-  console.warn("[pi-web] Failed to prepare Windows shell environment:", error);
+  console.warn("[agent-web] Failed to prepare Windows shell environment:", error);
 }
 
 function sha256Hex(bufferOrString) {

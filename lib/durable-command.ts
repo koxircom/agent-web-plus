@@ -286,7 +286,7 @@ function parseEnvStorage(
 /**
  * Resolves unified execution options for `/durable` runs.
  * Defaults to v1.8.0's independent `pi-durable-worker` Sidecar (SQLite WAL),
- * honoring `PI_WEB_DURABLE_BACKEND=journal-rpc` or `--backend=journal-rpc` to
+ * honoring `AGENT_WEB_DURABLE_BACKEND=journal-rpc` or `--backend=journal-rpc` to
  * fall back to the v1.7.5 atomic journal track.
  */
 export function resolveDurableExecutionOptions(
@@ -493,7 +493,7 @@ export function formatDurableHelpText(error?: string): string {
   }
   lines.push(
     "持久化长任务命令 `/durable` 用法：",
-    "- `/durable <任务>`：优先路由至独立 Pi Durable Sidecar（SQLite WAL 持久化，不可用或配置 `PI_WEB_DURABLE_BACKEND=journal-rpc` 时自动回退至原子日志轨道）",
+    "- `/durable <任务>`：优先路由至独立 Pi Durable Sidecar（SQLite WAL 持久化，不可用或配置 `AGENT_WEB_DURABLE_BACKEND=journal-rpc` 时自动回退至原子日志轨道）",
     "- `/durable status [--verbose]`：同时汇报 Sidecar 存活状态、能力对齐摘要、SQLite 任务图与 Journal 中断/熔断记录",
     "- `/durable reload`：热重载独立 Sidecar 的 MCP 配置并刷新规则文档与技能统计",
     "- `/durable resume [补充说明]`：手动续跑最近一次中断任务（附带防副作用重复执行指令）",

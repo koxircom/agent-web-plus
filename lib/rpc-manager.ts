@@ -284,7 +284,7 @@ function closingRpcSessionWait(sessionId: string): Promise<void> | null {
     entry.promise = closing.waitUntilDisposed(SESSION_SHUTDOWN_DEADLINE_MS + CLOSING_SESSION_WAIT_MARGIN_MS)
       .then((disposed) => {
         if (!disposed) {
-          console.warn(`[pi-web] session ${sessionId} is still shutting down; sealing receipts before replacement`);
+          console.warn(`[agent-web] session ${sessionId} is still shutting down; sealing receipts before replacement`);
           closing.sealDeliveryCommits?.();
         }
         return closing.waitForDeliveryCommits?.();
@@ -706,7 +706,7 @@ export async function startRpcSession(
         extensions: services.resourceLoader?.getExtensions?.(),
       });
       for (const issue of limitStartupNotices(startupIssues)) {
-        console.warn(`[pi-web] startup ${issue.type}: ${issue.message}`);
+        console.warn(`[agent-web] startup ${issue.type}: ${issue.message}`);
       }
     } catch { /* Startup issue logging must never block session startup. */ }
     void rememberProviderModels(services.modelRuntime).catch(() => {});
@@ -800,7 +800,7 @@ export async function startRpcSession(
       chatOnly,
       onAgentRunComplete: (completedSessionId) => {
         void notifySessionComplete(completedSessionId).catch((error) => {
-          console.error("[pi-web] failed to send completion push:", error instanceof Error ? error.message : error);
+          console.error("[agent-web] failed to send completion push:", error instanceof Error ? error.message : error);
         });
       },
       suppressCompletionNotifications: Boolean(subagentResources),

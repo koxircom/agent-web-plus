@@ -19,6 +19,12 @@ import { resolveEffectiveUserPermissionsForUser, resolveRequestWebUser, type Res
 import { startRpcSession, getRpcSession, setRpcSessionTools } from "@/lib/rpc-manager";
 import { acknowledgeRecalledPromptDelivery, commitPromptDelivery, matchesDurablePromptOriginal, getNativePromptAttempt, getClientPromptAttempt, isLegacyPromptAttempt, validClientPromptAttempt, getPromptReceipt, getUncommittedPromptSubmissions, isPromptCoordinationUncertain, isPromptDeliveryCommitting, runPromptDelivery, stagePromptDelivery, recallStagedPromptDelivery, validPromptRequestId } from "@/lib/prompt-delivery";
 
+function isClosingBeforeExecutionError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  if ((error as { code?: unknown }).code === "session_owner_closing") return true;
+  return error instanceof Error && error.message === "Session owner is closing; command was not executed";
+}
+
 async function executeCommand(
   id: string,
   body: Record<string, unknown>,
@@ -68,7 +74,13 @@ async function executeCommand(
     const changed = await setRpcSessionTools(id, filePath, toolNames, { webUser });
     return { sessionId: changed.sessionId, recreated: changed.recreated };
   }
-  if (existing?.isAlive()) return await existing.send(body);
+  if (existing?.isAlive()) {
+    try {
+      return await existing.send(body);
+    } catch (error) {
+      if (!isClosingBeforeExecutionError(error)) throw error;
+    }
+  }
   const filePath = await resolveSessionPath(id);
   if (!filePath) throw new Error("Session not found");
   const { session } = await startRpcSession(id, filePath, undefined, {
@@ -214,27 +226,39 @@ async function handleGet(req: Request, { params }: { params: Promise<{ id: strin
       code: "handoff_platform_unsupported",
       message: "Windows 暂不支持任务接力状态查看；原任务未更改，请在原会话中核对。",
     }, { status: 501, headers: { "Cache-Control": "no-store" } });
-    const [{ getAgentDir }, { listWorkgroupHandoffReviews, readWorkgroupHandoffReview, readWorkgroupHandoffImage, readWorkgroupHandoffTarget }] = await Promise.all([
-      import("@earendil-works/pi-coding-agent"), import("@/lib/workgroup-handoff-review"),
-    ]);
     const operationId = query.get("operationId");
-    if (operationId !== null) {
-      if (query.get("target") === "1") {
-        const targetSessionId = await readWorkgroupHandoffTarget(getAgentDir(), id, operationId);
-        return NextResponse.json({ targetSessionId }, { status: targetSessionId ? 200 : 404, headers: { "Cache-Control": "no-store" } });
+    try {
+      const [{ getAgentDir }, { listWorkgroupHandoffReviews, readWorkgroupHandoffReview, readWorkgroupHandoffImage, readWorkgroupHandoffTarget }] = await Promise.all([
+        import("@earendil-works/pi-coding-agent"), import("@/lib/workgroup-handoff-review"),
+      ]);
+      if (operationId !== null) {
+        if (query.get("target") === "1") {
+          const targetSessionId = await readWorkgroupHandoffTarget(getAgentDir(), id, operationId);
+          return NextResponse.json({ targetSessionId }, { status: targetSessionId ? 200 : 404, headers: { "Cache-Control": "no-store" } });
+        }
+        const imageParam = query.get("image");
+        if (imageParam !== null) {
+          const index = /^(0|[1-9]\d*)$/.test(imageParam) ? Number(imageParam) : -1;
+          const image = readWorkgroupHandoffImage(getAgentDir(), id, operationId, index);
+          if (!image) return NextResponse.json({ error: "附件不存在" }, { status: 404, headers: { "Cache-Control": "no-store" } });
+          const ext = ({ "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" } as Record<string, string>)[image.mimeType] ?? "bin";
+          return new Response(new Uint8Array(image.bytes), { headers: { "Content-Type": "application/octet-stream", "Content-Disposition": `attachment; filename="image-${index + 1}.${ext}"`, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+        }
+        const handoff = readWorkgroupHandoffReview(getAgentDir(), id, operationId);
+        return NextResponse.json({ handoff }, { status: handoff ? 200 : 404, headers: { "Cache-Control": "no-store" } });
       }
-      const imageParam = query.get("image");
-      if (imageParam !== null) {
-        const index = /^(0|[1-9]\d*)$/.test(imageParam) ? Number(imageParam) : -1;
-        const image = readWorkgroupHandoffImage(getAgentDir(), id, operationId, index);
-        if (!image) return NextResponse.json({ error: "附件不存在" }, { status: 404, headers: { "Cache-Control": "no-store" } });
-        const ext = ({ "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" } as Record<string, string>)[image.mimeType] ?? "bin";
-        return new Response(new Uint8Array(image.bytes), { headers: { "Content-Type": "application/octet-stream", "Content-Disposition": `attachment; filename="image-${index + 1}.${ext}"`, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+      return NextResponse.json({ handoffs: listWorkgroupHandoffReviews(getAgentDir(), id) }, { headers: { "Cache-Control": "no-store" } });
+    } catch (error) {
+      const handoffCode = (error as { code?: unknown })?.code;
+      const isHandoffErr = (error as { name?: string })?.name === "HandoffError" || typeof handoffCode === "string";
+      if (handoffCode === "INVALID_ID" || handoffCode === "INVALID_ARGUMENT") {
+        return NextResponse.json({ error: "任务接力参数无效" }, { status: 400, headers: { "Cache-Control": "no-store" } });
       }
-      const handoff = readWorkgroupHandoffReview(getAgentDir(), id, operationId);
-      return NextResponse.json({ handoff }, { status: handoff ? 200 : 404, headers: { "Cache-Control": "no-store" } });
+      if (operationId === null && isHandoffErr) {
+        return NextResponse.json({ handoffs: [], unavailable: true }, { headers: { "Cache-Control": "no-store" } });
+      }
+      return NextResponse.json({ error: "任务接力记录当前不可读取" }, { status: 503, headers: { "Cache-Control": "no-store" } });
     }
-    return NextResponse.json({ handoffs: listWorkgroupHandoffReviews(getAgentDir(), id) }, { headers: { "Cache-Control": "no-store" } });
   }
   // A missing process-local wrapper does not prove that another process has
   // stopped owning the queue. Reads must not turn an admitted record into a
@@ -332,8 +356,9 @@ async function handleGet(req: Request, { params }: { params: Promise<{ id: strin
       uncommittedPrompts: getUncommittedPromptSubmissions(id),
     }, { headers: { "Cache-Control": "no-store" } });
   }
+  let session: ReturnType<typeof getRpcSession>;
   try {
-    const session = getRpcSession(id);
+    session = getRpcSession(id);
     if (!session || !session.isAlive()) return NextResponse.json({ running: false }, { headers: { "Cache-Control": "no-store" } });
     const state = await session.send({ type: "get_state" });
     const running = typeof (session as { isForegroundRunning?: () => boolean }).isForegroundRunning === "function"
@@ -341,6 +366,9 @@ async function handleGet(req: Request, { params }: { params: Promise<{ id: strin
       : session.isRunning();
     return NextResponse.json({ running, runtimeAlive: true, state }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    if (!session?.isAlive() || isClosingBeforeExecutionError(error)) {
+      return NextResponse.json({ running: false }, { headers: { "Cache-Control": "no-store" } });
+    }
     return NextResponse.json({ error: String(error) }, { status: 500 });
   }
 }

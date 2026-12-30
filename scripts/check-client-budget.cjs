@@ -28,13 +28,13 @@ let enhancementGzipBytes=0;
 if(manifest.retired===true){
   if(manifest.runtimeMode!=='native-ts')throw Error('退役模式下 enhancements/modules/manifest.json runtimeMode 必须为 native-ts');
   if(manifest.runtimeAsset!=null)throw Error('退役模式下 enhancements/modules/manifest.json 不得保留 runtimeAsset');
-  const assetsDir=path.join(root,'public','pi-web-assets');
+  const assetsDir=path.join(root,'public','agent-web-assets');
   if(fs.existsSync(assetsDir)){
     const legacyFiles=fs.readdirSync(assetsDir).filter((name)=>/^(enhancements|enh-chunk-settings-panel|enh-chunk-secondary-ui|image-editor)-[a-f0-9]{16}\.js$/.test(name));
     if(legacyFiles.length>0)throw Error(`检测到未清理的旧版增强资源: ${legacyFiles.join(', ')}`);
   }
 }else{
-  if(!manifest.runtimeAsset?.path?.match(/^\/pi-web-assets\/enhancements-[a-f0-9]{16}\.js$/))throw Error('缺少实际首屏增强资源指纹');
+  if(!manifest.runtimeAsset?.path?.match(/^\/agent-web-assets\/enhancements-[a-f0-9]{16}\.js$/))throw Error('缺少实际首屏增强资源指纹');
   const enhancement=fs.readFileSync(root+'/public'+manifest.runtimeAsset.path);
   enhancementGzipBytes=zlib.gzipSync(enhancement).length;
 }

@@ -50,6 +50,13 @@ export interface ComposerQueueProps {
     images: Image[];
     identity?: { requestId?: string | null } | null;
   } | null;
+  pendingPreviews?: Array<{
+    previewKey?: string;
+    kind: "steering" | "followUp";
+    text: string;
+    images: Image[];
+    identity?: { requestId?: string | null } | null;
+  }>;
   sessionId: string;
   executionEngine?: "pi" | "codex" | "acp";
   queuedMessages?: QueuedMessages | null;
@@ -136,6 +143,7 @@ export function ComposerQueue({
   onStop,
   onSendNow,
   pending,
+  pendingPreviews,
   syncStatus = "ready",
   isStreaming = true,
   isToolBusy = false,
@@ -211,9 +219,22 @@ export function ComposerQueue({
       releasePromptSubmission(reqId, sessionId, matched?.clientAttemptId);
     }
   }, [sessionId, textReconciledKey]);
-  const visiblePending = pending && !isQueueIdentityRecalled(sessionId, null, pending.identity?.requestId)
-    ? pending
-    : null;
+  const rawPendingItems = [
+    ...(pendingPreviews ?? []),
+    ...(pending ? [pending] : []),
+  ];
+  const seenPendingKeys = new Set<string>();
+  const visiblePendings = rawPendingItems.filter((item) => {
+    if (!item || isQueueIdentityRecalled(sessionId, null, item.identity?.requestId)) return false;
+    const dedupeKey = item.identity?.requestId
+      ? `req:${item.identity.requestId}`
+      : item.previewKey
+        ? `key:${item.previewKey}`
+        : `raw:${item.kind}:${item.text}`;
+    if (seenPendingKeys.has(dedupeKey)) return false;
+    seenPendingKeys.add(dedupeKey);
+    return true;
+  });
   const previewKeyByRequestIdRef = useRef<{ sessionId: string; map: Map<string, string> }>({
     sessionId,
     map: new Map(),
@@ -222,12 +243,14 @@ export function ComposerQueue({
     previewKeyByRequestIdRef.current = { sessionId, map: new Map() };
   }
   const previewKeyMap = previewKeyByRequestIdRef.current.map;
-  if (visiblePending?.previewKey && visiblePending.identity?.requestId) {
-    previewKeyMap.set(visiblePending.identity.requestId, visiblePending.previewKey);
-    while (previewKeyMap.size > 64) {
-      const oldest = previewKeyMap.keys().next().value;
-      if (oldest === undefined) break;
-      previewKeyMap.delete(oldest);
+  for (const visiblePending of visiblePendings) {
+    if (visiblePending.previewKey && visiblePending.identity?.requestId) {
+      previewKeyMap.set(visiblePending.identity.requestId, visiblePending.previewKey);
+      while (previewKeyMap.size > 64) {
+        const oldest = previewKeyMap.keys().next().value;
+        if (oldest === undefined) break;
+        previewKeyMap.delete(oldest);
+      }
     }
   }
   const rows = [
@@ -237,6 +260,7 @@ export function ComposerQueue({
       backup: undefined as PendingPromptSubmission | undefined,
       requestId: nativeIds[index],
       previewKey: undefined as string | undefined,
+      pendingImages: undefined as Image[] | undefined,
     })),
     ...backups.map((row) => ({
       kind: row.streamingBehavior === "steer" ? ("steer" as const) : ("follow-up" as const),
@@ -245,19 +269,17 @@ export function ComposerQueue({
       backup: row,
       requestId: row.requestId,
       previewKey: undefined as string | undefined,
+      pendingImages: undefined as Image[] | undefined,
     })),
-    ...(visiblePending
-      ? [
-          {
-            kind: visiblePending.kind === "steering" ? ("steer" as const) : ("follow-up" as const),
-            text: visiblePending.text,
-            pending: true,
-            backup: undefined,
-            requestId: visiblePending.identity?.requestId ?? null,
-            previewKey: visiblePending.previewKey,
-          },
-        ]
-      : []),
+    ...visiblePendings.map((visiblePending) => ({
+      kind: visiblePending.kind === "steering" ? ("steer" as const) : ("follow-up" as const),
+      text: visiblePending.text,
+      pending: true,
+      backup: undefined,
+      requestId: visiblePending.identity?.requestId ?? null,
+      previewKey: visiblePending.previewKey,
+      pendingImages: visiblePending.images,
+    })),
   ];
 
   // Remember locally sent images by requestId within the active session so
@@ -287,9 +309,11 @@ export function ComposerQueue({
       knownImagesMap.set(row.requestId, row.images);
     }
   }
-  const pendingReqId = pending?.identity?.requestId;
-  if (pendingReqId && pending?.images && pending.images.length > 0 && !knownImagesMap.has(pendingReqId)) {
-    knownImagesMap.set(pendingReqId, pending.images);
+  for (const pendingItem of visiblePendings) {
+    const pendingReqId = pendingItem.identity?.requestId;
+    if (pendingReqId && pendingItem.images && pendingItem.images.length > 0 && !knownImagesMap.has(pendingReqId)) {
+      knownImagesMap.set(pendingReqId, pendingItem.images);
+    }
   }
   while (knownImagesMap.size > 30) {
     const oldest = knownImagesMap.keys().next().value;
@@ -413,6 +437,47 @@ export function ComposerQueue({
       throw new Error(result.reason || "消息已加载或开始运行，无法撤销");
     } catch (err) {
       setReorderError((err as Error)?.message || "撤销失败，原文已保留");
+    } finally {
+      backupBusyRef.current = false;
+      setBackupBusy(false);
+    }
+  };
+  const deletePendingPreview = async (requestId?: string | null) => {
+    if (backupBusyRef.current) return;
+    if (!requestId) {
+      setReorderError("消息仍在发送确认中，暂时无法删除，原文已保留");
+      return;
+    }
+    backupBusyRef.current = true;
+    setBackupBusy(true);
+    setReorderError(null);
+    try {
+      const result = await recallPendingPrompt({
+        sessionId,
+        requestId,
+        onRestoreRecall: async () => true,
+      });
+      if (result.recalled) {
+        markQueueIdentityRecalled(sessionId, null, requestId);
+        if (!discardPromptSubmission(requestId, sessionId)) {
+          releasePromptSubmission(requestId, sessionId);
+        }
+        return;
+      }
+      if (result.status === "already_loaded") {
+        markQueueIdentityRecalled(sessionId, null, requestId);
+        if (!discardPromptSubmission(requestId, sessionId)) {
+          releasePromptSubmission(requestId, sessionId);
+        }
+        setReorderError(result.reason || "消息已加载，无法删除");
+        return;
+      }
+      if (result.status === "not_found") {
+        throw new Error("消息尚未入队确认，暂时无法删除，原文已保留");
+      }
+      throw new Error(result.reason || "消息已加载或开始运行，无法删除");
+    } catch (err) {
+      setReorderError((err as Error)?.message || "删除失败，原文已保留");
     } finally {
       backupBusyRef.current = false;
       setBackupBusy(false);
@@ -987,7 +1052,7 @@ export function ComposerQueue({
   const getRowImages = (originalIdx: number): Image[] => {
     const targetRow = rows[originalIdx];
     if (!targetRow) return [];
-    return targetRow.backup?.images ?? (targetRow.pending ? pending?.images ?? [] : bridge.images[originalIdx] ?? []);
+    return targetRow.backup?.images ?? (targetRow.pending ? targetRow.pendingImages ?? pending?.images ?? [] : bridge.images[originalIdx] ?? []);
   };
 
   const remove = (originalIdx: number) => {
@@ -1010,6 +1075,20 @@ export function ComposerQueue({
         } else {
           void undoBackupEntry(targetRow.backup);
         }
+      } else {
+        setActionTooltip(null);
+        setConfirmation({ signature, index: originalIdx });
+        confirmTimer.current = setTimeout(() => setConfirmation(null), 4500);
+      }
+      return;
+    }
+    if (targetRow.pending) {
+      if (backupBusyRef.current || bridge.busy || pendingReorder) return;
+      if (confirmTimer.current) clearTimeout(confirmTimer.current);
+      if (confirmation?.signature === signature && confirmation.index === originalIdx) {
+        setConfirmation(null);
+        setActionTooltip(null);
+        void deletePendingPreview(targetRow.requestId);
       } else {
         setActionTooltip(null);
         setConfirmation({ signature, index: originalIdx });
@@ -1779,6 +1858,8 @@ export function ComposerQueue({
                           } else {
                             void undoBackupEntry(targetRow.backup);
                           }
+                        } else if (targetRow?.pending) {
+                          void deletePendingPreview(targetRow.requestId);
                         } else if (targetIndex >= 0) {
                           void bridge.action("delete", targetIndex);
                         }

@@ -444,7 +444,7 @@ export function recordSyncStepErrorImpl(syncOperationErrors: Map<string, any>, f
     if (k) syncOperationErrors.delete(k);
   }
   syncOperationErrors.set(fnName, { signature: sig, error: eObj, lastLoggedAt: now });
-  console.error(`[Pi Web Enhancements] Sync operation "${fnName}" failed:`, eObj);
+  console.error(`[Agent Web Plus Enhancements] Sync operation "${fnName}" failed:`, eObj);
 }
 
 export function syncSessionScrollTrackingImpl(deps: {

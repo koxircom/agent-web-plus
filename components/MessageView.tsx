@@ -195,13 +195,18 @@ function formatModelSpeedTooltip(metric: ModelSpeedMetric): string {
 }
 
 const MODEL_SPEED_BADGE_BASE_STYLE = {
-  padding: "1px 6px",
+  // line-height 1 + symmetric vertical padding keeps the glyph ink centred
+  // inside the pill; a larger line-height leaves leading that pushes the text
+  // visibly above the optical centre.
+  padding: "2px 6px",
   borderRadius: 4,
   color: "#fff",
   fontSize: 11,
   fontWeight: 400,
+  lineHeight: 1,
   display: "inline-flex",
   alignItems: "center",
+  justifyContent: "center",
   cursor: "default",
   fontVariantNumeric: "tabular-nums",
 } as const;

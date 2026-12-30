@@ -449,7 +449,7 @@ export function createDefaultAwpSubagentExecutor(
       return {
         status: "failed",
         durableSessionId,
-        error: "Durable Sidecar 后端已被禁用（PI_WEB_DURABLE_BACKEND=journal-rpc），无法执行持久化 Worker，请启用 Sidecar 或切换常规子代理。",
+        error: "Durable Sidecar 后端已被禁用（AGENT_WEB_DURABLE_BACKEND=journal-rpc），无法执行持久化 Worker，请启用 Sidecar 或切换常规子代理。",
       };
     }
 

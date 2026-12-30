@@ -104,7 +104,7 @@ test("live-stopwatch in real Chromium: native metrics host anchoring, user-host 
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Pi Web Test</title>
+  <title>Agent Web Plus Test</title>
   <style>
     :root {
       --user-bg: #1e293b;

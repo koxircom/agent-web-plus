@@ -16,7 +16,7 @@ export default function manifest(): MetadataRoute.Manifest {
     lang: "zh-CN",
     icons: [
       {
-        src: "/icons/pi-web-plus-icon.svg",
+        src: "/icons/agent-web-plus-icon.svg",
         sizes: "any",
         type: "image/svg+xml",
         purpose: "any",

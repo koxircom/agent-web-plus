@@ -18,14 +18,14 @@ implemented). Cards outside a tool call are proposed, not implemented (see
   `ChatInput.tsx` and 25 `lib/rpc-manager.ts`. Many are 50 to 1000+ commits
   behind main, and several keep their own upstream-sync guides or scripts. Some
   of these changes could be pi extensions, some are packaging or branding, and
-  some are other products built on pi-web. A recurring one is drawing an
+  some are other products built on agent-web. A recurring one is drawing an
   extension's interaction in the browser's own controls, such as question cards
   for `ask_user`-style tools.
 - **pi can only express such a question as a TUI component.**
   `ctx.ui.select(title, options: string[])` has no option descriptions, no
   multi-select and no several questions at once. pi's own
   `examples/extensions/questionnaire.ts` therefore draws its form with
-  `ctx.ui.custom`. pi-web runs that component on the server and streams its ANSI
+  `ctx.ui.custom`. agent-web runs that component on the server and streams its ANSI
   lines to the page (`requestExtensionCustomUi()` in `lib/rpc-manager.ts`), so the
   page shows a terminal-looking panel.
 - **pi already has an extension system, and authors know it.** An extension is
@@ -43,20 +43,20 @@ implemented). Cards outside a tool call are proposed, not implemented (see
   state.
 - **The npm package ships a prebuilt `.next`.** A plugin cannot be compiled into
   the bundle. It has to load at run time.
-- **pi-web told extensions it was pi's RPC mode.** It bound them with
+- **agent-web told extensions it was pi's RPC mode.** It bound them with
   `ctx.mode` `"rpc"`. pi's docs tell authors to guard `ctx.ui.custom()` with
   `ctx.mode === "tui"`, because pi's own RPC mode answers `custom()` with
-  nothing. So an extension written to the docs never opened the component pi-web
+  nothing. So an extension written to the docs never opened the component agent-web
   can draw: 13 of pi's examples, `pi-dynamic-workflows` (#1551), and every card
   this ADR describes, unless its author left the guard out.
 - **Extensions must behave the same in the CLI** (AGENTS.md). No `ctx.ui.*`
   option, `extension_ui_request` field or tool-definition field may exist only for
-  pi-web.
+  agent-web.
 
 ## Decision
 
 1. **The web half is registered from the extension's own default export.** There
-   is no manifest key, no config file and no pi-web install step. Whatever pi
+   is no manifest key, no config file and no agent-web install step. Whatever pi
    loads can carry a web half: a package, a standalone extension, a project
    extension. Distribution stays pi's: Settings › Plugins, pi's gallery under the
    `pi-package` keyword, changelogs, `/reload`.
@@ -69,21 +69,21 @@ implemented). Cards outside a tool call are proposed, not implemented (see
        parameters: QuestionsSchema,
        async execute(toolCallId, params, signal, onUpdate, ctx) {
          const answers = await ctx.ui.custom((tui, theme, kb, done) => {
-           pi.events.emit("pi-web/v1/claim-ui", { toolCallId });
+           pi.events.emit("agent-web/v1/claim-ui", { toolCallId });
            return new QuestionnaireComponent(params, theme, done); // the CLI's TUI, unchanged
          });
          return toResult(answers);
        },
      });
 
-     pi.events.emit("pi-web/v1/tool-card", { tool: "ask_user", entry: "./web/ask-user.ts" });
+     pi.events.emit("agent-web/v1/tool-card", { tool: "ask_user", entry: "./web/ask-user.ts" });
    }
    ```
 
-2. **Two messages on pi's event bus are the only pi-web convention in the
+2. **Two messages on pi's event bus are the only agent-web convention in the
    extension.**
-   - `pi-web/v1/tool-card` `{ tool, entry }` registers a card for a tool.
-   - `pi-web/v1/claim-ui` `{ toolCallId }` hands one `ctx.ui.custom` request to
+   - `agent-web/v1/tool-card` `{ tool, entry }` registers a card for a tool.
+   - `agent-web/v1/claim-ui` `{ toolCallId }` hands one `ctx.ui.custom` request to
      that card (point 7).
 
    Both use pi's public `pi.events`, which the CLI ignores. No `ctx.ui` option, no
@@ -93,8 +93,8 @@ implemented). Cards outside a tool call are proposed, not implemented (see
    but the messages are the contract and an extension needs no dependency to send
    them.
 
-3. **pi decides where a card exists; pi-web keeps no plugin state.**
-   - **Listening before load.** pi-web passes its own `createEventBus()` to each
+3. **pi decides where a card exists; agent-web keeps no plugin state.**
+   - **Listening before load.** agent-web passes its own `createEventBus()` to each
      session's resource loader (`eventBus` in `DefaultResourceLoaderOptions`) and
      subscribes before extensions load. pi caches extension modules but runs their
      factories on every load, so each session, and each reload, registers again.
@@ -147,7 +147,7 @@ implemented). Cards outside a tool call are proposed, not implemented (see
    ```
 
    - **The public contract** is this module shape and the two messages. The
-     iframe, its shell page and the `postMessage` bridge are pi-web's own and may
+     iframe, its shell page and the `postMessage` bridge are agent-web's own and may
      change in any release.
    - **Files.** `.js` and `.mjs` are served as they are. `.ts` gets its types
      stripped by Node's `module.stripTypeScriptTypes()` (erasable syntax only, the
@@ -169,15 +169,15 @@ implemented). Cards outside a tool call are proposed, not implemented (see
    - **The bridge.** The page fetches the module (same origin, so the password's
      cookie goes with it) and posts it to the frame, which imports it from a blob
      URL. An opaque-origin frame fetching a module URL itself would send no
-     cookie. The shell applies the theme and passes messages both ways. pi-web
+     cookie. The shell applies the theme and passes messages both ways. agent-web
      accepts a message only from that frame (`event.source`), and an answer only
      as JSON up to 64 KiB.
 
-   A broken plugin breaks only its own card, and pi-web can refactor `MessageView`
+   A broken plugin breaks only its own card, and agent-web can refactor `MessageView`
    or `ChatWindow` without touching plugins.
 
-6. **The plugin owns the card's body; pi-web keeps its frame.** The tool card's
-   header, status, timing, Process details folding, copy and search stay pi-web's.
+6. **The plugin owns the card's body; agent-web keeps its frame.** The tool card's
+   header, status, timing, Process details folding, copy and search stay agent-web's.
    The module takes the body's place, both while the tool runs and after it
    finishes. A module that fails to load or throws falls back to the default tool
    card.
@@ -185,9 +185,9 @@ implemented). Cards outside a tool call are proposed, not implemented (see
 7. **Answers go through `ctx.ui.custom`, not a side channel.** The extension opens its
    TUI component with `ctx.ui.custom` as it does for the CLI and, before the
    factory's first `await`, emits the claim. The factory's `done` is the only way an
-   answer reaches the extension, in the CLI and in pi-web alike.
+   answer reaches the extension, in the CLI and in agent-web alike.
 
-   - **Tying the claim to its request.** pi-web calls each factory itself, and the
+   - **Tying the claim to its request.** agent-web calls each factory itself, and the
      bus delivers synchronously (a Node `EventEmitter`), so a claim emitted during
      the synchronous part of that call belongs to that request. A claim is honoured
      only when `toolCallId` is a running call of a tool with an active card
@@ -201,7 +201,7 @@ implemented). Cards outside a tool call are proposed, not implemented (see
      - `card.done(value)` goes to the server as a new client command, accepted only
        for a claimed request, which calls `done(value)`.
    - **Fallback costs nothing.** The TUI component exists either way. If the card
-     does not start in time, or fails, pi-web draws the panel and forwards keys as
+     does not start in time, or fails, agent-web draws the panel and forwards keys as
      it does today.
 
 8. **Out of version 1:** panels or tabs, server routes, Settings sections,
@@ -211,13 +211,13 @@ implemented). Cards outside a tool call are proposed, not implemented (see
    appearance rule. Each can be decided later, against what version 1 teaches.
 
 9. **Compatibility.** A breaking change to the messages or the module shape takes
-   `pi-web/v2/...` channels. pi-web keeps v1 for at least one minor release and says
+   `agent-web/v2/...` channels. agent-web keeps v1 for at least one minor release and says
    so in the release notes.
 
 10. **Extensions are bound with `ctx.mode` `"tui"`.** `ctx.mode` answers "can I
-    draw a TUI component?", and in pi-web the answer is yes: `custom()` is drawn
+    draw a TUI component?", and in agent-web the answer is yes: `custom()` is drawn
     in the extension panel and factory widgets are drawn from their lines. It
-    reverses the comment on #1551 that pi-web must not report a mode it is not in;
+    reverses the comment on #1551 that agent-web must not report a mode it is not in;
     that comment assumed the cost would fall on extensions branching on the mode,
     and checking them showed the reverse. What `"tui"` turns on, checked in the
     browser:
@@ -238,10 +238,10 @@ implemented). Cards outside a tool call are proposed, not implemented (see
 
 ## The example: `pi-ask-user`
 
-The first plugin is an `ask_user` tool, kept in its own package so pi-web still
+The first plugin is an `ask_user` tool, kept in its own package so agent-web still
 ships no tools of its own. It lives in this repository, in `examples/pi-ask-user/`,
 so a change to the messages or the module shape changes it in the same pull
-request, and pi-web's tests install it as pi installs a local package. The npm
+request, and agent-web's tests install it as pi installs a local package. The npm
 package ships none of `examples/`. The same folder also works copied into
 `~/.pi/agent/extensions/`, where pi reads its `package.json` manifest. It moves
 to a repository of its own once the contract settles.
@@ -278,8 +278,8 @@ carries longer interactions, and a card should be able to take them over too.
   agent answers with tool calls that change that state and call
   `tui.requestRender()`. `registerMessageRenderer` draws the turns in the
   transcript, and `appendEntry` plus `session_start` rebuild the state after a
-  reload. All of this works in pi-web today, drawn as ANSI lines in the panel.
-- **The claim without a tool call.** `pi-web/v1/claim-ui` with
+  reload. All of this works in agent-web today, drawn as ANSI lines in the panel.
+- **The claim without a tool call.** `agent-web/v1/claim-ui` with
   `{ entry, props, onMessage }` instead of `{ toolCallId }`, emitted from the
   factory's synchronous part as in point 7. It maps onto the component pi already
   asks the extension for:
@@ -329,7 +329,7 @@ carries longer interactions, and a card should be able to take them over too.
 - What it does not solve: packaging and branding forks, and forks that change
   layout, sidebar or composer. Changes the CLI would also want still belong
   upstream. If pi adds a structured question API, `ask_user` can move to it, and
-  pi-web draws that request natively without a plugin.
+  agent-web draws that request natively without a plugin.
 
 ## Open questions
 

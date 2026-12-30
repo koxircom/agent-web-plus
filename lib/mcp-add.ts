@@ -127,7 +127,7 @@ export function mcpHostEnvNames(
   for (const { kind, value } of resolvedConfigValues(config)) {
     if (kind === "env" || internals.isCommandConfigValue(value)) continue;
     for (const name of internals.getConfigValueEnvVarNames(value)) {
-      if (name.toUpperCase() === "PI_WEB_PASSWORD") continue;
+      if (name.toUpperCase() === "PI_WEB_PASSWORD" || name.toUpperCase() === "AGENT_WEB_PASSWORD") continue;
       if (environment[name] !== undefined && !names.includes(name)) names.push(name);
     }
   }
@@ -189,7 +189,7 @@ export function prepareMcpAdd(
   const validated = internals.validateMcpServerConfig(name, filled.config);
   if (typeof validated === "string") return { ok: false, status: 409, reason: "server-invalid", error: validated, name };
   if (findWebPasswordField(filled.config, internals)) {
-    return { ok: false, status: 409, reason: "web-password", error: `"${name}" references PI_WEB_PASSWORD, so Agent Web Plus does not add it`, name };
+    return { ok: false, status: 409, reason: "web-password", error: `"${name}" references AGENT_WEB_PASSWORD, so Agent Web Plus does not add it`, name };
   }
   if (request.scope === "project" && filled.secretPaths.length > 0) {
     return {

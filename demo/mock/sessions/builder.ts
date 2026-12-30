@@ -81,7 +81,7 @@ export async function buildSession(
     const result = tool.result;
     if (typeof result === "object" && "readFile" in result) {
       // Scripted reads happen before the scripted edits, so show the original text.
-      const content = root.endsWith("/pi-web")
+      const content = root.endsWith("/agent-web-plus")
         ? ((await originalText(result.readFile).catch(() => null)) ?? await readProjectText(`${root}/${result.readFile}`).catch(() => null))
         : await readProjectText(`${root}/${result.readFile}`).catch(() => null);
       if (content === null) return { args: tool.args, text: `ENOENT: no such file or directory, open '${root}/${result.readFile}'`, isError: true };

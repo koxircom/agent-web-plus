@@ -1,4 +1,4 @@
-"""Pi Web v2 queue contract over the existing durable Codex submission ledger."""
+"""Agent Web Plus v2 queue contract over the existing durable Codex submission ledger."""
 import base64
 import copy
 from pathlib import Path

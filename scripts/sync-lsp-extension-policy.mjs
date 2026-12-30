@@ -159,6 +159,55 @@ export function recordLspOutcome(
 
 export function patchLspCoreSource(source) {
   let next = source;
+
+  // 1. Ensure <agentDir>/bin is searched by which() and prepended to spawned language server PATH
+  if (!next.includes("resolveAwpAgentBinDirs")) {
+    const searchPathsAnchor = `const SEARCH_PATHS = [
+  ...(process.env.PATH?.split(path.delimiter) || []),`;
+    if (!next.includes(searchPathsAnchor)) {
+      throw new Error("Unable to locate SEARCH_PATHS anchor in lsp-core.ts");
+    }
+    next = next.replace(
+      searchPathsAnchor,
+      `function resolveAwpAgentBinDirs(): string[] {
+  const dirs: string[] = [];
+  const envAgentDir = (process.env.PI_CODING_AGENT_DIR || "").trim();
+  if (envAgentDir) dirs.push(path.join(path.resolve(envAgentDir), "bin"));
+  dirs.push(path.join(os.homedir(), ".pi", "agent", "bin"));
+  if (process.env.HOME) dirs.push(path.join(process.env.HOME, ".pi", "agent", "bin"));
+  return [...new Set(dirs)];
+}
+
+const SEARCH_PATHS = [
+  ...resolveAwpAgentBinDirs(),
+  ...(process.env.PATH?.split(path.delimiter) || []),`,
+    );
+  }
+
+  if (!next.includes("const candidateDirs = [...resolveAwpAgentBinDirs(), ...SEARCH_PATHS];")) {
+    next = next.replace(
+      "  for (const dir of SEARCH_PATHS) {",
+      "  const candidateDirs = [...resolveAwpAgentBinDirs(), ...SEARCH_PATHS];\n  for (const dir of candidateDirs) {",
+    );
+  }
+
+  const oldSpawnEnv = `function buildSpawnEnv(settings: LSPServerSettings): NodeJS.ProcessEnv {
+  return settings.env ? { ...process.env, ...settings.env } : process.env;
+}`;
+  const newSpawnEnv = `function buildSpawnEnv(settings: LSPServerSettings): NodeJS.ProcessEnv {
+  const base: NodeJS.ProcessEnv = settings.env ? { ...process.env, ...settings.env } : { ...process.env };
+  const currentPath = base.PATH || "";
+  const parts = currentPath.split(path.delimiter).filter(Boolean);
+  const extra = resolveAwpAgentBinDirs().filter((d) => !parts.includes(d));
+  if (extra.length > 0) {
+    base.PATH = [...extra, ...parts].join(path.delimiter);
+  }
+  return base;
+}`;
+  if (next.includes(oldSpawnEnv)) {
+    next = next.replace(oldSpawnEnv, newSpawnEnv);
+  }
+
   if (!next.includes("export async function shutdownServer(serverId: string)")) {
     const shutdownAnchor = `export async function shutdownManager(): Promise<void> {
   const manager = sharedManager;
@@ -212,6 +261,66 @@ export async function shutdownServer(serverId: string): Promise<boolean> {
     return stopped > 0;
   }`,
     );
+  }
+  return next;
+}
+
+export function patchFormatterOrAnalyzerSource(source, kind = "formatter") {
+  let next = source;
+  if (!next.includes('import * as os from "node:os";')) {
+    next = next.replace(
+      'import * as path from "node:path";',
+      'import * as os from "node:os";\nimport * as path from "node:path";',
+    );
+  }
+  if (!next.includes("resolveAwpAgentBinDirs")) {
+    const anchor = `const SEARCH_PATHS = [
+  ...(process.env.PATH?.split(path.delimiter) || []),`;
+    if (!next.includes(anchor)) {
+      throw new Error(`Unable to locate SEARCH_PATHS anchor in ${kind}-core.ts`);
+    }
+    next = next.replace(
+      anchor,
+      `function resolveAwpAgentBinDirs(): string[] {
+  const dirs: string[] = [];
+  const envAgentDir = (process.env.PI_CODING_AGENT_DIR || "").trim();
+  if (envAgentDir) dirs.push(path.join(path.resolve(envAgentDir), "bin"));
+  dirs.push(path.join(os.homedir(), ".pi", "agent", "bin"));
+  if (process.env.HOME) dirs.push(path.join(process.env.HOME, ".pi", "agent", "bin"));
+  return [...new Set(dirs)];
+}
+
+const SEARCH_PATHS = [
+  ...resolveAwpAgentBinDirs(),
+  ...(process.env.PATH?.split(path.delimiter) || []),`,
+    );
+  }
+  if (!next.includes("const candidateDirs = [...resolveAwpAgentBinDirs(), ...SEARCH_PATHS];")) {
+    next = next.replace(
+      "  for (const dir of SEARCH_PATHS) {",
+      "  const candidateDirs = [...resolveAwpAgentBinDirs(), ...SEARCH_PATHS];\n  for (const dir of candidateDirs) {",
+    );
+  }
+
+  const fnName = kind === "formatter" ? "buildFormatterEnv" : "buildAnalyzerEnv";
+  const settingsType = kind === "formatter" ? "FormatterSettings" : "AnalyzerSettings";
+  const oldEnvFn = `function ${fnName}(settings: ${settingsType}): Record<string, string> | undefined {
+  const env = getFormatterEnv(settings);
+  return env ? { ...process.env, ...env } as Record<string, string> : undefined;
+}`;
+  const newEnvFn = `function ${fnName}(settings: ${settingsType}): Record<string, string> | undefined {
+  const env = getFormatterEnv(settings);
+  const merged = { ...process.env, ...(env || {}) } as Record<string, string>;
+  const currentPath = merged.PATH || "";
+  const parts = currentPath.split(path.delimiter).filter(Boolean);
+  const extra = resolveAwpAgentBinDirs().filter((d) => !parts.includes(d));
+  if (extra.length > 0) {
+    merged.PATH = [...extra, ...parts].join(path.delimiter);
+  }
+  return merged;
+}`;
+  if (next.includes(oldEnvFn)) {
+    next = next.replace(oldEnvFn, newEnvFn);
   }
   return next;
 }
@@ -465,6 +574,33 @@ export function patchLspExtensionSource(source) {
     "const mutationDecision = evaluateEffectiveLspDecision({ cwd: ctx.cwd, settingsHookMode: hookMode });",
   );
 
+  // 9. Preserve formatter/analyzer diagnostics (e.g. ruff / ruff-check) in agent_end and Odoo degrade modes,
+  //    while honoring explicit workspace force_disable.
+  const oldProcessStart = `  async function processMutationToolFiles(
+    toolName: string,
+    input: Record<string, unknown>,
+    ctx: ExtensionContext,
+  ): Promise<string[]> {
+    const filePaths = extractToolFilePaths(toolName, input);
+    if (filePaths.length === 0) return [];`;
+  const newProcessStart = `  async function processMutationToolFiles(
+    toolName: string,
+    input: Record<string, unknown>,
+    ctx: ExtensionContext,
+  ): Promise<string[]> {
+    const filePaths = extractToolFilePaths(toolName, input);
+    if (filePaths.length === 0) return [];
+    const wsPolicy = evaluateEffectiveLspDecision({ cwd: ctx.cwd, settingsHookMode: hookMode });
+    if (wsPolicy.source === "override_force_disable") return [];`;
+  if (!next.includes('if (wsPolicy.source === "override_force_disable") return [];') && next.includes(oldProcessStart)) {
+    next = next.replace(oldProcessStart, newProcessStart);
+  }
+
+  next = next.replaceAll(
+    'if (extras.length === 0 || hookMode === "agent_end" || hookMode === "disabled") return;',
+    "if (extras.length === 0) return;",
+  );
+
   return next;
 }
 
@@ -472,6 +608,8 @@ export function syncLspExtension(options) {
   const { target, awpRoot, check } = options;
   const corePath = path.join(target, "lsp-core.ts");
   const lspPath = path.join(target, "lsp.ts");
+  const formatterPath = path.join(target, "formatter-core.ts");
+  const analyzerPath = path.join(target, "analyzer-core.ts");
   const bridgePath = path.join(target, "lsp-auto-policy-bridge.ts");
 
   if (!existsSync(corePath) || !existsSync(lspPath)) {
@@ -484,26 +622,48 @@ export function syncLspExtension(options) {
   const origLsp = readFileSync(lspPath, "utf8");
   const nextLsp = patchLspExtensionSource(origLsp);
 
+  const hasFormatter = existsSync(formatterPath);
+  const origFormatter = hasFormatter ? readFileSync(formatterPath, "utf8") : "";
+  const nextFormatter = hasFormatter ? patchFormatterOrAnalyzerSource(origFormatter, "formatter") : "";
+
+  const hasAnalyzer = existsSync(analyzerPath);
+  const origAnalyzer = hasAnalyzer ? readFileSync(analyzerPath, "utf8") : "";
+  const nextAnalyzer = hasAnalyzer ? patchFormatterOrAnalyzerSource(origAnalyzer, "analyzer") : "";
+
   const nextBridge = buildLspAutoPolicyBridgeSource(awpRoot);
   const origBridge = existsSync(bridgePath) ? readFileSync(bridgePath, "utf8") : "";
 
   const changed = [];
   if (nextCore !== origCore) changed.push("lsp-core.ts");
+  if (hasFormatter && nextFormatter !== origFormatter) changed.push("formatter-core.ts");
+  if (hasAnalyzer && nextAnalyzer !== origAnalyzer) changed.push("analyzer-core.ts");
   if (nextBridge !== origBridge) changed.push("lsp-auto-policy-bridge.ts");
   if (nextLsp !== origLsp) changed.push("lsp.ts");
 
   if (!check && changed.length > 0) {
-    const coreBak = path.join(target, "lsp-core.ts.bak-v130");
-    if (!existsSync(coreBak) && nextCore !== origCore) {
-      copyFileSync(corePath, coreBak);
+    const backupOnce = (filePath, suffix) => {
+      const bak = `${filePath}.${suffix}`;
+      if (!existsSync(bak)) copyFileSync(filePath, bak);
+    };
+    if (nextCore !== origCore) {
+      backupOnce(corePath, "bak-v15337");
+      writeFileSync(corePath, nextCore, "utf8");
     }
-    const lspBak = path.join(target, "lsp.ts.bak-v130");
-    if (!existsSync(lspBak) && nextLsp !== origLsp) {
-      copyFileSync(lspPath, lspBak);
+    if (hasFormatter && nextFormatter !== origFormatter) {
+      backupOnce(formatterPath, "bak-v15337");
+      writeFileSync(formatterPath, nextFormatter, "utf8");
     }
-    if (nextCore !== origCore) writeFileSync(corePath, nextCore, "utf8");
-    if (nextBridge !== origBridge) writeFileSync(bridgePath, nextBridge, "utf8");
-    if (nextLsp !== origLsp) writeFileSync(lspPath, nextLsp, "utf8");
+    if (hasAnalyzer && nextAnalyzer !== origAnalyzer) {
+      backupOnce(analyzerPath, "bak-v15337");
+      writeFileSync(analyzerPath, nextAnalyzer, "utf8");
+    }
+    if (nextBridge !== origBridge) {
+      writeFileSync(bridgePath, nextBridge, "utf8");
+    }
+    if (nextLsp !== origLsp) {
+      backupOnce(lspPath, "bak-v15337");
+      writeFileSync(lspPath, nextLsp, "utf8");
+    }
   }
 
   return { target, awpRoot, changed, upToDate: changed.length === 0 };

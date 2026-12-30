@@ -1,5 +1,6 @@
 export type SessionCompletionView = { turnIds: string[]; sourceRevision?: number };
-const STATUS_TTL_MS = 12_000;
+import { VISIBLE_STATUS_FRESHNESS_MS } from "./status-freshness";
+const STATUS_TTL_MS = VISIBLE_STATUS_FRESHNESS_MS;
 
 /** Only the current, engine-scoped, fresh native status may authorize a view action. */
 export function sessionCompletionView(envelope: unknown, engine: "pi" | "codex" | "acp", sessionId: string, now: number): SessionCompletionView | null {

@@ -5872,9 +5872,7 @@
     /* 移动端与嵌套滚动触控链优化 (Nested Scroll Chaining & Mobile Bubble View) */
     @media (max-width: 768px) {
       div[style*="maxHeight: 300"],
-      div[style*="max-height: 300px"],
-      div[style*="var(--user-bg)"],
-      div[style*="var(--bg-user)"] {
+      div[style*="max-height: 300px"] {
         max-height: min(75vh, 600px) !important;
       }
     }
@@ -5901,11 +5899,14 @@
     .pi-enh-model-speed {
       display: inline-flex;
       align-items: center;
+      justify-content: center;
       flex-shrink: 0;
       white-space: nowrap;
       font-size: 11px;
       font-weight: 400;
-      line-height: 1.2;
+      /* Keep the glyph ink optically centred: any leading above 1 pushes the
+         text above the pill centre (measured 3px top / 5px bottom before). */
+      line-height: 1;
     }
 
 

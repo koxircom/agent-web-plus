@@ -244,7 +244,7 @@ async function buildPublicCollaborationStatus(options?: {
   const store = getCollaborationStore();
   const storeExt = store as unknown as StoreWithLeaseOps;
   const port = process.env.PORT || "30141";
-  const instanceLabel = process.env.PI_INSTANCE_LABEL || `Pi Web Plus (${port})`;
+  const instanceLabel = process.env.PI_INSTANCE_LABEL || `Agent Web Plus (${port})`;
   const nowMs = Date.now();
   const rawStatus = storeExt.getPublicStatus(instanceLabel, {
     isSessionActive: isLocalSessionActive,

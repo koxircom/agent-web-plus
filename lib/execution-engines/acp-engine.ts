@@ -1229,7 +1229,9 @@ export function getAcpProjectStatusSnapshot() {
       sessionId: runtime.id,
       pendingRequests: runtime.getPendingProjectRequests(),
     }));
-  return getAcpProjectStatusLedger().snapshot(runningIds, pending);
+  // Same sample as statusSnapshot; a second running-ids sample in the route
+  // can disagree on a run boundary and make the client reject the payload.
+  return { ...getAcpProjectStatusLedger().snapshot(runningIds, pending), runningSessionIds: runningIds };
 }
 
 export async function acpModels(cwd?: string) {

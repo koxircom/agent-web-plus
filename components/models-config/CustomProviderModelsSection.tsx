@@ -479,7 +479,7 @@ export function CustomProviderModelsSection({
                   <ConfigSwitch
                     checked={runtimeModel.enabled}
                     loading={pending === runtimeModel.ref}
-                    disabled={busy || !editable || lastOne}
+                    disabled={!editable || lastOne}
                     label={t("models.enabledToggle", { model: displayName })}
                     describedBy={!editable ? scopeNoteId : lastOne ? lastModelNoteId : undefined}
                     onChange={(checked) => enabledModels.setModels(runtimeModel.ref, [runtimeModel.ref], checked)}

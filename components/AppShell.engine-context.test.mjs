@@ -43,7 +43,7 @@ function harness(query, defaults = 'pi') {
     applyExecutionEngine(engine,cwd,reset){ context.calls.push({engine,cwd,reset});context.executionEngineRef.current=engine; },
     setCodexEnabled(){}, useEffect(fn){ context.cleanup=fn(); },
     setInitialCwdStatus(value){context.status=value;}, setInitialCwdError(){},
-    suppressCwdBumpRef:{current:false}, activeNewSessionDraftKeyRef:{current:null}, setNewSessionDraftId(){},
+    suppressCwdBumpRef:{current:null}, activeNewSessionDraftKeyRef:{current:null}, setNewSessionDraftId(){},
     setNewSessionCwd(cwd){context.cwd=cwd;}, replaceSessionUrl(url){context.urls.push(url);},
     fetch: async url => ({
       ok:true,

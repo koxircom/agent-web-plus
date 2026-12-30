@@ -6,21 +6,21 @@ import { createJiti } from "jiti";
 
 const root = process.cwd();
 const jiti = createJiti(import.meta.url, { jsx: { runtime: "automatic" }, tsconfigPaths: true });
-const { buildPiWebPlusBrandSvgString } = await jiti.import("../lib/branding.ts");
+const { buildAgentWebBrandSvgString } = await jiti.import("../lib/branding.ts");
 const { buildTabFaviconSvg } = await jiti.import("../lib/tab-favicon.ts");
 
 test("v1.30.17 pure white monochrome brand assets replace legacy blue-violet gradients", () => {
-  const brandComponent = readFileSync(path.join(root, "components/PiWebBrand.tsx"), "utf8");
+  const brandComponent = readFileSync(path.join(root, "components/AgentWebBrand.tsx"), "utf8");
   const iconSvg = readFileSync(path.join(root, "app/icon.svg"), "utf8");
   const offlineHtml = readFileSync(path.join(root, "public/offline.html"), "utf8");
-  const publicIcon = readFileSync(path.join(root, "public/icons/pi-web-plus-icon.svg"), "utf8");
-  const publicBrand = readFileSync(path.join(root, "public/icons/pi-web-plus-brand.svg"), "utf8");
+  const publicIcon = readFileSync(path.join(root, "public/icons/agent-web-plus-icon.svg"), "utf8");
+  const publicBrand = readFileSync(path.join(root, "public/icons/agent-web-plus-brand.svg"), "utf8");
 
   for (const src of [brandComponent, iconSvg, publicIcon, publicBrand, offlineHtml]) {
     assert.doesNotMatch(src, /#4F5AE8|#4f5ae8|#7850E8|#7850e8|#6250E9|#6250e9|#6E67F8|#6e67f8/);
   }
-  assert.match(buildPiWebPlusBrandSvgString("#FFFFFF"), /#FFFFFF/);
-  assert.doesNotMatch(buildPiWebPlusBrandSvgString("#FFFFFF"), /#4F5AE8|#7850E8|#6E67F8/);
+  assert.match(buildAgentWebBrandSvgString("#FFFFFF"), /#FFFFFF/);
+  assert.doesNotMatch(buildAgentWebBrandSvgString("#FFFFFF"), /#4F5AE8|#7850E8|#6E67F8/);
   assert.match(buildTabFaviconSvg("pi"), /#FFFFFF/);
   assert.doesNotMatch(buildTabFaviconSvg("pi"), /#4F5AE8|#7850E8/);
 });

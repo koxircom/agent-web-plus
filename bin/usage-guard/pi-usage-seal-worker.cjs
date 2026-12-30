@@ -103,15 +103,54 @@ async function main() {
     process.exit(0);
   }
 
-  // 1. 严格校验所有待封存文件的路径合法性、符号链接及首行 session id
+  const failures = {};
+  const failTarget = (sessionId, message) => {
+    if (!failures[sessionId]) failures[sessionId] = message;
+    console.error(`[pi-usage-seal-worker] Target failed (${sessionId}): ${message}`);
+  };
+  const outputOk = (targets) => {
+    const payloadOut = { ok: true, version: GUARD_VERSION, targets };
+    if (Object.keys(failures).length > 0) payloadOut.failures = failures;
+    process.stdout.write(JSON.stringify(payloadOut));
+  };
+
+  // Group targets by their top-level delete unit. All targets in a group are
+  // sealed atomically: if one member fails, no member of that group is returned
+  // as sealed. Groups are isolated from each other so one corrupt session does
+  // not fail unrelated sessions in the same request.
+  const groupMembers = new Map();
+  const groupBySession = new Map();
   for (const t of rawTargets) {
     if (!t.sessionId || typeof t.sessionId !== "string") {
       console.error("[pi-usage-seal-worker] Missing or invalid target sessionId");
       process.exit(1);
     }
+    if (groupBySession.has(t.sessionId)) continue;
+    const group = typeof t.group === "string" && t.group ? t.group : "__all__";
+    groupBySession.set(t.sessionId, group);
+    if (!groupMembers.has(group)) groupMembers.set(group, []);
+    groupMembers.get(group).push(t.sessionId);
+  }
+  const failGroup = (group, message) => {
+    for (const sid of groupMembers.get(group) || []) {
+      if (!failures[sid]) failures[sid] = message;
+    }
+    console.error(`[pi-usage-seal-worker] Group failed (${group}): ${message}`);
+  };
+  const propagateGroupFailures = () => {
+    for (const [group, members] of groupMembers) {
+      const failed = members.find((sid) => failures[sid]);
+      if (failed) failGroup(group, failures[failed]);
+    }
+  };
+
+  // 1. 严格校验所有待封存文件的路径合法性、符号链接及首行 session id。
+  const validTargets = [];
+  for (const t of rawTargets) {
+    if (failures[t.sessionId]) continue;
     if (!t.path || typeof t.path !== "string") {
-      console.error(`[pi-usage-seal-worker] Missing or invalid target path for session ${t.sessionId}`);
-      process.exit(1);
+      failTarget(t.sessionId, "Missing or invalid target path");
+      continue;
     }
 
     const resolvedPath = path.resolve(t.path);
@@ -121,16 +160,16 @@ async function main() {
     try {
       lstat = fs.lstatSync(resolvedPath);
     } catch (e) {
-      console.error(`[pi-usage-seal-worker] Cannot lstat target ${resolvedPath}: ${e.message}`);
-      process.exit(1);
+      failTarget(t.sessionId, `Cannot lstat target ${resolvedPath}: ${e.message}`);
+      continue;
     }
     if (lstat.isSymbolicLink()) {
-      console.error(`[pi-usage-seal-worker] Leaf symbolic link rejected: ${resolvedPath}`);
-      process.exit(1);
+      failTarget(t.sessionId, `Leaf symbolic link rejected: ${resolvedPath}`);
+      continue;
     }
     if (!lstat.isFile()) {
-      console.error(`[pi-usage-seal-worker] Target is not a regular file: ${resolvedPath}`);
-      process.exit(1);
+      failTarget(t.sessionId, `Target is not a regular file: ${resolvedPath}`);
+      continue;
     }
 
     // 校验必须在受控 sessionsRoot 内，严禁路径穿越
@@ -138,13 +177,13 @@ async function main() {
     try {
       realPath = fs.realpathSync(resolvedPath);
     } catch (e) {
-      console.error(`[pi-usage-seal-worker] Cannot resolve realpath of ${resolvedPath}: ${e.message}`);
-      process.exit(1);
+      failTarget(t.sessionId, `Cannot resolve realpath of ${resolvedPath}: ${e.message}`);
+      continue;
     }
     const relative = path.relative(realSessionsRoot, realPath);
     if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) {
-      console.error(`[pi-usage-seal-worker] Target outside sessionsRoot: ${resolvedPath} (not in ${realSessionsRoot})`);
-      process.exit(1);
+      failTarget(t.sessionId, `Target outside sessionsRoot: ${resolvedPath} (not in ${realSessionsRoot})`);
+      continue;
     }
 
     // 校验首行 session header ID
@@ -152,13 +191,21 @@ async function main() {
     try {
       header = parseFirstLineJson(resolvedPath);
     } catch (e) {
-      console.error(`[pi-usage-seal-worker] Failed to parse session header of ${resolvedPath}: ${e.message}`);
-      process.exit(1);
+      failTarget(t.sessionId, `Failed to parse session header of ${resolvedPath}: ${e.message}`);
+      continue;
     }
     if (header.type !== "session" || header.id !== t.sessionId) {
-      console.error(`[pi-usage-seal-worker] Session header mismatch for ${resolvedPath}: expected ${t.sessionId}, got ${header?.id}`);
-      process.exit(1);
+      failTarget(t.sessionId, `Session header mismatch for ${resolvedPath}: expected ${t.sessionId}, got ${header?.id}`);
+      continue;
     }
+    validTargets.push({ ...t, group: groupBySession.get(t.sessionId) });
+  }
+
+  propagateGroupFailures();
+  const activeTargets = validTargets.filter((t) => !failures[t.sessionId]);
+  if (activeTargets.length === 0) {
+    outputOk({});
+    process.exit(0);
   }
 
   // 2. 独占锁竞争
@@ -181,12 +228,33 @@ async function main() {
   let locked = true;
   const sealForDelete = payload.sealForDelete !== undefined ? Boolean(payload.sealForDelete) : true;
   try {
-    const preTargets = rawTargets.map((t) => {
-      const resolvedPath = path.resolve(t.path);
-      const statBefore = fs.statSync(resolvedPath);
-      const shaBefore = getHash(resolvedPath);
-      return { sessionId: t.sessionId, resolvedPath, statBefore, shaBefore };
-    });
+    const preTargets = [];
+    for (const t of activeTargets) {
+      try {
+        const resolvedPath = path.resolve(t.path);
+        const statBefore = fs.statSync(resolvedPath);
+        const shaBefore = getHash(resolvedPath);
+        preTargets.push({
+          sessionId: t.sessionId,
+          group: t.group,
+          resolvedPath,
+          statBefore,
+          shaBefore,
+        });
+      } catch (e) {
+        failTarget(t.sessionId, `Cannot read target ${t.path}: ${e.message}`);
+      }
+    }
+    propagateGroupFailures();
+    const runnableTargets = preTargets.filter((pre) => !failures[pre.sessionId]);
+
+    if (runnableTargets.length === 0) {
+      releaseLock(lockFile, lockFd);
+      locked = false;
+      lockFd = null;
+      outputOk({});
+      process.exit(0);
+    }
 
     let existingLedger = null;
     if (fs.existsSync(outputFile)) {
@@ -203,7 +271,7 @@ async function main() {
     const canSkipReseal =
       Boolean(existingLedger) &&
       fs.existsSync(stateFile) &&
-      preTargets.every((pre) => {
+      runnableTargets.every((pre) => {
         const ing = existingLedger.sessions?.[pre.sessionId]?.ingestion;
         return (
           ing &&
@@ -216,80 +284,155 @@ async function main() {
 
     if (canSkipReseal) {
       const fingerprints = {};
-      for (const pre of preTargets) {
-        const statAfter = fs.statSync(pre.resolvedPath);
-        const shaAfter = getHash(pre.resolvedPath);
-        if (pre.shaBefore !== shaAfter) {
-          throw new Error(`File hash changed during seal check: ${pre.resolvedPath}`);
+      const byGroup = new Map();
+      for (const pre of runnableTargets) {
+        if (!byGroup.has(pre.group)) byGroup.set(pre.group, []);
+        byGroup.get(pre.group).push(pre);
+      }
+      for (const [group, members] of byGroup) {
+        const groupFingerprints = {};
+        let groupError = null;
+        for (const pre of members) {
+          try {
+            const statAfter = fs.statSync(pre.resolvedPath);
+            const shaAfter = getHash(pre.resolvedPath);
+            if (pre.shaBefore !== shaAfter) {
+              throw new Error(`File hash changed during seal check: ${pre.resolvedPath}`);
+            }
+            if (
+              pre.statBefore.dev !== statAfter.dev ||
+              pre.statBefore.ino !== statAfter.ino ||
+              pre.statBefore.size !== statAfter.size ||
+              pre.statBefore.mtimeMs !== statAfter.mtimeMs
+            ) {
+              throw new Error(`File stat changed during seal check: ${pre.resolvedPath}`);
+            }
+            groupFingerprints[pre.sessionId] = {
+              path: pre.resolvedPath,
+              sha256: pre.shaBefore,
+              dev: pre.statBefore.dev,
+              ino: pre.statBefore.ino,
+              size: pre.statBefore.size,
+              mtimeMs: pre.statBefore.mtimeMs,
+            };
+          } catch (e) {
+            groupError = e && e.message ? e.message : String(e);
+            break;
+          }
         }
-        if (
-          pre.statBefore.dev !== statAfter.dev ||
-          pre.statBefore.ino !== statAfter.ino ||
-          pre.statBefore.size !== statAfter.size ||
-          pre.statBefore.mtimeMs !== statAfter.mtimeMs
-        ) {
-          throw new Error(`File stat changed during seal check: ${pre.resolvedPath}`);
+        if (groupError) {
+          failGroup(group, groupError);
+          continue;
         }
-        fingerprints[pre.sessionId] = {
-          path: pre.resolvedPath,
-          sha256: pre.shaBefore,
-          dev: pre.statBefore.dev,
-          ino: pre.statBefore.ino,
-          size: pre.statBefore.size,
-          mtimeMs: pre.statBefore.mtimeMs,
-        };
+        Object.assign(fingerprints, groupFingerprints);
       }
 
       releaseLock(lockFile, lockFd);
       locked = false;
       lockFd = null;
 
-      process.stdout.write(JSON.stringify({ ok: true, version: GUARD_VERSION, targets: fingerprints }));
+      outputOk(fingerprints);
       process.exit(0);
     }
 
     const state = readState(stateFile);
     const fingerprints = {};
-    const touchedSessionIds = new Set(preTargets.map((pre) => pre.sessionId));
+    const touchedSessionIds = new Set();
+    const byGroup = new Map();
+    for (const pre of runnableTargets) {
+      if (!byGroup.has(pre.group)) byGroup.set(pre.group, []);
+      byGroup.get(pre.group).push(pre);
+    }
 
-    for (const pre of preTargets) {
-      const resolvedPath = pre.resolvedPath;
-      const statBefore = pre.statBefore;
-      const shaBefore = pre.shaBefore;
+    for (const [group, members] of byGroup) {
+      if (failures[members[0].sessionId]) continue;
+      const rollbacks = [];
+      let groupError = null;
+      const groupFingerprints = {};
+      const groupTouched = new Set();
 
-      const audit = { assistant: 0, subagentResults: 0, system: 0, partialLines: 0, aggregateOnlyTasks: 0 };
-      await scanSession(resolvedPath, state, source, audit, { sealForDelete, touchedSessionIds });
+      for (const pre of members) {
+        const resolvedPath = pre.resolvedPath;
+        const statBefore = pre.statBefore;
+        const shaBefore = pre.shaBefore;
+        const sessionKey = pre.sessionId;
+        const beforeSession = state.sessions[sessionKey] !== undefined
+          ? JSON.parse(JSON.stringify(state.sessions[sessionKey]))
+          : undefined;
+        const eventJournal = [];
+        const localTouched = new Set();
+        rollbacks.push({ sessionKey, beforeSession, eventJournal });
+        try {
+          const audit = { assistant: 0, subagentResults: 0, system: 0, partialLines: 0, aggregateOnlyTasks: 0 };
+          await scanSession(resolvedPath, state, source, audit, {
+            sealForDelete,
+            touchedSessionIds: localTouched,
+            eventJournal,
+          });
 
-      const statAfter = fs.statSync(resolvedPath);
-      const shaAfter = getHash(resolvedPath);
+          const statAfter = fs.statSync(resolvedPath);
+          const shaAfter = getHash(resolvedPath);
 
-      // 核验前后 sha256 与 stat 指纹
-      if (shaBefore !== shaAfter) {
-        throw new Error(`File hash changed during seal scan: ${resolvedPath}`);
+          // 核验前后 sha256 与 stat 指纹
+          if (shaBefore !== shaAfter) {
+            throw new Error(`File hash changed during seal scan: ${resolvedPath}`);
+          }
+          if (
+            statBefore.dev !== statAfter.dev ||
+            statBefore.ino !== statAfter.ino ||
+            statBefore.size !== statAfter.size ||
+            statBefore.mtimeMs !== statAfter.mtimeMs
+          ) {
+            throw new Error(`File stat changed during seal scan: ${resolvedPath}`);
+          }
+
+          // 要求 ingestion.complete === true（无挂起 toolCalls，无未结算嵌套使用，无截断行）
+          const sessionRec = state.sessions[sessionKey];
+          if (!sessionRec || !sessionRec.ingestion || sessionRec.ingestion.complete !== true) {
+            throw new Error(`Session ingestion incomplete or pending tool calls: ${sessionKey} in ${resolvedPath}`);
+          }
+
+          groupFingerprints[sessionKey] = {
+            path: resolvedPath,
+            sha256: shaBefore,
+            dev: statBefore.dev,
+            ino: statBefore.ino,
+            size: statBefore.size,
+            mtimeMs: statBefore.mtimeMs,
+          };
+          for (const sid of localTouched) groupTouched.add(sid);
+        } catch (e) {
+          groupError = e && e.message ? e.message : String(e);
+          break;
+        }
       }
-      if (
-        statBefore.dev !== statAfter.dev ||
-        statBefore.ino !== statAfter.ino ||
-        statBefore.size !== statAfter.size ||
-        statBefore.mtimeMs !== statAfter.mtimeMs
-      ) {
-        throw new Error(`File stat changed during seal scan: ${resolvedPath}`);
+
+      if (groupError) {
+        // Roll back every member of the failed group in reverse order.
+        for (let idx = rollbacks.length - 1; idx >= 0; idx--) {
+          const { sessionKey, beforeSession, eventJournal } = rollbacks[idx];
+          if (beforeSession === undefined) delete state.sessions[sessionKey];
+          else state.sessions[sessionKey] = beforeSession;
+          for (let j = eventJournal.length - 1; j >= 0; j--) {
+            const entry = eventJournal[j];
+            if (entry.created) delete state.events[entry.key];
+            else state.events[entry.key] = entry.snapshot;
+          }
+        }
+        failGroup(group, groupError);
+        continue;
       }
 
-      // 要求 ingestion.complete === true（无挂起 toolCalls，无未结算嵌套使用，无截断行）
-      const sessionRec = state.sessions[pre.sessionId];
-      if (!sessionRec || !sessionRec.ingestion || sessionRec.ingestion.complete !== true) {
-        throw new Error(`Session ingestion incomplete or pending tool calls: ${pre.sessionId} in ${resolvedPath}`);
-      }
+      Object.assign(fingerprints, groupFingerprints);
+      for (const sid of groupTouched) touchedSessionIds.add(sid);
+    }
 
-      fingerprints[pre.sessionId] = {
-        path: resolvedPath,
-        sha256: shaBefore,
-        dev: statBefore.dev,
-        ino: statBefore.ino,
-        size: statBefore.size,
-        mtimeMs: statBefore.mtimeMs,
-      };
+    if (Object.keys(fingerprints).length === 0) {
+      releaseLock(lockFile, lockFd);
+      locked = false;
+      lockFd = null;
+      outputOk({});
+      process.exit(0);
     }
 
     // 增量更新受影响会话账本（无效时自动回退全量重建）并原子持久化
@@ -311,7 +454,7 @@ async function main() {
     locked = false;
     lockFd = null;
 
-    process.stdout.write(JSON.stringify({ ok: true, version: GUARD_VERSION, targets: fingerprints }));
+    outputOk(fingerprints);
     process.exit(0);
   } catch (err) {
     if (locked) {

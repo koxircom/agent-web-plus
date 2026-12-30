@@ -40,3 +40,10 @@ test("quote mirror paints above the textarea without intercepting input", () => 
   assert.ok(/pointer-events:\s*none/.test(mirrorBlock), "mirror must stay click-through");
   assert.ok(/user-select:\s*none/.test(mirrorBlock), "mirror text must not become selected");
 });
+
+test("quote mirror token inherits exact textarea font metrics so caret never drifts left", () => {
+  const tokenBlock = cssSource.match(/\.awp-inline-quote-mirror-token\s*\{[^}]*\}/)?.[0] || "";
+  assert.ok(/font-weight:\s*inherit\b/.test(tokenBlock), "mirror token must inherit textarea font-weight to prevent variable-font glyph advance drift");
+  assert.equal(/font-weight:\s*[4-9]\d\d\b/.test(tokenBlock), false, "mirror token must not set heavier numeric font-weight than textarea");
+  assert.ok(/letter-spacing:\s*inherit\b/.test(tokenBlock), "mirror token must inherit letter-spacing");
+});

@@ -1531,7 +1531,7 @@ export class CollaborationStore {
       },
       resources,
       updatedAt: state.updatedAt,
-      instanceLabel: instanceLabel || "Pi Web Plus",
+      instanceLabel: instanceLabel || "Agent Web Plus",
     };
   }
 }

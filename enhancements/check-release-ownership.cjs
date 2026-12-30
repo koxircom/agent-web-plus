@@ -8,7 +8,7 @@ const SOURCE_FILES = Object.freeze({
   chatInput: "components/ChatInput.tsx",
   settingsPanel: "components/SettingsPanel.tsx",
   chatMinimap: "components/ChatMinimap.tsx",
-  brand: "components/PiWebBrand.tsx",
+  brand: "components/AgentWebBrand.tsx",
   sidebar: "components/SessionSidebar.tsx",
   appShell: "components/AppShell.tsx",
   sidebarBridge: "lib/enhancement-sidebar-bridge.ts",
@@ -44,7 +44,7 @@ const SOURCE_FILES = Object.freeze({
   rtSession: "lib/enhancements-runtime/session-and-cache.ts",
   rtComposer: "lib/enhancements-runtime/composer-and-chat.ts",
   rtSettings: "lib/enhancements-runtime/settings-bridge.ts",
-  builder: "enhancements/build-pi-web-enhancements.cjs",
+  builder: "enhancements/build-agent-web-enhancements.cjs",
 });
 
 const NATIVE_SETTINGS_SECTIONS = Object.freeze([
@@ -485,8 +485,8 @@ function checkReleaseOwnership(sources) {
       "brand-inline-vector",
       "品牌标识保留原生矢量字标",
       inlineBrandOk,
-      "PiWebBrand 保留 Agent Web Plus inline SVG 字标，不引入图片叠层。",
-      "PiWebBrand 必须保留 inline SVG 字标 Agent Web Plus 和 wordmark 锚点，不能改为 img/image 叠层。",
+      "AgentWebBrand 保留 Agent Web Plus inline SVG 字标，不引入图片叠层。",
+      "AgentWebBrand 必须保留 inline SVG 字标 Agent Web Plus 和 wordmark 锚点，不能改为 img/image 叠层。",
       [SOURCE_FILES.brand],
     ),
     createCheck(
