@@ -1,6 +1,6 @@
-// pi-ask-user: an ask_user tool written as Pi Web's ADR 0008 describes. The pi CLI loads this
-// file as it is and shows the TUI questionnaire; Pi Web draws web/ask-user.ts instead, and
-// the two pi-web/v1 messages below are the only part of it that knows about Pi Web.
+// pi-ask-user: an ask_user tool written as Agent Web Plus's ADR 0008 describes. The pi CLI loads this
+// file as it is and shows the TUI questionnaire; Agent Web Plus draws web/ask-user.ts instead, and
+// the two agent-web/v1 messages below are the only part of it that knows about Agent Web Plus.
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -55,8 +55,8 @@ export default function askUser(pi: ExtensionAPI) {
       }
 
       const value = await ctx.ui.custom<Answer[] | undefined>((tui, theme, _keybindings, done) => {
-        // Pi Web: its web card answers this request. Sent before the factory's first await.
-        pi.events.emit("pi-web/v1/claim-ui", { toolCallId });
+        // Agent Web Plus: its web card answers this request. Sent before the factory's first await.
+        pi.events.emit("agent-web/v1/claim-ui", { toolCallId });
         return new Questionnaire(questions, theme, () => tui.requestRender(), done);
       });
 
@@ -67,6 +67,6 @@ export default function askUser(pi: ExtensionAPI) {
     },
   });
 
-  // Pi Web: draw ask_user's calls with this card, resolved inside this package.
-  pi.events.emit("pi-web/v1/tool-card", { tool: "ask_user", entry: "./web/ask-user.ts" });
+  // Agent Web Plus: draw ask_user's calls with this card, resolved inside this package.
+  pi.events.emit("agent-web/v1/tool-card", { tool: "ask_user", entry: "./web/ask-user.ts" });
 }

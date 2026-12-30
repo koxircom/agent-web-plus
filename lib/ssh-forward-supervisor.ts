@@ -229,7 +229,7 @@ export function createSshForwardSupervisor(config: ForwardConfig, options: Super
     if (stopped || restartTimer) return;
     const waitMs = Math.min(retryBaseMs * (2 ** Math.min(failures, 16)), retryMaxMs);
     failures = Math.min(failures + 1, 16);
-    log("[pi-web] SSH forward exited; retrying with bounded backoff");
+    log("[agent-web] SSH forward exited; retrying with bounded backoff");
     restartTimer = setTimeout(() => {
       restartTimer = null;
       launch();
@@ -316,7 +316,7 @@ export function startSshForwardSupervisor(): void {
     registry.controller = controller;
     controller.start();
   } catch {
-    console.error("[pi-web] SSH forward configuration rejected; forwarding remains disabled");
+    console.error("[agent-web] SSH forward configuration rejected; forwarding remains disabled");
   }
 }
 

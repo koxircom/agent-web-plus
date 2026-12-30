@@ -184,6 +184,15 @@ function prepareWorkerExecution(targetsInput, options = {}) {
       ? crypto.randomUUID()
       : crypto.randomBytes(16).toString("hex");
 
+  const rawGroups = options.targetGroups;
+  const targetGroups = new Map();
+  for (const sessionId of targetsMap.keys()) {
+    let group = null;
+    if (rawGroups instanceof Map) group = rawGroups.get(sessionId);
+    else if (rawGroups && typeof rawGroups === "object") group = rawGroups[sessionId];
+    targetGroups.set(sessionId, typeof group === "string" && group ? group : "__all__");
+  }
+
   const payload = {
     source,
     sessionsRoot,
@@ -196,11 +205,13 @@ function prepareWorkerExecution(targetsInput, options = {}) {
     targets: Array.from(targetsMap.entries()).map(([sessionId, filePath]) => ({
       sessionId,
       path: path.resolve(filePath),
+      group: targetGroups.get(sessionId),
     })),
   };
 
   return {
     targetsMap,
+    targetGroups,
     workerScript,
     lockFile,
     payload,
@@ -208,7 +219,7 @@ function prepareWorkerExecution(targetsInput, options = {}) {
   };
 }
 
-function verifyAndUnlinkTargets(stdout, targetsMap, onDeleted) {
+function verifyAndUnlinkTargets(stdout, targetsMap, onDeleted, targetGroupsInput) {
   // 解析 worker 返回并验证 version==GUARD_VERSION 以及目标指纹结构
   let workerRes;
   try {
@@ -232,11 +243,37 @@ function verifyAndUnlinkTargets(stdout, targetsMap, onDeleted) {
 
   const returnedTargets = workerRes.targets;
   const returnedKeys = Object.keys(returnedTargets);
-  if (returnedKeys.length !== targetsMap.size) {
+  const failures = {};
+  if (workerRes.failures !== undefined) {
+    if (!workerRes.failures || typeof workerRes.failures !== "object" || Array.isArray(workerRes.failures)) {
+      throw new Error("[usage-delete-guard] Invalid failures payload from seal worker");
+    }
+    for (const [sessionId, message] of Object.entries(workerRes.failures)) {
+      if (!targetsMap.has(sessionId)) {
+        throw new Error(`[usage-delete-guard] Failure reported for unknown session ${sessionId}`);
+      }
+      if (typeof message !== "string" || !message) {
+        throw new Error(`[usage-delete-guard] Missing failure message for session ${sessionId}`);
+      }
+      failures[sessionId] = message;
+    }
+  }
+  const failedKeys = Object.keys(failures);
+  for (const key of returnedKeys) {
+    if (!targetsMap.has(key)) {
+      throw new Error(`[usage-delete-guard] Unexpected sealed target ${key}`);
+    }
+    if (failures[key]) {
+      throw new Error(`[usage-delete-guard] Target reported both sealed and failed: ${key}`);
+    }
+  }
+  if (returnedKeys.length + failedKeys.length !== targetsMap.size) {
     throw new Error(`[usage-delete-guard] Target count mismatch: expected ${targetsMap.size}, got ${returnedKeys.length}`);
   }
 
+  const sealedTargets = new Map();
   for (const [sessionId, filePath] of targetsMap) {
+    if (failures[sessionId]) continue;
     const rec = returnedTargets[sessionId];
     if (!rec || typeof rec !== "object" || Array.isArray(rec)) {
       throw new Error(`[usage-delete-guard] Missing or invalid fingerprint object for session ${sessionId}`);
@@ -255,10 +292,11 @@ function verifyAndUnlinkTargets(stdout, targetsMap, onDeleted) {
     ) {
       throw new Error(`[usage-delete-guard] Incomplete or invalid fingerprint structure for session ${sessionId}`);
     }
+    sealedTargets.set(sessionId, filePath);
   }
 
   // 父进程再次同步比对源文件签名（dev/ino/size/mtime/sha256）
-  for (const [sessionId, filePath] of targetsMap) {
+  for (const [sessionId, filePath] of sealedTargets) {
     const rec = returnedTargets[sessionId];
     const resolvedPath = path.resolve(filePath);
 
@@ -284,9 +322,9 @@ function verifyAndUnlinkTargets(stdout, targetsMap, onDeleted) {
     }
   }
 
-  // 全部核验通过后，将路径加入墓碑，开始逐一 unlinkSync
+  // 全部核验通过后，将路径加入墓碑，开始逐一 unlinkSync（仅已封存成功的项）
   const stagedPaths = new Set();
-  for (const [, filePath] of targetsMap) {
+  for (const [, filePath] of sealedTargets) {
     const resolved = path.resolve(filePath);
     stagedPaths.add(resolved);
     deletedPaths.add(resolved);
@@ -295,7 +333,7 @@ function verifyAndUnlinkTargets(stdout, targetsMap, onDeleted) {
   const successfullyDeleted = new Set();
   let deletedCount = 0;
   try {
-    for (const [sessionId, filePath] of targetsMap) {
+    for (const [sessionId, filePath] of sealedTargets) {
       const resolved = path.resolve(filePath);
       try {
         fs.unlinkSync(resolved);
@@ -325,7 +363,33 @@ function verifyAndUnlinkTargets(stdout, targetsMap, onDeleted) {
     }
   }
 
-  return { ok: true, deletedCount };
+  // Groups are atomic: a group must be either fully sealed or fully failed.
+  const groups = targetGroupsInput instanceof Map ? targetGroupsInput : null;
+  if (groups) {
+    const membersByGroup = new Map();
+    for (const sessionId of targetsMap.keys()) {
+      const group = groups.get(sessionId) || "__all__";
+      if (!membersByGroup.has(group)) membersByGroup.set(group, []);
+      membersByGroup.get(group).push(sessionId);
+    }
+    for (const [group, members] of membersByGroup) {
+      const sealedCount = members.filter((sid) => sealedTargets.has(sid)).length;
+      const failedCount = members.filter((sid) => Boolean(failures[sid])).length;
+      if (sealedCount > 0 && failedCount > 0) {
+        throw new Error(`[usage-delete-guard] Target group partially sealed: ${group}`);
+      }
+    }
+  }
+
+  if (sealedTargets.size === 0 && failedKeys.length > 0) {
+    throw new Error(`[usage-delete-guard] Seal failed: ${failures[failedKeys[0]]}`);
+  }
+
+  return {
+    ok: true,
+    deletedCount,
+    ...(failedKeys.length > 0 ? { failures } : {}),
+  };
 }
 
 /**
@@ -342,7 +406,7 @@ function sealAndDeleteSync(targetsInput, onDeleted, options = {}) {
     return { ok: true, deletedCount: 0 };
   }
 
-  const { targetsMap, workerScript, lockFile, payload, lockOwnerToken } = prep;
+  const { targetsMap, targetGroups, workerScript, lockFile, payload, lockOwnerToken } = prep;
 
   // 1. 同步调用 seal worker（spawnSync 取得真实 pid 与退出信息）
   const spawnRes = child_process.spawnSync(process.execPath, [workerScript], {
@@ -365,7 +429,7 @@ function sealAndDeleteSync(targetsInput, onDeleted, options = {}) {
     throw new Error(`[usage-delete-guard] Seal worker execution failed: ${detail}`);
   }
 
-  return verifyAndUnlinkTargets(spawnRes.stdout || "", targetsMap, onDeleted);
+  return verifyAndUnlinkTargets(spawnRes.stdout || "", targetsMap, onDeleted, targetGroups);
 }
 
 /**
@@ -387,7 +451,7 @@ function sealAndDelete(targetsInput, onDeleted, options = {}) {
       return resolve({ ok: true, deletedCount: 0 });
     }
 
-    const { targetsMap, workerScript, lockFile, payload, lockOwnerToken } = prep;
+    const { targetsMap, targetGroups, workerScript, lockFile, payload, lockOwnerToken } = prep;
     const timeoutMs = options.timeout || 30000;
     const maxBuffer = typeof options.maxBuffer === "number" ? options.maxBuffer : 20 * 1024 * 1024;
 
@@ -494,7 +558,7 @@ function sealAndDelete(targetsInput, onDeleted, options = {}) {
       }
 
       try {
-        const result = verifyAndUnlinkTargets(stdout, targetsMap, onDeleted);
+        const result = verifyAndUnlinkTargets(stdout, targetsMap, onDeleted, targetGroups);
         resolve(result);
       } catch (verifyErr) {
         reject(verifyErr);

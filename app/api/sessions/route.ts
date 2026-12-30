@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { jsonResponse } from "@/lib/json-response";
 import { readSessionList } from "@/lib/session-list";
 import { startServerPerf } from "@/lib/perf";
+import { beginTrackedHttpRequest } from "@/lib/runtime-telemetry";
 import { filterSessionsForUser } from "@/lib/web-session-owners";
 import { resolveRequestWebUser } from "@/lib/web-users";
 
@@ -10,6 +11,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
   const perf = startServerPerf("GET /api/sessions");
+  const endTrack = beginTrackedHttpRequest("GET /api/sessions");
   try {
     const searchParams = new URL(req.url).searchParams;
     const force = searchParams.get("force") === "1";
@@ -59,5 +61,7 @@ export async function GET(req: Request) {
       { error: String(error) },
       { status, headers: { "Cache-Control": "no-store" } },
     );
+  } finally {
+    endTrack();
   }
 }

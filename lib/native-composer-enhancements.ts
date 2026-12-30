@@ -406,6 +406,24 @@ export function isMobileEnvironment(modeOverride?: MobileEnterDeviceMode | null)
       && !hasFinePrimary;
     if (isIPadDesktopUa) return !(hasFinePrimary && hasHover);
 
+    // Android Chrome "Desktop site" (including auto-enabled desktop mode on
+    // unfolded foldables and Android tablets) spoofs both UA (`X11; Linux ...`)
+    // and Client Hints (`uaData = { mobile: false, platform: "Linux" }`), while
+    // still reporting a touch screen with coarse primary pointer and no fine
+    // primary pointer. Detect this before the desktop platform early-return so
+    // unfolded phones/tablets keep Enter-to-newline instead of accidental send.
+    const isLinuxDesktopUa =
+      (/Linux|X11/i.test(ua) && !/Windows NT|Macintosh|Mac OS X|CrOS/i.test(ua))
+      || (typeof uaData?.platform === "string" && /^linux$/i.test(uaData.platform));
+    if (isLinuxDesktopUa && hasTouch && (hasCoarsePrimary || maxTouchPoints > 1) && !hasFinePrimary) {
+      return true;
+    }
+
+    // HarmonyOS / OpenHarmony phones, foldables, and tablets (excluding desktop PC UA).
+    if (/(?:HarmonyOS|OpenHarmony)/i.test(ua) && !/\bPC\b/i.test(ua)) {
+      return !(hasFinePrimary && hasHover);
+    }
+
     // Desktop platform signals outrank coarse/touch heuristics so touch-screen
     // Windows laptops, 2-in-1s and tablet-mode PCs never switch Enter to
     // "insert newline" merely because the primary pointer reports as coarse.

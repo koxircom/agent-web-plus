@@ -66,5 +66,5 @@ test("NewSessionBrandHeader uses /api/execution-engines/codex-native/cli, compac
   assert.match(src, /<CodexCliUpgradeControl[\s\S]*variant="compact"/);
   assert.match(src, /data-pi-element="hero-ambient-watermark"/);
   assert.match(src, /data-pi-element="hero-ambient-wordmark"/);
-  assert.equal(src.includes("<PiWebBrand"), false, "Bottom-left PiWebBrand logo must be removed across all three engines");
+  assert.equal(src.includes("<AgentWebBrand"), false, "Bottom-left AgentWebBrand logo must be removed across all three engines");
 });

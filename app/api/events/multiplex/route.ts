@@ -33,7 +33,6 @@ import {
   getRpcProjectStatusSnapshot,
   getRpcSession,
   getRpcWaitingSessionsSnapshot,
-  getRunningRpcSessionIds,
   startRpcSession,
 } from "@/lib/rpc-manager";
 import { acquireSessionLivenessLease } from "@/lib/session-liveness";
@@ -395,7 +394,6 @@ async function readRunningStatusPayload(
       ...acpMod.getAcpProjectStatusSnapshot(),
       engine: "acp",
       sessionListVersion: getSessionListVersion(),
-      runningSessionIds: acpMod.getRunningAcpSessionIds(),
       completionNotificationSuppressedSessionIds: [],
     };
     return await filterRunningStatusPayloadForUser(rawAcp, user);
@@ -409,19 +407,20 @@ async function readRunningStatusPayload(
 
   let waitingSessions: Record<string, unknown> = {};
   let authorityAvailable = false;
-  try {
-    const waitingResult = await getRpcWaitingSessionsSnapshot();
+  // Start the async waiting-session lookup first so its I/O overlaps with the
+  // synchronous status snapshot instead of running strictly sequentially.
+  const waitingPromise = getRpcWaitingSessionsSnapshot().catch(() => null);
+  const piStatusSnapshot = getRpcProjectStatusSnapshot();
+  const waitingResult = await waitingPromise;
+  if (waitingResult) {
     waitingSessions = waitingResult.sessions;
     authorityAvailable = waitingResult.authorityAvailable;
-  } catch {
-    authorityAvailable = false;
   }
 
   const raw = {
-    ...getRpcProjectStatusSnapshot(),
+    ...piStatusSnapshot,
     engine: "pi",
     sessionListVersion: getSessionListVersion(),
-    runningSessionIds: getRunningRpcSessionIds(),
     completionNotificationSuppressedSessionIds: getCompletionNotificationSuppressedRpcSessionIds(),
     collaborationWaitingSessions: waitingSessions,
     collaborationAuthorityAvailable: authorityAvailable,

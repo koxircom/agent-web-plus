@@ -1,4 +1,4 @@
-# Pi Web 发布防叠层检查
+# Agent Web Plus 发布防叠层检查
 
 `check-release-ownership.cjs` 是针对该候选源码树的窄范围发布门禁。它导出纯函数 `checkReleaseOwnership(sources)`，检查已知的 React/native 所有权契约；命令行只读取传入目录中的源码，并以中文输出逐项结果。
 
@@ -15,14 +15,14 @@ node enhancements/check-release-ownership.cjs --source-dir .
 - `SettingsPanel` 的原生区（含已内化的 `notifications`、`tags`、`maintenance`）与剩余启用的 legacy 扩展（`enhancements`、`archived`、`usage`）沿同一导航列表渲染，面板只有一个对话框根节点；禁止 `module08` 重新接管已内化区。
 - `ChatMinimap` 隐藏占位和可见轨道都立即标记 `data-minimap-native-owner`。module06仅保留偏好事件与原生接口适配；旧渲染、手势、移动导航和样式实现已经删除，门禁禁止它们重新进入主包。
 - module07 的编辑区变更过滤以原生 textarea 为目标，并保留菜单和对话框自己的同步处理。
-- `PiWebBrand` 保留 inline SVG `Agent Web Plus` 字标，不把旧图片叠回品牌组件。
+- `AgentWebBrand` 保留 inline SVG `Agent Web Plus` 字标，不把旧图片叠回品牌组件。
 - builder 将 01/05/06/07 纳入固定模块规格，`Buffer.concat` 后覆盖写主 bundle 与 public 镜像；`runVerify` 仍检查主 bundle 字节一致和镜像中核心 bundle 只出现一次。
 
 `enhancements/tests/release-ownership.test.cjs` 含纯内存 fixture：一个有效 ownership 样例，以及新增第二编辑器、缺失设置 section、minimap 加载期/已退役交互恢复、图片品牌叠层和追加写 bundle 等负向样例。测试由主控统一运行。
 
 ## 适用边界
 
-这是源码结构门禁，不替代 Odoo/Pi Web 的运行时或浏览器验收。它不解析任意 JavaScript 语义，也不为 module08 的设置扩展、用量面板资源是否内联、bundle 产物是否与候选 hash 相符作结论；后两项已由 builder 拒绝重新内联 XLSX/用量面板，并校验可选资产内容哈希、SRI 与模块/镜像字节一致性。若有意改变上述已知 ownership 契约，应同时调整此检查器、fixture 和说明，再由主控完成候选验收。
+这是源码结构门禁，不替代 Odoo/Agent Web Plus 的运行时或浏览器验收。它不解析任意 JavaScript 语义，也不为 module08 的设置扩展、用量面板资源是否内联、bundle 产物是否与候选 hash 相符作结论；后两项已由 builder 拒绝重新内联 XLSX/用量面板，并校验可选资产内容哈希、SRI 与模块/镜像字节一致性。若有意改变上述已知 ownership 契约，应同时调整此检查器、fixture 和说明，再由主控完成候选验收。
 
 ## 本轮按需资源
 

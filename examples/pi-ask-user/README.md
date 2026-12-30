@@ -4,9 +4,9 @@ An `ask_user` tool for [pi](https://pi.dev): the model asks up to four
 multiple-choice questions at once, and waits for the answers. The person can
 always answer in their own words instead.
 
-It is also the example web plugin for Pi Web ([ADR
+It is also the example web plugin for Agent Web Plus ([ADR
 0008](../../docs/adr/0008-web-plugins.md)). The pi CLI shows the questions as a
-TUI questionnaire. Pi Web draws them as a card in the chat, with the same
+TUI questionnaire. Agent Web Plus draws them as a card in the chat, with the same
 extension, and falls back to that questionnaire if the card cannot load.
 
 ## Install
@@ -24,10 +24,10 @@ there too.
 
 | File | Runs in | What it does |
 |---|---|---|
-| `extension.ts` | pi | Registers `ask_user`, opens the questionnaire with `ctx.ui.custom`, and sends Pi Web's two messages |
-| `questionnaire.ts` | pi | The TUI questionnaire: the CLI's UI, and Pi Web's fallback |
+| `extension.ts` | pi | Registers `ask_user`, opens the questionnaire with `ctx.ui.custom`, and sends Agent Web Plus's two messages |
+| `questionnaire.ts` | pi | The TUI questionnaire: the CLI's UI, and Agent Web Plus's fallback |
 | `answers.ts` | pi | The question and answer shapes, the answer check, and the text the model reads |
-| `web/ask-user.ts` | Pi Web's card frame | The card. One self-contained module with no imports, so it copies the shapes it needs |
+| `web/ask-user.ts` | Agent Web Plus's card frame | The card. One self-contained module with no imports, so it copies the shapes it needs |
 
 ## The tool
 
@@ -76,14 +76,14 @@ question, it submits.
 ```ts
 // extension.ts
 const value = await ctx.ui.custom((tui, theme, _keybindings, done) => {
-  pi.events.emit("pi-web/v1/claim-ui", { toolCallId }); // Pi Web: the card answers this
+  pi.events.emit("agent-web/v1/claim-ui", { toolCallId }); // Agent Web Plus: the card answers this
   return new Questionnaire(questions, theme, () => tui.requestRender(), done);
 });
 
-pi.events.emit("pi-web/v1/tool-card", { tool: "ask_user", entry: "./web/ask-user.ts" });
+pi.events.emit("agent-web/v1/tool-card", { tool: "ask_user", entry: "./web/ask-user.ts" });
 ```
 
-The pi CLI ignores both messages. In Pi Web, the card's `card.done(answers)` is
+The pi CLI ignores both messages. In Agent Web Plus, the card's `card.done(answers)` is
 the factory's `done`, so the extension gets its answer the same way in both.
 The [author's guide](../../docs/integrations.md#web-cards-for-extension-tools)
 has the card's whole API.

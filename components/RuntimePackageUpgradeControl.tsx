@@ -56,6 +56,7 @@ const TARGET_META: Record<
 };
 
 const ACTIVE_PROGRESS_STATES = new Set<RuntimeUpgradeProgress["state"]>([
+  "queued",
   "preparing",
   "resolving",
   "downloading",
@@ -90,6 +91,8 @@ export function formatRuntimeCompactProgressLabel(
     return extra ? `${base} · ${extra}` : base;
   };
   switch (progress.state) {
+    case "queued":
+      return "排队中…";
     case "preparing":
       return "准备中…";
     case "resolving":
@@ -147,6 +150,8 @@ function resolveProgressPercent(progress: RuntimeUpgradeProgress | null): number
     return Math.max(0, Math.min(99, Math.round((progress.completedUnits / progress.totalUnits) * 100)));
   }
   switch (progress.state) {
+    case "queued":
+      return 2;
     case "preparing":
       return 3;
     case "resolving":
@@ -199,6 +204,7 @@ export function RuntimePackageUpgradeControl({
   const [checking, setChecking] = useState(false);
   const [upgrading, setUpgrading] = useState(false);
   const [confirmUpdate, setConfirmUpdate] = useState(false);
+  const confirmUpdateRef = useRef(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [upgradeProgress, setUpgradeProgress] = useState<RuntimeUpgradeProgress | null>(null);
@@ -337,12 +343,22 @@ export function RuntimePackageUpgradeControl({
 
   useEffect(() => {
     if (!confirmUpdate) return;
-    const timer = window.setTimeout(() => setConfirmUpdate(false), 4500);
+    const timer = window.setTimeout(() => { confirmUpdateRef.current = false; setConfirmUpdate(false); }, 4500);
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setConfirmUpdate(false);
+      if (e.key === "Escape") { confirmUpdateRef.current = false; setConfirmUpdate(false); }
     };
     const onPointerDown = (e: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+      const targetNode = e.target as Node | null;
+      const externalTrigger =
+        targetNode && typeof (targetNode as Element).closest === "function"
+          ? (targetNode as Element).closest('[data-pi-upgrade-trigger="true"]')
+          : null;
+      if (externalTrigger) {
+        const triggerTarget = externalTrigger.getAttribute("data-pi-upgrade-target");
+        if (!triggerTarget || triggerTarget === target) return;
+      }
+      if (rootRef.current && (!targetNode || !rootRef.current.contains(targetNode))) {
+        confirmUpdateRef.current = false;
         setConfirmUpdate(false);
       }
     };
@@ -357,10 +373,12 @@ export function RuntimePackageUpgradeControl({
 
   const runUpgrade = async () => {
     if (jobRunning) return;
-    if (!confirmUpdate) {
+    if (!confirmUpdateRef.current) {
+      confirmUpdateRef.current = true;
       setConfirmUpdate(true);
       return;
     }
+    confirmUpdateRef.current = false;
     setConfirmUpdate(false);
     setUpgrading(true);
     setError(null);
@@ -405,6 +423,7 @@ export function RuntimePackageUpgradeControl({
   };
 
   useEffect(() => {
+    confirmUpdateRef.current = confirmUpdate;
     onConfirmChange?.(confirmUpdate);
   }, [confirmUpdate, onConfirmChange]);
 

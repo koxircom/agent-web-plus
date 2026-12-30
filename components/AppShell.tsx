@@ -151,7 +151,11 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
   const activeProjectKeyRef = useRef<string | null>(null);
   const [initialSessionRestored, setInitialSessionRestored] = useState<boolean>(() => !initialSessionId);
 
-  const suppressCwdBumpRef = useRef(initialNavigation.requestedCwd !== null);
+  // Target cwd whose sidebar sync must not remount the resident chat. A boolean
+  // flag leaked whenever the sidebar de-duplicated the matching notify, which
+  // swallowed the user's next real project switch; keeping the target cwd makes
+  // the suppression self-expiring for any different cwd.
+  const suppressCwdBumpRef = useRef<string | null>(initialNavigation.requestedCwd);
   const workspaceRestoreTokenRef = useRef(0);
   const navigationIntentRef = useRef(0);
   const navigationIntentAtRender = navigationIntentRef.current;
@@ -264,7 +268,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     activeCwd,
     activeCwdRef,
     navigationIntentRef,
-    workspaceRestoreTokenRef,
+
     sessionCatalog,
     activeNewSessionDraftKeyRef,
     chatInputRef,
@@ -292,7 +296,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     executionEngine, setExecutionEngine, executionEngineReady, codexNativeMode, codexEnabled, acpEnabled,
     selectedCodexConnectionId, selectedCodexConnectionIdRef, connectionRestoreError,
     activeExecutionEngine, piExecutionReady, executionEngineRef, codexProjectCatalog,
-    initialCwdEngineRef, switchExecutionEngine, restoreWorkspaceContext,
+    initialCwdEngineRef, switchExecutionEngine,
   } = engineOps;
   useTabFavicon(executionEngineReady ? activeExecutionEngine : navigationEngine(initialNavigation) ?? activeExecutionEngine, activeCwd, selectedSession?.id ?? null);
 
@@ -594,17 +598,24 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     setActiveCwd(cwd);
     // Skip if cwd is null (initial mount).
     if (!cwd) return;
+    const normalizeCwdKey = (value: string) => {
+      const normalized = value.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+      return /^[a-z]:/i.test(normalized) ? normalized.toLowerCase() : normalized;
+    };
     const newProject = projectKey ?? projectRoot ?? cwd;
     const currentProject = activeProjectKeyRef.current
       ?? (selectedSession ? workspaceKeyOf(selectedSession) : null);
-    activeProjectKeyRef.current = newProject;
 
     // Keep the project identity in sync during the initial URL restore without
-    // remounting the just-created or restored chat.
-    if (suppressCwdBumpRef.current) {
-      suppressCwdBumpRef.current = false;
-      return;
+    // remounting the just-created or restored chat. Only the matching cwd that
+    // was armed gets suppressed (ignoring trailing slashes / separator style);
+    // any other cwd clears the stale target and proceeds.
+    const suppressedCwd = suppressCwdBumpRef.current;
+    if (suppressedCwd !== null) {
+      suppressCwdBumpRef.current = null;
+      if (normalizeCwdKey(cwd) === normalizeCwdKey(suppressedCwd)) return;
     }
+    activeProjectKeyRef.current = newProject;
     // When the sidebar syncs selectedCwd to the session the user just selected
     // (e.g. clicking a Codex worktree row or cross-project search result where
     // projectKey formats differ), never tear down that selected session.
@@ -667,11 +678,11 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
         setActiveFileTabId(null);
         setRightPanelOpen(false);
       }
-      // Restore the workspace we switched to: its last open session, or keep
-      // the default welcome page when none is remembered.
-      restoreWorkspaceContext(newProject, cwd);
+      // Switching projects always lands on the new-session composer for the
+      // target project; never auto-open that project's previously remembered
+      // session, which used to jump the user out of the fresh composer.
     }
-  }, [activeCwd, activeFileTabId, advanceNavigationIntent, invalidateWorkspaceRestore, newSessionCwd, selectedSession, restoreWorkspaceContext]);
+  }, [activeCwd, activeFileTabId, advanceNavigationIntent, invalidateWorkspaceRestore, newSessionCwd, selectedSession]);
 
   const handleSelectSession = useCallback((session: SessionInfo, isRestore = false, entryId?: string, blockIndex?: number) => {
     noteSessionNavigation();
@@ -737,7 +748,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     if (isRestore) {
       // Suppress the redundant sessionKey bump that would come from the
       // onCwdChange effect firing after setSelectedCwd in the sidebar
-      suppressCwdBumpRef.current = true;
+      suppressCwdBumpRef.current = session.cwd ?? null;
     }
     // Session selection is client state; updating its shareable URL must
     // preserve the shell and resident chat rather than navigate the RSC tree.
@@ -880,7 +891,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
       handleSelectSession(data.info);
     } catch (error) {
       if (intent !== navigationIntentRef.current) return;
-      console.error("[pi-web] failed to open session:", error instanceof Error ? error.message : error);
+      console.error("[agent-web] failed to open session:", error instanceof Error ? error.message : error);
     }
   }, [advanceNavigationIntent, handleSelectSession, sessionCatalog]);
 

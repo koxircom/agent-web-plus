@@ -28,7 +28,16 @@ import { getGlobalSingleton } from "@/lib/global-registry";
 
 const NODE_INSTRUMENTATION_KEY = Symbol.for("pi-web.nodeInstrumentationRegistered.v1");
 
+function bridgeAgentWebEnvAliases(): void {
+  for (const [key, value] of Object.entries(process.env)) {
+    if (!key.startsWith("AGENT_WEB_") || value === undefined) continue;
+    const legacyKey = `PI_WEB_${key.slice("AGENT_WEB_".length)}`;
+    if (!process.env[legacyKey]) process.env[legacyKey] = value;
+  }
+}
+
 export function registerNodeInstrumentation(): void {
+  bridgeAgentWebEnvAliases();
   const marker = getGlobalSingleton<{ registered: boolean }>(NODE_INSTRUMENTATION_KEY, () => ({ registered: false }));
   if (marker.registered) return;
   marker.registered = true;

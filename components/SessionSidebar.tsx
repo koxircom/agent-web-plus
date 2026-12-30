@@ -1,5 +1,9 @@
 "use client";
 import {
+  HIDDEN_STATUS_FRESHNESS_MS,
+  VISIBLE_STATUS_FRESHNESS_MS,
+} from "../lib/status-freshness";
+import {
   SESSION_LIST_ITEM_HEIGHT,
   SESSION_TAG_ROW_EXTRA,
   getSessionListIndices,
@@ -997,10 +1001,11 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       clearExpiry();
       // A hidden tab cannot keep proving the last status. Expire the shared
       // snapshot rather than silently retaining running/idle indefinitely.
+      const freshnessMs = document.visibilityState === "visible" ? VISIBLE_STATUS_FRESHNESS_MS : HIDDEN_STATUS_FRESHNESS_MS;
       if (!stopped) expiryTimer = setTimeout(() => {
         if (document.visibilityState === "visible") unavailable();
         else invalidateSnapshot(); // A suspended native picker is not a transport failure.
-      }, 12000);
+      }, freshnessMs);
     };
     const accept = (data: { runningSessionIds: string[]; nativeUnreadSessionIds?: string[]; completionNotificationSuppressedSessionIds?: string[];
       statusSnapshot?: { epoch: string; revision: number; executions: { state: string; sessionId: string; terminalEntryId?: string }[] };
@@ -1070,21 +1075,30 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
           return prev;
         });
       }
+      consecutivePollFailures = 0;
+      authPollRejected = false;
       setRunningStatusHealthy(true);
       publish(data, catalog);
       armExpiry();
       if (fromHttp) channel?.postMessage({ payload: data, at: Date.now(), startedAt: snapshotStartedAt ?? Date.now(), catalog: sidebarBridgeStateRef.current.allSessions.filter(session => !session.submissionPending) });
       return true;
     };
+    let consecutivePollFailures = 0;
+    let authPollRejected = false;
     if (channel) channel.onmessage = event => {
-      if (event.data?.payload && Date.now() - event.data.at < 12000 && accept(event.data.payload, false, event.data.catalog, event.data.startedAt ?? event.data.at)) {
+      const broadcastMaxAge = document.visibilityState === "visible" ? VISIBLE_STATUS_FRESHNESS_MS : HIDDEN_STATUS_FRESHNESS_MS;
+      if (event.data?.payload && Date.now() - event.data.at < broadcastMaxAge && accept(event.data.payload, false, event.data.catalog, event.data.startedAt ?? event.data.at)) {
         // A fresh sibling snapshot makes another background request unnecessary.
         if (document.visibilityState !== "visible") schedule();
       }
     };
     const schedule = () => {
       clearTimer();
-      if (!stopped) timer = setTimeout(() => void poll(), document.visibilityState === "visible" ? RUNNING_SESSIONS_POLL_MS : BACKGROUND_STATUS_POLL_MS);
+      if (stopped) return;
+      const baseDelay = document.visibilityState === "visible" ? RUNNING_SESSIONS_POLL_MS : BACKGROUND_STATUS_POLL_MS;
+      const backoffStep = authPollRejected ? Math.max(1, consecutivePollFailures) : Math.max(0, consecutivePollFailures - 1);
+      const delayMs = backoffStep > 0 ? Math.min(30000, baseDelay * (2 ** Math.min(backoffStep, 4))) : baseDelay;
+      timer = setTimeout(() => void poll(), delayMs);
     };
     const poll = async () => {
       if (stopped) return;
@@ -1109,7 +1123,10 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         responseStatus = res.status;
         if (!res.ok) {
           if (!res.bodyUsed && typeof res.body?.cancel === "function") void res.body.cancel().catch(() => {});
-          if (res.status === 401 || res.status === 403) unavailable();
+          if (res.status === 401 || res.status === 403) {
+            authPollRejected = true;
+            unavailable();
+          }
           throw new Error(`Task status HTTP ${res.status}`);
         }
         const data = await res.json();
@@ -1120,7 +1137,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
         // A long request can finish after the freshness window has elapsed.
         // Its catalog may warm the next poll, but it cannot make stale task
         // facts authoritative again.
-        if (executionEngine === "codex" && performance.now() - startedAt >= 12000) {
+        if (executionEngine === "codex" && performance.now() - startedAt >= VISIBLE_STATUS_FRESHNESS_MS) {
           unavailable();
           diagnostic.fail(new Error("Status snapshot expired"), { status: responseStatus });
           return;
@@ -1133,12 +1150,12 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
       } catch (error) {
         const aborted = stopped || controller !== current || current.signal.reason === "tab-hidden";
         if (aborted && !timedOut) outcome = "aborted";
+        if (!aborted) consecutivePollFailures += 1;
         diagnostic.fail(error, { status: responseStatus, timedOut, cancelled: aborted });
-        if (!stopped && controller === current && current.signal.reason !== "tab-hidden") {
-          // Discard stale task indicators immediately, but let the existing
-          // visible freshness deadline distinguish one failed read from outage.
-          invalidateSnapshot();
-        }
+        // Keep the last verified snapshot until the freshness deadline: one
+        // slow/aborted poll (server busy, network blip) must not blank every
+        // session into unknown. The expiry timer still downgrades a sustained
+        // outage to unavailable.
       } finally {
         noteRunningPoll(pollStartedAt, outcome, responseStatus ?? null, answeredAt);
         clearTimeout(timeout);
@@ -1160,6 +1177,8 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     };
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
+        consecutivePollFailures = 0;
+        authPollRejected = false;
         clearTimer();
         armExpiry();
         void poll();
@@ -1945,7 +1964,7 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
               <button
                 type="button"
                 className="ow-batch-bar-btn is-exit"
-                disabled={batch.busy || retainedBatchMenuSessionId !== null}
+                disabled={retainedBatchMenuSessionId !== null}
                 aria-label="退出多选"
                 title="退出多选 (Esc)"
                 onClick={() => {
@@ -2378,10 +2397,10 @@ const SessionItem = memo(function SessionItem({
         startRename();
       }}
       onClick={event => {
-        if (renaming || isUnselectablePending || batch.busy) return;
+        if (renaming || isUnselectablePending) return;
         const target = event.target as HTMLElement | null;
         if (target?.closest?.("button, .pi-enh-odoo-addon-pill")) return;
-        if (!session.submissionPending && (batch.active || event.ctrlKey || event.metaKey || event.shiftKey)) {
+        if (!session.submissionPending && !batch.busy && (batch.active || event.ctrlKey || event.metaKey || event.shiftKey)) {
           event.preventDefault();
           if (event.shiftKey) window.getSelection()?.removeAllRanges();
           const trigger = onBatchSelect ?? selectSessionBatch;
@@ -2398,7 +2417,7 @@ const SessionItem = memo(function SessionItem({
         } else if (event.key === "Enter" || event.key === " ") {
           if (isUnselectablePending) return;
           event.preventDefault();
-          if (batch.active && !session.submissionPending) (onBatchSelect ?? selectSessionBatch)(session.id, !batch.ids.includes(session.id), event.shiftKey);
+          if (batch.active && !batch.busy && !session.submissionPending) (onBatchSelect ?? selectSessionBatch)(session.id, !batch.ids.includes(session.id), event.shiftKey);
           else selectRow();
         }
       }}

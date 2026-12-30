@@ -34,8 +34,10 @@ test("v1.52.13: model selector only consumes enabled /api/models list and shows 
   assert.match(scopeSrc, /return \[\];/);
 
   const routeSrc = fs.readFileSync(path.resolve("app/api/models/route.ts"), "utf8");
-  assert.match(routeSrc, /resolveVisibleModels\(/);
-  assert.match(routeSrc, /settings\.getEnabledModels\(\)/);
+  const loaderSrc = fs.readFileSync(path.resolve("lib/pi-models-loader.ts"), "utf8");
+  assert.match(routeSrc, /loadPiModelsForCwd\(/);
+  assert.match(loaderSrc, /resolveVisibleModels\(/);
+  assert.match(loaderSrc, /settings\.getEnabledModels\(\)/);
 
   const selectorSrc = fs.readFileSync(path.resolve("components/ModelSelector.tsx"), "utf8");
   assert.match(selectorSrc, /loading \? "加载模型…" : t\("chat\.noAvailableModels"\)/);

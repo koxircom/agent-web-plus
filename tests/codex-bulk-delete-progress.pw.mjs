@@ -16,7 +16,7 @@ import { createRealBulkDeleteHttpServer } from "./fixtures/bulk-delete-real-http
 import { launchIsolatedSessionBrowser } from "./fixtures/native-release-browser.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const enhancementsJs = fs.readFileSync(path.join(root, "public/pi-web-enhancements.js"), "utf8");
+const enhancementsJs = fs.readFileSync(path.join(root, "public/agent-web-enhancements.js"), "utf8");
 
 test("Codex bulk-delete progress: real UI modal, progressbar dynamics and job completion", async (t) => {
   const s1 = "session-del-001";
@@ -26,7 +26,7 @@ test("Codex bulk-delete progress: real UI modal, progressbar dynamics and job co
 
   serverInstance = await createRealBulkDeleteHttpServer({
     fallbackHandler(req, res, { urlObj }) {
-      if (urlObj.pathname === "/pi-web-enhancements.js") {
+      if (urlObj.pathname === "/agent-web-enhancements.js") {
         res.statusCode = 200;
         res.setHeader("content-type", "application/javascript; charset=utf-8");
         return res.end(enhancementsJs);
@@ -79,7 +79,7 @@ test("Codex bulk-delete progress: real UI modal, progressbar dynamics and job co
       <span class="session-name">Delete Target 2</span>
     </div>
   </div>
-  <script src="/pi-web-enhancements.js"></script>
+  <script src="/agent-web-enhancements.js"></script>
 </body>
 </html>`);
       }

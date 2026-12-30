@@ -4,13 +4,13 @@ import type { BrowserTabAppearance } from "@/lib/browser-tab-appearance";
 import { readAgentWebSettings, normalizeBrowserTabTitle } from "@/lib/browser-tab-title";
 import { readExecutionEngineSettings } from "@/lib/execution-engine-settings";
 import { NextResponse } from "next/server";
+import { beginTrackedHttpRequest } from "@/lib/runtime-telemetry";
 import { getSessionListVersion } from "@/lib/session-reader";
 import { filterRunningStatusPayloadForUser } from "@/lib/web-session-access";
 import { resolveRequestWebUser } from "@/lib/web-users";
 import {
   getLocalMemoryMaintenanceSnapshot,
   getCompletionNotificationSuppressedRpcSessionIds,
-  getRunningRpcSessionIds,
   getRpcProjectStatusSnapshot,
   getRpcWaitingSessionsSnapshot,
 } from "@/lib/rpc-manager";
@@ -47,7 +47,6 @@ async function handleGet(request: Request) {
       ...acpMod.getAcpProjectStatusSnapshot(),
       ...titleFields,
       sessionListVersion: getSessionListVersion(),
-      runningSessionIds: acpMod.getRunningAcpSessionIds(),
       completionNotificationSuppressedSessionIds: [],
     };
     return NextResponse.json(await filterRunningStatusPayloadForUser(rawAcpPayload, resolveRequestWebUser(request)), {
@@ -66,13 +65,19 @@ async function handleGet(request: Request) {
         { status, headers: { "Cache-Control": "no-store" } });
     }
   }
-  const waitingResult = await getRpcWaitingSessionsSnapshot();
+  // Kick off the async Odoo LAN waiting lookup before running the synchronous
+  // status snapshot so its network wait overlaps with local sampling.
+  const waitingPromise = getRpcWaitingSessionsSnapshot().catch(() => ({
+    sessions: {},
+    authorityAvailable: false,
+  }));
+  const piStatusSnapshot = getRpcProjectStatusSnapshot();
+  const waitingResult = await waitingPromise;
   const user = resolveRequestWebUser(request);
   const rawPayload = {
-    ...getRpcProjectStatusSnapshot(),
+    ...piStatusSnapshot,
     ...titleFields,
     sessionListVersion: getSessionListVersion(),
-    runningSessionIds: getRunningRpcSessionIds(),
     completionNotificationSuppressedSessionIds: getCompletionNotificationSuppressedRpcSessionIds(),
     collaborationWaitingSessions: waitingResult.sessions,
     collaborationAuthorityAvailable: waitingResult.authorityAvailable,
@@ -82,5 +87,10 @@ async function handleGet(request: Request) {
 }
 
 export async function GET(request: Request) {
-  return withConnectionDiagnostics(request, () => handleGet(request));
+  const endTrack = beginTrackedHttpRequest("GET /api/agent/running");
+  try {
+    return await withConnectionDiagnostics(request, () => handleGet(request));
+  } finally {
+    endTrack();
+  }
 }

@@ -5,6 +5,7 @@ import { createJiti } from "jiti";
 
 const jiti = createJiti(import.meta.url, { tsconfigPaths: true });
 const {
+  applyOptimisticEnabledModels,
   enabledModelsBulkActions,
   enabledModelsProviderToggle,
   filterEnabledModels,
@@ -134,8 +135,86 @@ test("known refusals are shown as localized text, not raw server strings", () =>
   assert.match(source, /failure\.messageKey \? t\(failure\.messageKey\) : failure\.message/);
 });
 
-test("switches are locked while the scope is not editable", () => {
-  assert.match(source, /disabled=\{busy \|\| !view\?\.editable \|\| lastOne\}/);
+test("switches are locked while the scope is not editable, not while another write is in flight", () => {
+  assert.match(source, /disabled=\{!view\?\.editable \|\| lastOne\}/);
+  assert.match(customSectionSource, /disabled=\{!editable \|\| lastOne\}/);
+  // The switch that is waiting still shows its own progress.
+  assert.match(source, /loading=\{pending === model\.ref\}/);
+  assert.match(customSectionSource, /loading=\{pending === runtimeModel\.ref\}/);
+});
+
+function twoProviderView() {
+  return {
+    allEnabled: false,
+    patterns: ["anthropic/*", "openai/*"],
+    stalePatterns: [],
+    enabledTotal: 2,
+    availableTotal: 3,
+    providers: [
+      {
+        id: "anthropic",
+        name: "Anthropic",
+        kind: "builtin",
+        enabledCount: 1,
+        models: [entry("sonnet", true), entry("opus", false)],
+      },
+      {
+        id: "openai",
+        name: "OpenAI",
+        kind: "builtin",
+        enabledCount: 1,
+        models: [{ id: "gpt", name: "GPT", ref: "openai/gpt", enabled: true }],
+      },
+    ],
+    scope: "global",
+    settingsPath: "~/.pi/agent/settings.json",
+    editable: true,
+  };
+}
+
+test("a toggle predicts its outcome so the switch moves on the click", () => {
+  const before = twoProviderView();
+
+  const disabled = applyOptimisticEnabledModels(before, { op: "models", refs: ["anthropic/sonnet"], enabled: false });
+  assert.equal(disabled?.providers[0].models[0].enabled, false);
+  assert.equal(disabled?.providers[0].enabledCount, 0);
+  assert.equal(disabled?.enabledTotal, 1, "the other provider keeps its model on");
+  // The view it was derived from is untouched.
+  assert.equal(before.providers[0].models[0].enabled, true);
+  assert.equal(before.enabledTotal, 2);
+
+  const enabled = applyOptimisticEnabledModels(before, { op: "models", refs: ["anthropic/opus"], enabled: true });
+  assert.equal(enabled?.providers[0].models[1].enabled, true);
+  assert.equal(enabled?.enabledTotal, 3);
+  assert.equal(enabled?.allEnabled, true);
+
+  const providerOff = applyOptimisticEnabledModels(before, { op: "provider", provider: "anthropic", enabled: false });
+  assert.equal(providerOff?.providers[0].enabledCount, 0);
+  assert.equal(providerOff?.enabledTotal, 1);
+
+  const cleared = applyOptimisticEnabledModels(before, { op: "clear" });
+  assert.equal(cleared?.enabledTotal, 3);
+  assert.equal(cleared?.allEnabled, true);
+});
+
+test("an edit that would empty the scope, or cannot be predicted, is not guessed", () => {
+  const single = view([entry("sonnet", true)]);
+  assert.equal(applyOptimisticEnabledModels(single, { op: "models", refs: ["anthropic/sonnet"], enabled: false }), null);
+  assert.equal(applyOptimisticEnabledModels(single, { op: "provider", provider: "anthropic", enabled: false }), null);
+  assert.equal(applyOptimisticEnabledModels(single, { op: "models", refs: ["openai/gpt"], enabled: true }), null);
+  assert.equal(applyOptimisticEnabledModels(single, { op: "provider", provider: "openai", enabled: true }), null);
+  assert.equal(applyOptimisticEnabledModels(null, { op: "clear" }), null);
+  const readOnly = view([entry("sonnet", true)], { scope: "project", editable: false });
+  assert.equal(applyOptimisticEnabledModels(readOnly, { op: "clear" }), null);
+});
+
+test("the panel writes through the cached runtime and rebuilds it in the background", async () => {
+  const routeSource = await readFile(new URL("../app/api/models/enabled/route.ts", import.meta.url), "utf8");
+  const putSource = routeSource.slice(routeSource.indexOf("export async function PUT"));
+  assert.match(putSource, /loadContext\(resolved\.cwd, \{ cachedRuntime: true \}\)/);
+  assert.match(putSource, /void getCachedModelRuntimeWithExtensions\(\)\.catch\(\(\) => \{\}\);/);
+  // A refused write still puts the predicted view back.
+  assert.match(source, /if \(optimisticView && previousView\) \{\s*\n\s*viewRef\.current = previousView;\s*\n\s*setView\(previousView\);/);
 });
 
 test("custom providers render per-model switches and bulk actions inside ProviderDetail", () => {

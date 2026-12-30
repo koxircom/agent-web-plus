@@ -188,7 +188,7 @@ export function FolderPlusIcon(props: SidebarIconProps) {
   );
 }
 
-/** The folder with an arrow out of it: in the OS file manager, outside Pi Web. */
+/** The folder with an arrow out of it: in the OS file manager, outside Agent Web Plus. */
 export function FolderOpenIcon(props: SidebarIconProps) {
   return (
     <SidebarIcon {...props}>

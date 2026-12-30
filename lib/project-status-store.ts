@@ -4,6 +4,7 @@
  * approval sound synthesizer, and React subscription store.
  */
 import { isEnhancementPluginEnabled } from "./enhancement-preferences-store";
+import { VISIBLE_STATUS_FRESHNESS_MS } from "./status-freshness";
 import {
   createCoreUiRuntime,
   createNotificationRuntimeController,
@@ -719,7 +720,7 @@ export function createProjectStatusController(deps: any) {
   async function unlockApprovalSound(preview = false) {
     if (isApprovalSoundUnlocked && !preview) return;
     if (!approvalSoundEnabled()) {
-      if (preview) deps.showToast("请开启审批提示音，并检查 Pi Web 声音总开关");
+      if (preview) deps.showToast("请开启审批提示音，并检查 Agent Web Plus 声音总开关");
       return;
     }
     const sound = getApprovalSound();
@@ -768,14 +769,14 @@ export function createProjectStatusController(deps: any) {
             try {
               const reg = await navigator.serviceWorker.getRegistration();
               if (reg) {
-                await reg.showNotification("Pi Web · 待你处理", options);
+                await reg.showNotification("Agent Web Plus · 待你处理", options);
                 return () => {
                   void reg.getNotifications({ tag: payload.tag }).then((items) => items.forEach((item) => item.close())).catch(() => {});
                 };
               }
             } catch {}
           }
-          const n = new Notification("Pi Web · 待你处理", options);
+          const n = new Notification("Agent Web Plus · 待你处理", options);
           n.onclick = () => {
             n.close();
             win.focus?.();
@@ -1096,7 +1097,9 @@ export function createProjectStatusController(deps: any) {
     const engine = currentProjectStatusEngine();
     if (!detail || !engine || detail.engine !== engine) return;
     const age = typeof detail.observedAt === "number" ? performance.now() - detail.observedAt : Infinity;
-    if (!detail.payload || !Array.isArray(detail.catalog) || age < 0 || age >= 12000) {
+    // Must match the sidebar's visible freshness window: a stalled poll keeps
+    // the last snapshot for up to 30s before it is downgraded to unavailable.
+    if (!detail.payload || !Array.isArray(detail.catalog) || age < 0 || age >= VISIBLE_STATUS_FRESHNESS_MS) {
       projectStatusLastPayload = null;
       projectStatusModel.unavailable("unavailable");
       syncProjectStatusIndicators();

@@ -333,7 +333,7 @@ else
     --exclude='.awp-build.lock' \
     --exclude='.awp-locks' \
     .
-  rm -rf "$TARGET/.next" "$TARGET/public/pi-web-assets"
+  rm -rf "$TARGET/.next" "$TARGET/public/agent-web-assets"
   tar -xf "$TAR_PATH" -C "$TARGET"
   rm -f "$TAR_PATH"
 fi

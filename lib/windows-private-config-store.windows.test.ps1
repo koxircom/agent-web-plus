@@ -157,6 +157,20 @@ try {
     $removeJunction.WaitForExit()
     $removeJunction.Dispose()
 
+    $acpContents = '{"enabled":true,"defaultModel":""}'
+    $acpWrite = @{
+        operation = 'write'
+        agentDir = $agentDir
+        fileName = 'acp-settings.json'
+        tempFileName = '.acp-settings.json.' + [Guid]::NewGuid().ToString() + '.tmp'
+        contentsBase64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($acpContents))
+    }
+    [void](Invoke-StoreRequest $acpWrite)
+    $acpRead = Invoke-StoreRequest @{ operation = 'read'; agentDir = $agentDir; fileName = 'acp-settings.json' }
+    if (-not $acpRead.exists) { throw 'acp-settings.json 写入后未找到' }
+    $acpDecoded = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($acpRead.contentsBase64))
+    if ($acpDecoded -ne $acpContents) { throw 'acp-settings.json 往返内容不一致' }
+
     $registryContents = '{"schemaVersion":1,"revision":1,"selectedConnectionId":null,"connections":[],"retiredConnectionIds":[]}'
     $registryRequest = @{
         operation = 'write'

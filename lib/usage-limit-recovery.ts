@@ -706,7 +706,7 @@ export function createUsageLimitRecoveryManager(
       writeStoreFile(stateFile, store);
     } catch (error) {
       logger.warn?.(
-        `[pi-web] usage-limit recovery state persistence failed: ${error instanceof Error ? error.message : String(error)}`,
+        `[agent-web] usage-limit recovery state persistence failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
   };
@@ -1027,7 +1027,7 @@ export function createUsageLimitRecoveryManager(
           } catch (compactError) {
             const compactRateLimit = parseUsageLimitError(compactError, nowFn(), maxWindowMs);
             logger.warn?.(
-              `[pi-web] usage-limit pre-resume compaction failed: ${compactError instanceof Error ? compactError.message : String(compactError)}`,
+              `[agent-web] usage-limit pre-resume compaction failed: ${compactError instanceof Error ? compactError.message : String(compactError)}`,
             );
             if (compactRateLimit) {
               if (!isCancelledNow() && store.plans[plan.sessionId] === plan) {
@@ -1073,7 +1073,7 @@ export function createUsageLimitRecoveryManager(
           persist();
         }
         logger.warn?.(
-          `[pi-web] usage-limit auto-resume dispatch failed: ${error instanceof Error ? error.message : String(error)}`,
+          `[agent-web] usage-limit auto-resume dispatch failed: ${error instanceof Error ? error.message : String(error)}`,
         );
         summary.failed += 1;
       }

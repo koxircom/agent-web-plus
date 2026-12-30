@@ -17,7 +17,7 @@
     {
       "id": "general-settings-dashboard",
       "name": "常规设置双列布局与服务重启",
-      "desc": "将设置弹窗“常规”面板优化为现代双列卡片仪表盘布局，消除右侧大片空白，并在页面维护模块增加一键重启 Pi Web 服务功能。",
+      "desc": "将设置弹窗“常规”面板优化为现代双列卡片仪表盘布局，消除右侧大片空白，并在页面维护模块增加一键重启 Agent Web Plus 服务功能。",
       "category": "显示增强",
       "defaultEnabled": true
     },
@@ -59,7 +59,7 @@
     {
       "id": "subagent-dispatch-cards",
       "name": "子代理调度原生折叠卡片",
-      "desc": "隐藏旧式“调度子代理”正文播报，并在 Pi Web 原生 subagent 折叠卡片中补充无图标模型名；保留原生耗时、展开箭头和交互。",
+      "desc": "隐藏旧式“调度子代理”正文播报，并在 Agent Web Plus 原生 subagent 折叠卡片中补充无图标模型名；保留原生耗时、展开箭头和交互。",
       "category": "显示增强",
       "defaultEnabled": true
     },
@@ -165,7 +165,7 @@
     {
       "id": "native-message-font",
       "name": "助手正文原生字号",
-      "desc": "将助手 Markdown 正文恢复为 Pi Web 原生 14px 排版；不改变消息底部的时间、Token 消耗和费用显示。",
+      "desc": "将助手 Markdown 正文恢复为 Agent Web Plus 原生 14px 排版；不改变消息底部的时间、Token 消耗和费用显示。",
       "category": "显示增强",
       "defaultEnabled": true
     },
@@ -214,7 +214,7 @@
     {
       "id": "project-status-indicator",
       "name": "跨项目会话状态提示",
-      "desc": "精简标签页标题，移除冗余 Pi Web 标识与跳动的计时秒数。运行中以蓝色小球 🔵 纯净指示，需要确认 🟠、错误 🔴、已完成 🟢 显示状态文字与对应颜色小球；多标签页一目了然。",
+      "desc": "精简标签页标题，移除冗余 Agent Web Plus 标识与跳动的计时秒数。运行中以蓝色小球 🔵 纯净指示，需要确认 🟠、错误 🔴、已完成 🟢 显示状态文字与对应颜色小球；多标签页一目了然。",
       "category": "运行监控",
       "defaultEnabled": true
     },
@@ -528,8 +528,8 @@
     },
     {
       "id": "pi-web-plus-branding",
-      "name": "Pi Web Plus 品牌装饰",
-      "desc": "控制侧边栏与界面的附加紧凑头距、字体和间距等品牌装饰样式；原生「π+ Pi Web Plus」自有基础品牌标识始终保持生效。",
+      "name": "Agent Web Plus 品牌装饰",
+      "desc": "控制侧边栏与界面的附加紧凑头距、字体和间距等品牌装饰样式；原生「π+ Agent Web Plus」自有基础品牌标识始终保持生效。",
       "version": "1.0.0",
       "category": "显示增强",
       "defaultEnabled": true

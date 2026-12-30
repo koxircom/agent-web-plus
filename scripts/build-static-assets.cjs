@@ -8,7 +8,7 @@ const vm = require("node:vm");
 const ROOT_DIR = path.resolve(__dirname, "..");
 const ENHANCEMENTS_DIR = path.join(ROOT_DIR, "enhancements");
 const MANIFEST_PATH = path.join(ENHANCEMENTS_DIR, "modules", "manifest.json");
-const PUBLIC_ASSETS_DIR = path.join(ROOT_DIR, "public", "pi-web-assets");
+const PUBLIC_ASSETS_DIR = path.join(ROOT_DIR, "public", "agent-web-assets");
 const ICONS_JSON_PATH = path.join(ROOT_DIR, "lib", "composer-mode-icons.json");
 const ICONS_SVG_PATH = path.join(ROOT_DIR, "public", "icons", "composer-mode-icons.svg");
 const USAGE_LEDGER_SRC_PATH = path.join(ENHANCEMENTS_DIR, "usage-ledger-core.js");
@@ -177,7 +177,7 @@ export function isEnhancementPluginFastActive(
 }
 
 function buildOptionalAssets(enhancementsDir = ENHANCEMENTS_DIR, { write = false } = {}) {
-  const output = path.join(enhancementsDir, "..", "public", "pi-web-assets");
+  const output = path.join(enhancementsDir, "..", "public", "agent-web-assets");
   if (write) fs.mkdirSync(output, { recursive: true });
   const manifest = {};
   for (const [id, source] of OPTIONAL_ASSET_SOURCES) {
@@ -192,7 +192,7 @@ function buildOptionalAssets(enhancementsDir = ENHANCEMENTS_DIR, { write = false
       throw new Error(`可选组件资源未构建或已漂移：${name}`);
     }
     manifest[id] = {
-      path: `/pi-web-assets/${name}`,
+      path: `/agent-web-assets/${name}`,
       integrity: `sha256-${hash.toString("base64")}`,
       bytes: bytes.length,
     };
@@ -309,6 +309,7 @@ if (require.main === module) {
 module.exports = {
   extractEnhancementMetadata,
   buildNativePluginSettingsModuleCode,
+  buildOptionalAssetsGeneratedTs,
   buildOptionalAssets,
   run,
 };

@@ -76,7 +76,7 @@ npm run build    # static export in out/
 
 `npm run dev` and `npm run build` first run `scripts/prepare-demo-files.mjs`.
 To preview the build under a sub-path the way GitHub Pages serves it, set
-`PAGES_BASE_PATH=/pi-web` before `npm run build`.
+`PAGES_BASE_PATH=/agent-web-plus` before `npm run build`.
 
 ## Deployment
 

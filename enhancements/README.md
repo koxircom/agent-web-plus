@@ -8,18 +8,18 @@
 
 ## 历史兼容说明
 
-# Pi Web 增强插件系统 (Pi Web Enhancements Suite)
+# Agent Web Plus 增强插件系统 (Agent Web Plus Enhancements Suite)
 
-本项目基于官方 [agegr/pi-web](https://github.com/agegr/pi-web) 构建，内置了一整套强大、优雅且经过严格端到端测试的前端增强插件体系。
+本项目内置了一整套经过端到端测试的前端增强插件体系。
 
 ---
 
 ## 核心设计理念
 
 1. **一切补丁皆插件 (All Enhancements as Plugins)**：
-   所有针对 Pi Web 前端的显示优化、计时器、工具条、快捷键、布局调优与交互补丁均封装为可独立启闭的微插件，统一注册在 `ENHANCEMENT_PLUGINS` 中。
+   所有针对 Agent Web Plus 前端的显示优化、计时器、工具条、快捷键、布局调优与交互补丁均封装为可独立启闭的微插件，统一注册在 `ENHANCEMENT_PLUGINS` 中。
 2. **设置面板统一受控 (Controlled via Settings UI)**：
-   在 Pi Web 原生“设置”弹窗中新增“增强插件”选项卡，所有插件均支持单独 Toggle 开关，并可批量开启、关闭或重置为默认值。
+   在 Agent Web Plus 原生“设置”弹窗中新增“增强插件”选项卡，所有插件均支持单独 Toggle 开关，并可批量开启、关闭或重置为默认值。
 3. **即时热生效与状态清理 (Instant Toggle & Safe Cleanup)**：
    插件关闭时立即自动清理已渲染的 DOM 元素与定时器；开启时即时计算与挂载，无需硬刷新。
 4. **持久化与防更新自愈 (LocalStorage Persistence & Self-Healing)**：
@@ -52,8 +52,8 @@
 
 ```text
 enhancements/
-├── pi-web-enhancements.js         # 增强插件核心运行时脚本（native-ts 退役兼容壳）
-├── build-pi-web-enhancements.cjs  # 增强模块构建与自检工具
+├── agent-web-enhancements.js         # 增强插件核心运行时脚本（native-ts 退役兼容壳）
+├── build-agent-web-enhancements.cjs  # 增强模块构建与自检工具
 ├── check-release-ownership.cjs    # 原生所有权防叠层校验工具
 └── README.md                      # 本说明文档
 ```
@@ -70,7 +70,7 @@ enhancements/
 
 ## 插件开关与配置
 
-打开 Pi Web 界面后：
+打开 Agent Web Plus 界面后：
 1. 点击左下角 ⚙️ **设置** 按钮；
 2. 选择 **增强插件** 选项卡；
 3. 根据个人使用偏好，自由勾选或关闭对应的插件项，状态将立即在当前页面生效并自动持久化。

@@ -283,7 +283,7 @@ function Read-PrivateConfig($request) {
     $directoryHandles = $directoryInfo.Handles
     try {
         $name = [string]$request.fileName
-        if ([IO.Path]::GetFileName($name) -ne $name -or $name -notin @('execution-engines.json', 'codex-connections.json')) {
+        if ([IO.Path]::GetFileName($name) -ne $name -or $name -notin @('execution-engines.json', 'codex-connections.json', 'acp-settings.json')) {
             Stop-WithCode 'INVALID_STORAGE_PATH' '私密配置文件名不受支持'
         }
         $path = [IO.Path]::Combine($directoryInfo.Path, $name)
@@ -318,8 +318,8 @@ function Write-PrivateConfig($request) {
     try {
         $name = [string]$request.fileName
         $tempName = [string]$request.tempFileName
-        if ([IO.Path]::GetFileName($name) -ne $name -or $name -notin @('execution-engines.json', 'codex-connections.json') -or
-            [IO.Path]::GetFileName($tempName) -ne $tempName -or $tempName -notmatch '^\.(execution-engines|codex-connections)\.json\.[0-9a-f-]{36}\.tmp$') {
+        if ([IO.Path]::GetFileName($name) -ne $name -or $name -notin @('execution-engines.json', 'codex-connections.json', 'acp-settings.json') -or
+            [IO.Path]::GetFileName($tempName) -ne $tempName -or $tempName -notmatch '^\.(execution-engines|codex-connections|acp-settings)\.json\.[0-9a-f-]{36}\.tmp$') {
             Stop-WithCode 'INVALID_STORAGE_PATH' '私密配置目标路径不受支持'
         }
         $directory = $directoryInfo.Path

@@ -16,7 +16,7 @@ export const LEGACY_BROWSER_TITLE_EVENTS_URL = "/api/ui-settings/browser-title/e
 export const BROWSER_TITLE_SNAPSHOT_URL = "/api/ui-settings/browser-title";
 
 export const DEFAULT_MUX_RECONNECT_BASE_MS = 500;
-export const DEFAULT_MUX_RECONNECT_MAX_MS = 10_000;
+export const DEFAULT_MUX_RECONNECT_MAX_MS = 30_000;
 export const DEFAULT_MUX_HEARTBEAT_TIMEOUT_MS = 45_000;
 export const DEFAULT_LEADER_ELECTION_TIMEOUT_MS = 120;
 export const DEFAULT_LEADER_HEARTBEAT_MS = 2_500;
@@ -1539,7 +1539,7 @@ export class MultiplexedAgentEventSource implements AgentEventSourceLike {
         try {
           listener(event as MessageEvent<string> | Event);
         } catch (e) {
-          console.error("[pi-web] MultiplexedAgentEventSource listener error:", e);
+          console.error("[agent-web] MultiplexedAgentEventSource listener error:", e);
         }
       }
     }

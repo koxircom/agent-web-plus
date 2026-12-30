@@ -4,7 +4,7 @@ import React from "react";
 import { BRAND_SVG_CONSTANTS, WELCOME_BRAND_SVG_CONSTANTS, BRAND_ICON_SVG_CONSTANTS, BRAND_NAME, CODEX_BRAND_SYMBOL_PATH } from "@/lib/branding";
 import { PI_LOGO_PATHS } from "./PiLogo";
 
-export interface PiWebBrandProps {
+export interface AgentWebBrandProps {
   variant?: "pi" | "codex";
   presentation?: "compact" | "welcome";
   className?: string;
@@ -20,7 +20,7 @@ export interface PiWebBrandProps {
  * Agent Web Plus 核心原生矢量品牌标识组件 (816x186 exact viewBox, 纯矢量无外链)
  * 纯白单色镂空 π+ / Codex 几何标志 + Agent Web Plus 字标，支持暗黑/浅色及自定义 CSS 主题。
  */
-export function PiWebBrand({
+export function AgentWebBrand({
   variant = "pi",
   presentation = "compact",
   className,
@@ -29,7 +29,7 @@ export function PiWebBrand({
   height = 49,
   ariaLabel,
   title,
-}: PiWebBrandProps) {
+}: AgentWebBrandProps) {
   const c = presentation === "welcome" ? WELCOME_BRAND_SVG_CONSTANTS : BRAND_SVG_CONSTANTS;
   const id = React.useId();
   const codex = variant === "codex";
@@ -109,7 +109,7 @@ export function PiWebBrand({
   );
 }
 
-export interface PiWebBrandIconProps {
+export interface AgentWebBrandIconProps {
   variant?: "pi" | "codex" | "acp";
   className?: string;
   style?: React.CSSProperties;
@@ -120,13 +120,13 @@ export interface PiWebBrandIconProps {
 /**
  * 单独圆盘 π+ / Codex 纯白镂空原生矢量图标组件（用于欢迎页居中标志、登录页等）
  */
-export function PiWebBrandIcon({
+export function AgentWebBrandIcon({
   variant = "pi",
   className,
   style,
   size = 48,
   ariaLabel = `π+ ${BRAND_NAME}`,
-}: PiWebBrandIconProps) {
+}: AgentWebBrandIconProps) {
   const c = BRAND_SVG_CONSTANTS;
   const icon = BRAND_ICON_SVG_CONSTANTS;
   const id = React.useId();
@@ -194,4 +194,4 @@ export function PiWebBrandIcon({
   );
 }
 
-export default PiWebBrand;
+export default AgentWebBrand;

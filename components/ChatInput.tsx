@@ -4,6 +4,7 @@ import React, { useRef, useState, useCallback, useMemo, useEffect, useLayoutEffe
 import type { UserMessage } from "@/lib/types";
 import { canAddSessionReference, withSessionReferences, type SessionReferenceTarget } from "@/lib/session-reference-target";
 import {
+  clearDraft,
   getDraft,
   getDraftInMemory,
   mergeRestoredSubmissionDraft,
@@ -40,6 +41,7 @@ import { EngineModeSelector } from "./EngineModeSelector";
 import { WorkgroupHandoffReviews } from "./WorkgroupHandoffReviews";
 import { isSuggestionDoubleTap, type InlineSuggestion, type SuggestionTap } from "@/lib/inline-suggestion";
 import { isQueueIdentityRecalled } from "@/lib/queue-recall-client";
+import { selectRemovableSubmittedDraftKeys } from "./chat-input/submitted-draft-cleanup";
 import { needsPromptRecovery, type PromptSubmissionPreviewIdentity } from "@/lib/prompt-submissions";
 import {
   LazyComposerQueue,
@@ -166,9 +168,15 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     syncEnterKeyHint();
     window.addEventListener("storage", syncEnterKeyHint);
     window.addEventListener("resize", syncEnterKeyHint);
+    const coarseMql = window.matchMedia?.("(pointer: coarse)");
+    const fineMql = window.matchMedia?.("(pointer: fine)");
+    coarseMql?.addEventListener?.("change", syncEnterKeyHint);
+    fineMql?.addEventListener?.("change", syncEnterKeyHint);
     return () => {
       window.removeEventListener("storage", syncEnterKeyHint);
       window.removeEventListener("resize", syncEnterKeyHint);
+      coarseMql?.removeEventListener?.("change", syncEnterKeyHint);
+      fineMql?.removeEventListener?.("change", syncEnterKeyHint);
     };
   }, [isMobile]);
   const [isFileDragActive, setIsFileDragActive] = useState(false);
@@ -240,20 +248,34 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       try {
         const cs = window.getComputedStyle(ta);
         const props = [
-          "font-family", "font-size", "font-weight", "font-style", "letter-spacing",
-          "line-height", "padding-top", "padding-right", "padding-bottom", "padding-left",
+          "font-family", "font-size", "font-weight", "font-style", "font-stretch",
+          "font-kerning", "font-variant-ligatures", "font-feature-settings",
+          "font-variation-settings", "font-optical-sizing",
+          "letter-spacing", "word-spacing", "line-height",
+          "padding-top", "padding-right", "padding-bottom", "padding-left",
           "border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
           "text-transform", "text-indent", "white-space", "word-break", "overflow-wrap", "tab-size",
+          "text-rendering", "-webkit-font-smoothing",
         ];
         for (const prop of props) mirror.style.setProperty(prop, cs.getPropertyValue(prop));
+        if (ta.clientWidth > 0) {
+          mirror.style.width = `${ta.clientWidth}px`;
+          mirror.style.right = "auto";
+        } else {
+          mirror.style.removeProperty("width");
+          mirror.style.removeProperty("right");
+        }
         mirror.scrollTop = ta.scrollTop;
       } catch { /* ignore */ }
     };
     syncMirror();
+    let cancelled = false;
+    document.fonts?.ready?.then(() => { if (!cancelled) syncMirror(); }).catch(() => {});
     const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(syncMirror) : null;
     ro?.observe(ta);
     window.addEventListener("resize", syncMirror);
     return () => {
+      cancelled = true;
       ro?.disconnect();
       window.removeEventListener("resize", syncMirror);
     };
@@ -364,11 +386,18 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
 
   const queuedSubmissionPendingRef = useRef(false);
   const [queuedSubmissionPending, setQueuedSubmissionPending] = useState(false);
-  const [queuedSubmissionPreview, setQueuedSubmissionPreview] = useState<{
+  type QueuedSubmissionPreviewItem = {
     token: object; previewKey: string; identity: PromptSubmissionPreviewIdentity | null;
     draftKey: string | undefined; text: string; kind: "steering" | "followUp";
     images: { data: string; mimeType: string }[];
-  } | null>(null);
+    minAuthoritativeTextCount?: number;
+  };
+  const [queuedSubmissionPreview, setQueuedSubmissionPreview] = useState<QueuedSubmissionPreviewItem | null>(null);
+  const queuedSubmissionPreviewRef = useRef<QueuedSubmissionPreviewItem | null>(null);
+  queuedSubmissionPreviewRef.current = queuedSubmissionPreview;
+  const [archivedQueuedPreviews, setArchivedQueuedPreviews] = useState<QueuedSubmissionPreviewItem[]>([]);
+  const archivedQueuedPreviewsRef = useRef<QueuedSubmissionPreviewItem[]>([]);
+  archivedQueuedPreviewsRef.current = archivedQueuedPreviews;
   // A single Escape must not abort a run: the first press only arms the stop,
   // and a second press inside this window performs it. This targets accidental
   // key presses without removing the keyboard shortcut.
@@ -388,19 +417,46 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   useEffect(() => () => {
     if (escapeStopTimerRef.current) clearTimeout(escapeStopTimerRef.current);
   }, []);
-  // Leaving the running state (finish, stop, error) drops a stale armed flag.
+  // Leaving the running state (finish, stop, error) drops a stale armed flag
+  // and clears transient streaming-queue optimistic previews once no submission is in flight.
   useEffect(() => {
     if (!isStreaming) clearEscapeStopArm();
   }, [isStreaming, clearEscapeStopArm]);
-  const queuedPreviewVisible = Boolean(queuedSubmissionPreview && queuedSubmissionPreview.draftKey === draftKey
-    && !(queuedSubmissionPreview.identity && (
-      deliveredRequestIds.includes(queuedSubmissionPreview.identity.requestId)
-      || isQueueIdentityRecalled(draftKey ?? "", null, queuedSubmissionPreview.identity.requestId)
-      || retainedSubmissions.some(row => row.requestId === queuedSubmissionPreview.identity!.requestId)
-      || Object.values(queuedMessages?.requestIds ?? {}).flat().includes(queuedSubmissionPreview.identity.requestId))));
+  useEffect(() => {
+    if (!isStreaming && !queuedSubmissionPending) {
+      if (queuedSubmissionPreview !== null) setQueuedSubmissionPreview(null);
+      if (archivedQueuedPreviews.length > 0) setArchivedQueuedPreviews([]);
+    }
+  }, [isStreaming, queuedSubmissionPending, queuedSubmissionPreview, archivedQueuedPreviews.length]);
+  const isQueuedPreviewReconciled = (preview: QueuedSubmissionPreviewItem): boolean => {
+    if (preview.draftKey !== draftKey) return true;
+    if (preview.identity && (
+      deliveredRequestIds.includes(preview.identity.requestId)
+      || isQueueIdentityRecalled(draftKey ?? "", null, preview.identity.requestId)
+      || retainedSubmissions.some(row => row.requestId === preview.identity!.requestId)
+      || Object.values(queuedMessages?.requestIds ?? {}).flat().includes(preview.identity.requestId)
+    )) {
+      return true;
+    }
+    const bucketRequestIds = queuedMessages?.requestIds?.[preview.kind];
+    const hasAuthoritativeIds = Array.isArray(bucketRequestIds) && bucketRequestIds.some(Boolean);
+    if (!hasAuthoritativeIds && !preview.identity) {
+      const authoritativeMatches = (queuedMessages?.[preview.kind] ?? []).filter((t) => t === preview.text).length;
+      const requiredMatches = Math.max(1, preview.minAuthoritativeTextCount ?? 1);
+      if (authoritativeMatches >= requiredMatches) return true;
+    }
+    return false;
+  };
+  const queuedPreviewVisible = Boolean(queuedSubmissionPreview && !isQueuedPreviewReconciled(queuedSubmissionPreview));
+  const visibleArchivedQueuedPreviews = archivedQueuedPreviews.filter((item) => !isQueuedPreviewReconciled(item));
   useEffect(() => {
     if (queuedSubmissionPreview && !queuedPreviewVisible) setQueuedSubmissionPreview(null);
   }, [queuedSubmissionPreview, queuedPreviewVisible]);
+  useEffect(() => {
+    if (archivedQueuedPreviews.length !== visibleArchivedQueuedPreviews.length) {
+      setArchivedQueuedPreviews(visibleArchivedQueuedPreviews);
+    }
+  }, [archivedQueuedPreviews.length, visibleArchivedQueuedPreviews]);
   const queuePreviewIdentity = queuedPreviewVisible ? queuedSubmissionPreview?.identity ?? null : null;
   useLayoutEffect(() => {
     onQueuePreviewChange?.(queuePreviewIdentity);
@@ -512,9 +568,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       revokeImagePreview(expectedImage);
       return next;
     });
-    requestAnimationFrame(() => {
-      if (textareaRef.current) focusComposerWithCaret(textareaRef.current);
-    });
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        if (textareaRef.current) focusComposerWithCaret(textareaRef.current);
+      });
+    }
     const owner = draftKeyRef.current;
     if (owner) setDraft(owner, typeof buildCurrentDraft === "function"
       ? buildCurrentDraft({ images: next.map(imageToDraftImage) })
@@ -948,7 +1006,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const hasInputText = Boolean(value.trim());
   const tooManyImagesNotice = getTooManyImagesNotice(attachedImages.length, MAX_ATTACHED_IMAGES, locale);
   const canSendMessage = !hasFilesBlockingSend && (hasInputText || attachedImages.length > 0 || attachedFiles.length > 0 || attachedReferences.length > 0 || hasEnhancedSubmissionPayload || (displayedQuickReply !== null && !quickReplyClaimed) || allowEmptyContinue) && !tooManyImagesNotice;
-  const canQueueStreamingMessage = !hasFilesBlockingSend && (hasInputText || attachedImages.length > 0 || attachedFiles.length > 0 || attachedReferences.length > 0 || hasEnhancedSubmissionPayload) && !tooManyImagesNotice && !queuedSubmissionPending && !queuedPreviewVisible;
+  const canQueueStreamingMessage = !hasFilesBlockingSend && (hasInputText || attachedImages.length > 0 || attachedFiles.length > 0 || attachedReferences.length > 0 || hasEnhancedSubmissionPayload) && !tooManyImagesNotice && !queuedSubmissionPending;
   // Warn when images are attached but the selected model is known not to accept
   // image input (#584), including a resolved default. Unknown models stay silent.
   const showImageUnsupportedWarning = (
@@ -965,7 +1023,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       ? attachedFilesRef.current.some((f) => f.status === "uploading" || f.status === "reading" || f.status === "error")
       : false;
     if (filesBlocking || pendingImagesForOwner(draftKeyRef.current) > 0) return;
-    if (queuedSubmissionPendingRef.current || queuedPreviewVisible) return;
+    if (queuedSubmissionPendingRef.current) return;
     const msg = value.trim();
     const images = attachedImagesRef.current;
     const files = attachedFilesRef.current;
@@ -997,23 +1055,67 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     queuedSubmissionPendingRef.current = true;
     setQueuedSubmissionPending(true);
     const kind: "steering" | "followUp" = mode === "steer" ? "steering" : "followUp";
-    const preview = {
+    const existingAuthoritativeSameText = (queuedMessages?.[kind] ?? []).filter((t) => t === submittedText).length;
+    const activePreviewsSnapshot = [
+      ...(typeof archivedQueuedPreviewsRef !== "undefined" ? archivedQueuedPreviewsRef.current : []),
+      ...(typeof queuedSubmissionPreviewRef !== "undefined" && queuedSubmissionPreviewRef.current ? [queuedSubmissionPreviewRef.current] : []),
+    ];
+    const activePendingSameText = activePreviewsSnapshot.filter(
+      (item) => !item.identity && item.draftKey === draftKeyRef.current && item.kind === kind && item.text === submittedText,
+    ).length;
+    const preview: QueuedSubmissionPreviewItem = {
       token: {}, previewKey: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, identity: null,
       draftKey: draftKeyRef.current, text: submittedText, kind,
       images: images.map(({ data, mimeType }) => ({ data, mimeType })),
+      minAuthoritativeTextCount: existingAuthoritativeSameText + activePendingSameText + 1,
     };
+    const priorPreview = typeof queuedSubmissionPreviewRef !== "undefined" ? queuedSubmissionPreviewRef.current : null;
+    if (priorPreview && priorPreview.draftKey === draftKeyRef.current && typeof setArchivedQueuedPreviews === "function") {
+      setArchivedQueuedPreviews((items) => items.some((item) => item.token === priorPreview.token) ? items : [...items, priorPreview]);
+    }
     setQueuedSubmissionPreview(preview);
+    // What the composer held when this submission was taken. The clear below
+    // must never touch a composer that moved on or that the user typed into
+    // again, but the sent text must not survive in a stored draft either: the
+    // next session switch would hydrate it back as if it had never been sent.
+    const submittedDraftKey = draftKeyRef.current;
+    const submittedComposerValue = valueRef.current;
+    let submittedCleared = false;
+    const clearSubmittedComposer = () => {
+      if (submittedCleared) return;
+      const ownsComposer = draftKeyRef.current === submittedDraftKey
+        && valueRef.current === submittedComposerValue
+        && pendingImagesForOwner(submittedDraftKey) === 0
+        && attachedImagesRef.current.length === images.length
+        && attachedImagesRef.current.every((image, index) => image === images[index]);
+      if (ownsComposer) {
+        const submittedFileIds = new Set(readyFiles.map((file) => file.id));
+        clearInput(attachedFilesRef.current.filter((file) => !submittedFileIds.has(file.id)));
+        submittedCleared = true;
+        return;
+      }
+      for (const key of selectRemovableSubmittedDraftKeys({
+        submittedDraftKey,
+        submittedValue: submittedComposerValue,
+        currentDraftKey: draftKeyRef.current,
+        currentComposerValue: valueRef.current,
+      }, getDraft)) {
+        clearDraft(key);
+      }
+      submittedCleared = true;
+    };
     const onRegistered = (identity: PromptSubmissionPreviewIdentity) => {
       setQueuedSubmissionPreview((current) => current?.token === preview.token ? { ...current, identity } : current);
+      if (typeof setArchivedQueuedPreviews === "function") {
+        setArchivedQueuedPreviews((items) =>
+          items.some((item) => item.token === preview.token)
+            ? items.map((item) => (item.token === preview.token ? { ...item, identity } : item))
+            : items,
+        );
+      }
       // The durable outbox now owns text and images. Preserve edits made while
       // storage was opening rather than clearing a newer draft or another tab.
-      if (identity.durable !== false && draftKeyRef.current === preview.draftKey && valueRef.current === value && pendingImagesForOwner(preview.draftKey) === 0
-        && attachedImagesRef.current.length === images.length
-        && attachedImagesRef.current.every((image, index) => image === images[index])) {
-        const submittedFileIds = new Set(readyFiles.map((file) => file.id));
-        const remainingFiles = attachedFilesRef.current.filter((file) => !submittedFileIds.has(file.id));
-        clearInput(remainingFiles);
-      }
+      if (identity.durable !== false) clearSubmittedComposer();
     };
     try {
       const submittedImages = images.length ? images : undefined;
@@ -1027,6 +1129,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       }
       if (accepted !== false) {
         submission?.commit();
+        // A submission admitted without a durable registration callback still
+        // owns the text it took, so clear it here too. Idempotent when
+        // onRegistered already cleared the composer.
+        clearSubmittedComposer();
         // Return a re-edited queued message to the slot it was recalled from.
         const reinsertSessionId = draftKeyRef.current ?? draftKey;
         if (reinsertSessionId) {
@@ -1034,15 +1140,23 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             .catch(() => { /* slot stays recorded for the next attempt */ });
         }
       }
-      else setQueuedSubmissionPreview((current) => current?.token === preview.token ? null : current);
+      else {
+        setQueuedSubmissionPreview((current) => current?.token === preview.token ? null : current);
+        if (typeof setArchivedQueuedPreviews === "function") {
+          setArchivedQueuedPreviews((items) => items.filter((item) => item.token !== preview.token));
+        }
+      }
     } catch (error) {
       setQueuedSubmissionPreview((current) => current?.token === preview.token ? null : current);
+      if (typeof setArchivedQueuedPreviews === "function") {
+        setArchivedQueuedPreviews((items) => items.filter((item) => item.token !== preview.token));
+      }
       throw error;
     } finally {
       queuedSubmissionPendingRef.current = false;
       setQueuedSubmissionPending(false);
     }
-  }, [hasFilesBlockingSend, value, draftKey, attachedImages, queuedMessages, queuedPreviewVisible, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, clearInput, onAudioUnlock, runBuiltinCommand, pendingImagesForOwner]);
+  }, [hasFilesBlockingSend, value, draftKey, attachedImages, queuedMessages, onBuiltinCommand, onPromptWithStreamingBehavior, onSteer, onFollowUp, clearInput, onAudioUnlock, runBuiltinCommand, pendingImagesForOwner]);
 
   const {
     getNextSlashIndex, recordUndoSnapshot, handleUndoRedoShortcut, handleInput, handlePaste,
@@ -1513,6 +1627,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       {((queuedMessages?.steering ?? []).some((_, i) => !isQueueIdentityRecalled(draftKey ?? "", queuedMessages?.queueTokens?.steering?.[i], queuedMessages?.requestIds?.steering?.[i])) ||
         (queuedMessages?.followUp ?? []).some((_, i) => !isQueueIdentityRecalled(draftKey ?? "", queuedMessages?.queueTokens?.followUp?.[i], queuedMessages?.requestIds?.followUp?.[i])) ||
         (queuedPreviewVisible && queuedSubmissionPreview !== null) ||
+        visibleArchivedQueuedPreviews.length > 0 ||
         hasVisibleRetainedSubmissions ||
         (isCodexActive && modesEnabled && goalVisible)) && (
         <LazyComposerQueue
@@ -1527,6 +1642,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
           onStop={onAbort}
           onSendNow={handleQueueSendNow}
           pending={queuedPreviewVisible ? queuedSubmissionPreview : null}
+          pendingPreviews={visibleArchivedQueuedPreviews}
           retainedSubmissions={retainedSubmissions}
           deliveredRequestIds={deliveredRequestIds}
           deliveredUserMessages={deliveredUserMessages}
@@ -1607,6 +1723,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                     ? <span key={index} className="awp-inline-quote-mirror-token">{`❝ ${segment.preview ?? ""}`}</span>
                     : <React.Fragment key={index}>{segment.text}</React.Fragment>
                 ))}
+                {value.endsWith("\n") ? "\u200b" : null}
               </div>
             )}
           <textarea

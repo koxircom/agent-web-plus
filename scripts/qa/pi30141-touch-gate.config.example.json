@@ -25,7 +25,7 @@
   ],
   "expectedBuildId": "SET_TO_CURRENT_BUILD_ID",
   "expectedAssetFingerprint": {
-    "url": "/pi-web-assets/enhancements-SET_TO_CURRENT_HASH_PREFIX.js",
+    "url": "/agent-web-assets/enhancements-SET_TO_CURRENT_HASH_PREFIX.js",
     "sha256": "SET_TO_CURRENT_ASSET_SHA256"
   },
   "selectionTarget": {

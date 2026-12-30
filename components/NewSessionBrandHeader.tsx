@@ -768,6 +768,7 @@ export function NewSessionBrandHeader({
             type="button"
             data-pi-element="web-version"
             data-pi-upgrade-trigger="true"
+            data-pi-upgrade-target="app"
             title={webUpgradeConfirming
               ? `再次点击确认升级 AWP 至 v${appUpdateStatus?.latestVersion}`
               : `发现新版本 v${appUpdateStatus?.latestVersion}，点击一键升级 AWP`}

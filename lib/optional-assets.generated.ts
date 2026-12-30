@@ -14,7 +14,7 @@ export interface OptionalAssetEntry {
 
 export const OPTIONAL_ASSETS_MANIFEST: Record<string, OptionalAssetEntry> = {
   "xlsx-engine": {
-    "path": "/pi-web-assets/xlsx-engine-ca804c22e21dd24b.js",
+    "path": "/agent-web-assets/xlsx-engine-ca804c22e21dd24b.js",
     "integrity": "sha256-yoBMIuId0ksu79m7pYMZbbCTcQew2ejVoD+cI1B/VXU=",
     "bytes": 279670
   }

@@ -112,7 +112,7 @@ export function mayReadProjectConfigNow(cwd: string, agentDir: string): boolean 
       if (warned.size >= TRUST_READ_WARNINGS_MAX) warned.delete(warned.values().next().value as string);
       warned.add(key);
       // A lock error does not name the file, so the path is always given.
-      console.warn(`[pi-web] cannot read project trust from ${trustPath}; projects that need it count as untrusted meanwhile: ${message}`);
+      console.warn(`[agent-web] cannot read project trust from ${trustPath}; projects that need it count as untrusted meanwhile: ${message}`);
     }
     return false;
   }
@@ -437,7 +437,7 @@ export async function trustFreshFolderAndWrite<T>(
         store.set(cwd, null);
         return { ok: false, reason: "write-failed", writeError };
       } catch (rollbackError) {
-        console.warn(`[pi-web] could not take back the trust given to ${cwd} after a failed write: ${message(rollbackError)}`);
+        console.warn(`[agent-web] could not take back the trust given to ${cwd} after a failed write: ${message(rollbackError)}`);
         return { ok: false, reason: "write-failed", writeError, rollbackError: message(rollbackError), status: trusted };
       }
     }

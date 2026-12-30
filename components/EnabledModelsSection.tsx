@@ -4,12 +4,14 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { EnabledModelsView } from "@/lib/enabled-models";
 import {
+  applyOptimisticEnabledModels,
   enabledModelsBulkActions,
   enabledModelsProviderToggle,
   filterEnabledModels,
   findProviderView,
   isLastEnabledModel,
   stalePatternsForProvider,
+  type OptimisticEnabledModelsEdit,
 } from "./enabled-models-helpers";
 import { fetchCachedSettingsJson, invalidateSettingsPrefetch } from "@/lib/settings-tab-prefetch";
 import { ConfigButton, ConfigSwitch } from "./SettingsUi";
@@ -77,6 +79,14 @@ const FAILURE_KEYS: Record<string, string> = {
   "project-scope": "models.enabledProjectScope",
 };
 
+/** The mutations whose outcome can be shown before the server answers. */
+function optimisticEditFor(body: MutationBody): OptimisticEnabledModelsEdit | null {
+  if (body.op === "models") return { op: "models", refs: body.refs, enabled: body.enabled };
+  if (body.op === "provider") return { op: "provider", provider: body.provider, enabled: body.enabled };
+  if (body.op === "clear") return { op: "clear" };
+  return null;
+}
+
 export function useEnabledModels(cwd?: string | null): EnabledModelsController {
   const [view, setView] = useState<EnabledModelsView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -88,6 +98,9 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
   const queuedRef = useRef<Array<{ key: string; body: MutationBody }>>([]);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mutateRef = useRef<((key: string, body: MutationBody) => void) | null>(null);
+  // Last view this hook rendered, so a refused mutation can put it back.
+  const viewRef = useRef<EnabledModelsView | null>(null);
+  useEffect(() => { viewRef.current = view; }, [view]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -139,6 +152,15 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
     pendingRef.current = key;
     setPending(key);
     setFailure(null);
+    // Move the switch now and let the server confirm: waiting for the response
+    // makes every toggle look broken for the whole round trip.
+    const previousView = viewRef.current;
+    const optimisticEdit = optimisticEditFor(body);
+    const optimisticView = optimisticEdit ? applyOptimisticEnabledModels(previousView, optimisticEdit) : null;
+    if (optimisticView) {
+      viewRef.current = optimisticView;
+      setView(optimisticView);
+    }
     void (async () => {
       try {
         invalidateSettingsPrefetch("/api/models/enabled");
@@ -152,8 +174,15 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
         if (!res.ok || data.error) {
           const messageKey = data.reason ? FAILURE_KEYS[data.reason] : undefined;
           setFailure(messageKey ? { messageKey } : { message: data.error ?? `HTTP ${res.status}` });
+          // The prediction was wrong (last model, project scope, refused write):
+          // put back what the panel showed before the click.
+          if (optimisticView && previousView) {
+            viewRef.current = previousView;
+            setView(previousView);
+          }
           return;
         }
+        viewRef.current = data;
         setView(data);
         if (body.op !== "resync") {
           setJustSaved(true);
@@ -165,6 +194,10 @@ export function useEnabledModels(cwd?: string | null): EnabledModelsController {
       } catch (error) {
         if (mountedRef.current) {
           setFailure({ message: error instanceof Error ? error.message : String(error) });
+          if (optimisticView && previousView) {
+            viewRef.current = previousView;
+            setView(previousView);
+          }
         }
       } finally {
         invalidateSettingsPrefetch("/api/models/enabled");
@@ -345,7 +378,7 @@ export function EnabledModelsProviderSwitch({
       <ConfigSwitch
         checked={toggle.checked}
         loading={pending === `provider:${provider.id}`}
-        disabled={pending !== null || toggle.blocked}
+        disabled={toggle.blocked}
         label={t("models.enabledProviderToggle", { provider: provider.name })}
         describedBy={describedBy}
         onChange={(checked) => controller.setProvider(provider.id, checked)}
@@ -555,7 +588,7 @@ export function EnabledModelsSection({
               <ConfigSwitch
                 checked={model.enabled}
                 loading={pending === model.ref}
-                disabled={busy || !view?.editable || lastOne}
+                disabled={!view?.editable || lastOne}
                 label={t("models.enabledToggle", { model: model.name })}
                 describedBy={!editable ? scopeNoteId : lastOne ? lastModelNoteId : undefined}
                 onChange={(checked) => controller.setModels(model.ref, [model.ref], checked)}

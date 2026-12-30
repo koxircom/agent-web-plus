@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "edition": "koxir-standalone-1.53.27",
-  "version": "1.53.27",
+  "edition": "koxir-standalone-1.53.47",
+  "version": "1.53.47",
   "retired": true,
   "runtimeMode": "native-ts",
   "optionalAssets": {
     "xlsx-engine": {
-      "path": "/pi-web-assets/xlsx-engine-ca804c22e21dd24b.js",
+      "path": "/agent-web-assets/xlsx-engine-ca804c22e21dd24b.js",
       "integrity": "sha256-yoBMIuId0ksu79m7pYMZbbCTcQew2ejVoD+cI1B/VXU=",
       "bytes": 279670
     }

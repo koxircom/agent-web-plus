@@ -7,7 +7,12 @@ import type { McpConfigFieldRef } from "./api-types";
 // (re-exported by `lib/mcp-transport.ts`), so a change to which fields pi
 // resolves is made once.
 
-export const WEB_PASSWORD_VARIABLE = "PI_WEB_PASSWORD";
+export const WEB_PASSWORD_VARIABLE = "AGENT_WEB_PASSWORD";
+export const LEGACY_WEB_PASSWORD_VARIABLE = "PI_WEB_PASSWORD";
+export function isWebPasswordVariable(name: string): boolean {
+  const upper = name.toUpperCase();
+  return upper === WEB_PASSWORD_VARIABLE || upper === LEGACY_WEB_PASSWORD_VARIABLE;
+}
 
 export interface McpResolvedConfigValue extends McpConfigFieldRef {
   value: string;
@@ -61,9 +66,10 @@ export function resolvedConfigValues(config: unknown): McpResolvedConfigValue[] 
  */
 export function findWebPasswordField(config: unknown, parsers: McpConfigValueParsers): McpConfigFieldRef | undefined {
   for (const { value, ...field } of resolvedConfigValues(config)) {
+    const upper = value.toUpperCase();
     const references = parsers.isCommandConfigValue(value)
-      ? value.toUpperCase().includes(WEB_PASSWORD_VARIABLE)
-      : parsers.getConfigValueEnvVarNames(value).some((name) => name.toUpperCase() === WEB_PASSWORD_VARIABLE);
+      ? upper.includes(WEB_PASSWORD_VARIABLE) || upper.includes(LEGACY_WEB_PASSWORD_VARIABLE)
+      : parsers.getConfigValueEnvVarNames(value).some((name) => isWebPasswordVariable(name));
     if (references) return field;
   }
   return undefined;

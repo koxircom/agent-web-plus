@@ -28,7 +28,7 @@ import {
   type McpImportResult,
   type McpImportServer,
 } from "@/lib/mcp-import";
-import { findWebPasswordField, resolvedConfigValues, WEB_PASSWORD_VARIABLE, type McpResolvedConfigValue } from "@/lib/mcp-config-values";
+import { findWebPasswordField, resolvedConfigValues, isWebPasswordVariable, type McpResolvedConfigValue } from "@/lib/mcp-config-values";
 import { SECRET_MASK } from "@/lib/mcp-secrets";
 import { formatMcpCommandLine, revealHiddenCharacters } from "@/lib/mcp-server-display";
 import { isBlockingFileProblem, mcpProjectTrustable, mcpWritesOff } from "./mcp-config-helpers";
@@ -338,7 +338,7 @@ const AUTHORIZATION_HEADER = /^(?:proxy-)?authorization$/i;
  */
 export function mcpSuggestedVariableName(label: string, serverName: string): string | undefined {
   const name = suggestedVariableName(label, serverName);
-  return name === WEB_PASSWORD_VARIABLE ? undefined : name;
+  return name !== undefined && isWebPasswordVariable(name) ? undefined : name;
 }
 
 function suggestedVariableName(label: string, serverName: string): string | undefined {

@@ -93,7 +93,7 @@ export function isBrandingDecorationsActive(
 /**
  * 生成独立 SVG 字符串
  */
-export function buildPiWebPlusBrandSvgString(textColor = "currentColor"): string {
+export function buildAgentWebBrandSvgString(textColor = "currentColor"): string {
   const c = BRAND_SVG_CONSTANTS;
   const fg = textColor === "currentColor" ? "var(--pi-brand-fg, #FFFFFF)" : textColor;
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${c.viewBox}" width="${c.width}" height="${c.height}" fill="none" role="img" aria-label="π+ ${c.wordmark.text}"><title>π+ ${c.wordmark.text}</title><defs><mask id="piBrandCutoutMask" maskUnits="userSpaceOnUse" x="0" y="0" width="220" height="200"><rect x="0" y="0" width="220" height="200" fill="black"/><circle cx="91.2" cy="96" r="87.5" fill="white"/><path id="symbol-pi" fill="black" d="${c.piPath}"/><circle cx="167" cy="38" r="38" fill="black"/><circle cx="167" cy="38" r="34" fill="white"/><path id="symbol-plus" fill="black" d="${c.plusPath}"/></mask></defs><g id="brand-graphic" mask="url(#piBrandCutoutMask)"><circle id="flat-main-disc" cx="91.2" cy="96" r="87.5" fill="${fg}"/><circle id="flat-plus-disc" cx="167" cy="38" r="34" fill="${fg}"/></g><g id="brand-typography"><text data-pi-brand-part="wordmark" x="${c.wordmark.piX}" y="${c.wordmark.y}" fill="${fg}" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif" font-size="${c.wordmark.fontSize}" font-weight="${c.wordmark.fontWeight}" letter-spacing="${c.wordmark.letterSpacing}"><tspan fill="${fg}">Agent Web </tspan><tspan fill="${fg}">Plus</tspan></text></g></svg>`;

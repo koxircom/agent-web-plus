@@ -118,3 +118,64 @@ export function stalePatternsForProvider(
   const target = providerId.toLowerCase();
   return view.stalePatterns.filter((pattern) => stalePatternProvider(pattern)?.toLowerCase() === target);
 }
+
+/** The mutations whose outcome the panel can predict before the server answers. */
+export type OptimisticEnabledModelsEdit =
+  | { op: "models"; refs: readonly string[]; enabled: boolean }
+  | { op: "provider"; provider: string; enabled: boolean }
+  | { op: "clear" };
+
+/**
+ * The view a mutation is defined to produce, or null when it cannot be guessed.
+ *
+ * A switch has to move on the click, not on the round trip: the server re-reads
+ * the settings file and rebuilds the whole view before it answers, so waiting
+ * for the response leaves every toggle looking dead for that whole time. Only
+ * the flags the mutation is defined to flip are predicted here — stale
+ * patterns, pins and scope still come from the server, and a refusal rolls the
+ * view back to what it was.
+ *
+ * `null` means "do not guess": the edit is not a flag flip (`prune`,
+ * `resync`), the view is read-only, nothing matches the edit, or it would
+ * empty the scope, which the server refuses anyway.
+ */
+export function applyOptimisticEnabledModels(
+  view: EnabledModelsView | null,
+  edit: OptimisticEnabledModelsEdit,
+): EnabledModelsView | null {
+  if (!view || view.editable !== true) return null;
+
+  const refs = edit.op === "models"
+    ? new Set(edit.refs)
+    : edit.op === "provider"
+      ? new Set(view.providers.find((provider) => provider.id === edit.provider)?.models.map((model) => model.ref) ?? [])
+      : null;
+  if (edit.op !== "clear") {
+    if (!refs || refs.size === 0) return null;
+    // Nothing in this view answers to the edit, so there is nothing to predict.
+    const matches = view.providers.some((provider) => provider.models.some((model) => refs.has(model.ref)));
+    if (!matches) return null;
+  }
+
+  const enabled = edit.op === "clear" ? true : edit.enabled;
+  let enabledTotal = 0;
+  const providers = view.providers.map((provider) => {
+    const models = provider.models.map((model) => (
+      refs ? (refs.has(model.ref) ? { ...model, enabled } : model) : { ...model, enabled: true }
+    ));
+    const enabledCount = models.filter((model) => model.enabled).length;
+    enabledTotal += enabledCount;
+    return { ...provider, models, enabledCount };
+  });
+
+  // The server refuses to empty the scope; predicting it would only show a
+  // state that never lands.
+  if (enabledTotal < 1) return null;
+
+  return {
+    ...view,
+    providers,
+    enabledTotal,
+    allEnabled: enabledTotal === view.availableTotal,
+  };
+}

@@ -60,6 +60,7 @@ export type CommandExecFn = (
 export type RuntimeUpgradeTarget = "app" | "pi" | "durable";
 export type RuntimeUpgradePhase =
   | "idle"
+  | "queued"
   | "preparing"
   | "resolving"
   | "downloading"
@@ -97,11 +98,20 @@ export interface SelfUpgradeDeps {
   layoutOverrides?: Partial<Pick<AwpRuntimeLayout, "isSourceTree" | "hasGitRepo" | "hasNextBuild" | "isDocker" | "packageWritable">>;
   getRunningTasks?: () => Promise<number>;
   shutdownDurableWorker?: () => Promise<void>;
+  deferRestart?: boolean;
 }
+
+type QueuedRuntimeUpgrade = {
+  target: "pi" | "durable";
+  deps: SelfUpgradeDeps;
+};
 
 const globals = globalThis as typeof globalThis & {
   __awpSelfUpgradeInFlight?: Promise<unknown> | null;
   __awpRuntimeUpgradeProgress?: Partial<Record<RuntimeUpgradeTarget, RuntimeUpgradeProgress>>;
+  __awpRuntimeUpgradeQueue?: QueuedRuntimeUpgrade[];
+  __awpRuntimeUpgradeQueueRunning?: boolean;
+  __awpRuntimeUpgradePendingRestart?: (() => void) | null;
 };
 
 const MAX_PROGRESS_LOGS = 8;
@@ -129,6 +139,7 @@ function readPersistedProgressStore(): Partial<Record<RuntimeUpgradeTarget, Runt
     for (const key of ["app", "pi", "durable"] as const) {
       const item = raw?.[key];
       if (!item || typeof item !== "object") continue;
+      if (item.state === "queued") continue;
       if (typeof item.updatedAt !== "number" || now - item.updatedAt > PROGRESS_TTL_MS) continue;
       result[key] = item;
     }
@@ -663,7 +674,7 @@ function defaultScheduleRestart(): void {
 }
 
 function defaultScheduleWindowsRestart(cwd: string): void {
-  const entry = join(cwd, "bin", "pi-web.js");
+  const entry = join(cwd, "bin", "agent-web.js");
   if (!existsSync(entry)) {
     defaultScheduleRestart();
     return;
@@ -739,7 +750,7 @@ async function fetchLatestAppReleaseInfo(fetchImpl: typeof fetch): Promise<{
     method: "HEAD",
     redirect: "manual",
     cache: "no-store",
-    headers: { "User-Agent": "pi-web-standalone-update-check" },
+    headers: { "User-Agent": "agent-web-plus-update-check" },
     signal: AbortSignal.timeout(10_000),
   });
   if (![301, 302, 303, 307, 308].includes(response.status)) {
@@ -1075,7 +1086,7 @@ export async function upgradePiSdkOrDurable(
     const hadLock = existsSync(lockPath);
     if (hadLock) await copyFile(lockPath, lockBackup);
 
-    const installArgs = ["install", "--no-audit", "--no-fund", "--save-exact", "--loglevel=http", "--prefer-offline"];
+    const installArgs = ["install", "--no-audit", "--no-fund", "--save-exact", "--loglevel=http", "--prefer-online"];
     if (layout.isSourceTree) installArgs.push("--include=dev");
     else installArgs.push("--omit=dev");
     if (!hadLock) installArgs.push("--no-package-lock");
@@ -1089,7 +1100,7 @@ export async function upgradePiSdkOrDurable(
           const dryRunProgress = createNpmProgressLineHandler(target, installStartedAt, { mode: "resolve" });
           const dryRun = await execImpl(
             "npm",
-            ["install", "--dry-run", "--json", "--no-audit", "--no-fund", "--save-exact", "--include=dev", "--prefer-offline", "--loglevel=http", ...packagesToInstall],
+            ["install", "--dry-run", "--json", "--no-audit", "--no-fund", "--save-exact", "--include=dev", "--prefer-online", "--loglevel=http", ...packagesToInstall],
             {
               cwd,
               timeout: 180_000,
@@ -1164,23 +1175,39 @@ export async function upgradePiSdkOrDurable(
     }
 
     // Sidecar shares /app/node_modules/@earendil-works/*; restart it cleanly when upgraded.
-    await (deps.shutdownDurableWorker ?? defaultShutdownDurableWorker)();
+    if (!deps.deferRestart) {
+      await (deps.shutdownDurableWorker ?? defaultShutdownDurableWorker)();
+    }
     const platform = deps.platform ?? process.platform;
     const shouldRestartInPlace = layout.isDocker || Boolean(deps.scheduleRestart);
     const shouldRestartOnWindows = !shouldRestartInPlace
       && platform === "win32"
       && !layout.isSourceTree
-      && existsSync(join(cwd, "bin", "pi-web.js"));
-    if (shouldRestartInPlace) {
-      (deps.scheduleRestart ?? defaultScheduleRestart)();
-    } else if (shouldRestartOnWindows) {
-      (deps.scheduleWindowsRestart ?? defaultScheduleWindowsRestart)(cwd);
-    }
+      && existsSync(join(cwd, "bin", "agent-web.js"));
     const willRestart = shouldRestartInPlace || shouldRestartOnWindows;
+    const deferredRestart = willRestart && deps.deferRestart === true;
+    if (willRestart) {
+      const triggerRestart = () => {
+        if (shouldRestartInPlace) {
+          (deps.scheduleRestart ?? defaultScheduleRestart)();
+        } else {
+          (deps.scheduleWindowsRestart ?? defaultScheduleWindowsRestart)(cwd);
+        }
+      };
+      if (deferredRestart) {
+        globals.__awpRuntimeUpgradePendingRestart = triggerRestart;
+      } else {
+        triggerRestart();
+      }
+    }
     updateProgress(target, {
-      state: willRestart ? "restarting" : "completed",
-      message: willRestart ? `升级完成，正在重启服务以加载 v${latestVersion}…` : `已升级至 v${latestVersion}`,
-      percent: willRestart ? 98 : 100,
+      state: deferredRestart ? "completed" : willRestart ? "restarting" : "completed",
+      message: deferredRestart
+        ? `已升级至 v${latestVersion}，等待队列中的其他组件完成后统一重启…`
+        : willRestart
+          ? `升级完成，正在重启服务以加载 v${latestVersion}…`
+          : `已升级至 v${latestVersion}`,
+      percent: deferredRestart ? 100 : willRestart ? 98 : 100,
       speed: null,
     });
 
@@ -1199,9 +1226,11 @@ export async function upgradePiSdkOrDurable(
         canManage: true,
       } satisfies PiAgentUpdateResponse;
       updateProgress(target, {
-        state: willRestart ? "restarting" : "completed",
-        message: willRestart ? `已升级至 v${updatedVersion}，正在重启服务…` : `已升级至 v${updatedVersion}`,
-        percent: willRestart ? 98 : 100,
+        state: deferredRestart ? "completed" : willRestart ? "restarting" : "completed",
+        message: deferredRestart
+          ? `已升级至 v${updatedVersion}，等待队列中的其他组件完成后统一重启…`
+          : willRestart ? `已升级至 v${updatedVersion}，正在重启服务…` : `已升级至 v${updatedVersion}`,
+        percent: deferredRestart ? 100 : willRestart ? 98 : 100,
         result: payload as unknown as Record<string, unknown>,
       });
       return payload;
@@ -1221,9 +1250,11 @@ export async function upgradePiSdkOrDurable(
       canManage: true,
     } satisfies DurableVersionStatus;
     updateProgress(target, {
-      state: willRestart ? "restarting" : "completed",
-      message: willRestart ? `已升级至 v${durableInstalled}，正在重启服务…` : `已升级至 v${durableInstalled}`,
-      percent: willRestart ? 98 : 100,
+      state: deferredRestart ? "completed" : willRestart ? "restarting" : "completed",
+      message: deferredRestart
+        ? `已升级至 v${durableInstalled}，等待队列中的其他组件完成后统一重启…`
+        : willRestart ? `已升级至 v${durableInstalled}，正在重启服务…` : `已升级至 v${durableInstalled}`,
+      percent: deferredRestart ? 100 : willRestart ? 98 : 100,
       result: durablePayload as unknown as Record<string, unknown>,
     });
     return durablePayload;
@@ -1231,18 +1262,121 @@ export async function upgradePiSdkOrDurable(
   });
 }
 
+const ACTIVE_UPGRADE_PHASES = new Set<RuntimeUpgradePhase>([
+  "queued",
+  "preparing",
+  "resolving",
+  "downloading",
+  "installing",
+  "verifying",
+  "building",
+  "restarting",
+]);
+
+function resolveUpgradeInstalledVersion(record: Record<string, unknown>): string | null {
+  if (typeof record.installedVersion === "string") return record.installedVersion;
+  if (typeof record.latestVersion === "string") return record.latestVersion;
+  return null;
+}
+
+async function drainRuntimePackageUpgradeQueue(): Promise<void> {
+  if (globals.__awpRuntimeUpgradeQueueRunning) return;
+  globals.__awpRuntimeUpgradeQueueRunning = true;
+  const queue = globals.__awpRuntimeUpgradeQueue ??= [];
+  const restartEntries: Array<{ target: "pi" | "durable"; record: Record<string, unknown> }> = [];
+  let restartDeps: SelfUpgradeDeps | null = null;
+  try {
+    while (queue.length > 0) {
+      const { target, deps } = queue.shift()!;
+      const label = target === "pi" ? "Pi Agent" : "Pi Durable";
+      const now = Date.now();
+      updateProgress(target, {
+        state: "preparing",
+        message: `正在启动 ${label} 升级任务…`,
+        targetVersion: null,
+        startedAt: now,
+        percent: 0,
+        completedUnits: 0,
+        totalUnits: null,
+        speed: null,
+        detail: null,
+        logs: [],
+        error: null,
+        result: null,
+      });
+      try {
+        const result = await upgradePiSdkOrDurable(target, { ...deps, deferRestart: true });
+        const record = result as unknown as Record<string, unknown>;
+        const installed = resolveUpgradeInstalledVersion(record);
+        const alreadyLatest = record.alreadyLatest === true;
+        const restarting = record.restarting === true;
+        if (restarting) {
+          restartEntries.push({ target, record });
+          restartDeps = deps;
+        }
+        const hasMore = queue.length > 0;
+        updateProgress(target, {
+          state: "completed",
+          message: alreadyLatest
+            ? `已是最新版本${installed ? ` v${installed}` : ""}`
+            : restarting
+              ? hasMore
+                ? `已升级至${installed ? ` v${installed}` : "最新版本"}，等待其他组件完成后统一重启…`
+                : `已升级至${installed ? ` v${installed}` : "最新版本"}，服务正在重启…`
+              : `已升级至${installed ? ` v${installed}` : "最新版本"}`,
+          percent: 100,
+          speed: null,
+          result: restarting && hasMore ? { ...record, restarting: false, restartRequired: true } : record,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        updateProgress(target, { state: "error", message, error: message, speed: null });
+      }
+    }
+  } finally {
+    globals.__awpRuntimeUpgradeQueueRunning = false;
+  }
+  const triggerRestart = globals.__awpRuntimeUpgradePendingRestart;
+  globals.__awpRuntimeUpgradePendingRestart = null;
+  if (restartEntries.length === 0 || !triggerRestart) return;
+  const effectiveDeps = restartDeps ?? {};
+  try {
+    await (effectiveDeps.shutdownDurableWorker ?? defaultShutdownDurableWorker)();
+  } catch {
+    // Best-effort sidecar shutdown before restart
+  }
+  for (const entry of restartEntries) {
+    const installed = resolveUpgradeInstalledVersion(entry.record);
+    updateProgress(entry.target, {
+      state: "completed",
+      message: `已升级至${installed ? ` v${installed}` : "最新版本"}，服务正在重启…`,
+      percent: 100,
+      speed: null,
+      result: { ...entry.record, restarting: true, restartRequired: false },
+    });
+  }
+  triggerRestart();
+}
+
 export function startRuntimePackageUpgrade(
   target: "pi" | "durable",
   deps: SelfUpgradeDeps = {},
 ): RuntimeUpgradeProgress {
-  if (globals.__awpSelfUpgradeInFlight) {
-    throw makeHttpError("已有系统组件正在升级，请等待当前升级完成后再试", 409);
-  }
   const label = target === "pi" ? "Pi Agent" : "Pi Durable";
+  const queue = globals.__awpRuntimeUpgradeQueue ??= [];
+  const existing = getProgressStore()[target];
+  if (existing && ACTIVE_UPGRADE_PHASES.has(existing.state)) {
+    throw makeHttpError(`${label} 正在升级或排队中，请等待完成后再试`, 409);
+  }
+  const busy = Boolean(globals.__awpSelfUpgradeInFlight)
+    || globals.__awpRuntimeUpgradeQueueRunning === true
+    || queue.length > 0;
   const now = Date.now();
   const initial = updateProgress(target, {
-    state: "preparing",
-    message: `正在启动 ${label} 升级任务…`,
+    state: busy ? "queued" : "preparing",
+    message: busy
+      ? `已加入升级队列，等待当前升级完成后自动开始 ${label} 升级…`
+      : `正在启动 ${label} 升级任务…`,
     targetVersion: null,
     startedAt: now,
     percent: 0,
@@ -1254,31 +1388,9 @@ export function startRuntimePackageUpgrade(
     error: null,
     result: null,
   });
-  void upgradePiSdkOrDurable(target, deps)
-    .then((result) => {
-      const record = result as unknown as Record<string, unknown>;
-      const installed = typeof record.installedVersion === "string"
-        ? record.installedVersion
-        : typeof record.latestVersion === "string"
-          ? record.latestVersion
-          : null;
-      const alreadyLatest = record.alreadyLatest === true;
-      const restarting = record.restarting === true;
-      updateProgress(target, {
-        state: "completed",
-        message: alreadyLatest
-          ? `已是最新版本${installed ? ` v${installed}` : ""}`
-          : restarting
-            ? `已升级至${installed ? ` v${installed}` : "最新版本"}，服务正在重启…`
-            : `已升级至${installed ? ` v${installed}` : "最新版本"}`,
-        percent: 100,
-        speed: null,
-        result: record,
-      });
-    })
-    .catch((error) => {
-      const message = error instanceof Error ? error.message : String(error);
-      updateProgress(target, { state: "error", message, error: message, speed: null });
-    });
+  queue.push({ target, deps });
+  void drainRuntimePackageUpgradeQueue().catch(() => {
+    globals.__awpRuntimeUpgradeQueueRunning = false;
+  });
   return initial;
 }

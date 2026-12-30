@@ -8,11 +8,16 @@ import type {
   LspAutoPolicyStore,
   LspWorkspaceOverride,
 } from "@/lib/lsp-auto-policy";
+import type {
+  LspToolchainInstallTarget,
+  LspToolchainStatus,
+} from "@/lib/lsp-toolchain";
 
 interface LspPolicyResponse {
   policy: LspAutoPolicyStore;
   evaluation: EffectiveLspDecision | null;
   agentSettingsHookMode: "agent_end" | "edit_write" | "disabled";
+  toolchain?: LspToolchainStatus;
 }
 
 const OVERRIDE_LABELS: Array<{ value: LspWorkspaceOverride; label: string }> = [
@@ -39,12 +44,16 @@ function isLspPolicyResponse(value: unknown): value is LspPolicyResponse {
 export function LspPolicySection({ cwd }: { cwd: string | null }) {
   const [data, setData] = useState<LspPolicyResponse | null>(null);
   const [busy, setBusy] = useState(false);
+  const [installingTarget, setInstallingTarget] = useState<LspToolchainInstallTarget | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (forceRefresh = false) => {
     setError(null);
     try {
-      const qs = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";
+      const params = new URLSearchParams();
+      if (cwd) params.set("cwd", cwd);
+      if (forceRefresh) params.set("refresh", "1");
+      const qs = params.toString() ? `?${params.toString()}` : "";
       const res = await fetch(`/api/lsp-policy${qs}`, { cache: "no-store" });
       if (!res.ok) throw new Error(`读取 LSP 策略失败 (HTTP ${res.status})`);
       const json: unknown = await res.json().catch(() => null);
@@ -62,6 +71,9 @@ export function LspPolicySection({ cwd }: { cwd: string | null }) {
   const postAction = useCallback(async (payload: Record<string, unknown>) => {
     setBusy(true);
     setError(null);
+    if (payload.action === "install_toolchain") {
+      setInstallingTarget((payload.target as LspToolchainInstallTarget) || "recommended");
+    }
     try {
       const res = await fetch("/api/lsp-policy", {
         method: "POST",
@@ -77,11 +89,33 @@ export function LspPolicySection({ cwd }: { cwd: string | null }) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
+      setInstallingTarget(null);
     }
   }, [cwd]);
 
   const learnedList = Object.values(data?.policy?.learnedBlocks ?? {});
   const evalInfo = data?.evaluation ?? null;
+  const toolchain = data?.toolchain ?? null;
+  const ruffInstalled = Boolean(toolchain?.items.find((item) => item.id === "ruff")?.installed);
+  const allToolsReady = Boolean(toolchain && toolchain.readyCount === toolchain.totalCount);
+  const isOdooRuffActive = Boolean(
+    evalInfo
+    && !evalInfo.allowed
+    && evalInfo.classification.category === "odoo_without_odools"
+    && ruffInstalled
+    && evalInfo.override !== "force_disable",
+  );
+
+  const evalBadgeOn = Boolean(evalInfo?.allowed || isOdooRuffActive);
+  const evalBadgeText = evalInfo
+    ? (evalInfo.source === "policy_bypassed"
+      ? (evalInfo.allowed ? "手动模式已启用" : "手动已停用")
+      : evalInfo.allowed
+        ? "允许开启"
+        : isOdooRuffActive
+          ? "Ruff 静态检查已启用"
+          : "已自动关闭")
+    : "";
 
   return (
     <SettingsGroup divided={false} className="settings-general-section settings-card" data-settings-area="lsp-policy">
@@ -130,6 +164,74 @@ export function LspPolicySection({ cwd }: { cwd: string | null }) {
           </div>
         </div>
 
+        {toolchain && (
+          <div className="lsp-policy-toolchain-card" data-lsp-toolchain-ready={`${toolchain.readyCount}/${toolchain.totalCount}`}>
+            <div className="lsp-policy-toolchain-head">
+              <div>
+                <div className="lsp-policy-eval-title">
+                  持久化检查引擎（{toolchain.readyCount}/{toolchain.totalCount} 已就绪）
+                </div>
+                <div className="lsp-policy-eval-path">
+                  持久化目录：{toolchain.agentBinDir}
+                  {toolchain.extensionPresent
+                    ? (toolchain.extensionSynced ? " · 扩展桥接已同步" : " · 扩展桥接可同步")
+                    : ""}
+                </div>
+              </div>
+              <div className="lsp-policy-btn-group">
+                {toolchain.extensionPresent && !toolchain.extensionSynced && (
+                  <ConfigButton
+                    size="small"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => void postAction({ action: "sync_extension" })}
+                  >
+                    同步扩展补丁
+                  </ConfigButton>
+                )}
+                <ConfigButton
+                  size="small"
+                  variant={allToolsReady ? "secondary" : "primary"}
+                  disabled={busy}
+                  onClick={() => void postAction({ action: "install_toolchain", target: "recommended" })}
+                >
+                  {installingTarget === "recommended"
+                    ? "正在安装…"
+                    : allToolsReady
+                      ? "重新校验 / 更新"
+                      : "一键补齐推荐工具"}
+                </ConfigButton>
+              </div>
+            </div>
+
+            <div className="lsp-policy-toolchain-list">
+              {toolchain.items.map((item) => (
+                <div key={item.id} className="lsp-policy-toolchain-item">
+                  <div className="lsp-policy-toolchain-meta">
+                    <div className="lsp-policy-toolchain-title-row">
+                      <strong>{item.label}</strong>
+                      <span className={`lsp-policy-badge ${item.installed ? "is-on" : "is-off"}`}>
+                        {item.installed ? `v${item.version}` : "未安装"}
+                      </span>
+                    </div>
+                    <p>{item.description}</p>
+                  </div>
+                  <div className="lsp-policy-toolchain-actions">
+                    <ConfigButton
+                      size="small"
+                      variant="secondary"
+                      disabled={busy || !item.installSupported}
+                      onClick={() => void postAction({ action: "install_toolchain", target: item.id })}
+                    >
+                      {installingTarget === item.id ? "安装中…" : item.installed ? "重装" : "安装"}
+                    </ConfigButton>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {evalInfo?.classification && (
           <div className="lsp-policy-eval-card" data-lsp-policy-category={evalInfo.classification.category}>
             <div className="lsp-policy-eval-head">
@@ -139,10 +241,8 @@ export function LspPolicySection({ cwd }: { cwd: string | null }) {
                 </div>
                 <div className="lsp-policy-eval-path">{evalInfo.classification.cwd}</div>
               </div>
-              <span className={`lsp-policy-badge ${evalInfo.allowed ? "is-on" : "is-off"}`}>
-                {evalInfo.source === "policy_bypassed"
-                  ? (evalInfo.allowed ? "手动模式已启用" : "手动已停用")
-                  : (evalInfo.allowed ? "允许开启" : "已自动关闭")}
+              <span className={`lsp-policy-badge ${evalBadgeOn ? "is-on" : "is-off"}`}>
+                {evalBadgeText}
               </span>
             </div>
             <p className="lsp-policy-eval-reason">

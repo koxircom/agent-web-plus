@@ -129,7 +129,7 @@ test("PI_WEB_DISABLE_MCP and -builtin:mcp turn MCP off with a reason, and the se
   });
   process.env.PI_WEB_DISABLE_MCP = "1";
   let { body } = await get();
-  assert.deepEqual(body.mcp, { available: false, reason: "operator-disabled", error: "PI_WEB_DISABLE_MCP is set" });
+  assert.deepEqual(body.mcp, { available: false, reason: "operator-disabled", error: "AGENT_WEB_DISABLE_MCP is set" });
   assert.deepEqual(body.servers.map((server) => server.name), ["docs", "shared"]);
   delete process.env.PI_WEB_DISABLE_MCP;
 

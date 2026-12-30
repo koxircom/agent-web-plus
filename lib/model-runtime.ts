@@ -144,7 +144,7 @@ export async function getCachedModelRuntimeWithExtensions(): Promise<ModelRuntim
  * The options pi's TUI passes to `ModelRuntime.login()`. Sign in with ChatGPT
  * (the `openai` provider's OAuth) refuses to start without this installation's
  * device ID; pi creates it on first use and keeps it as `deviceId` in the
- * global settings.json, so the TUI and Pi Web sign in as the same host.
+ * global settings.json, so the TUI and Agent Web Plus sign in as the same host.
  * `flush()` waits for that first write.
  */
 export function createLoginOptions(agentDir = getAgentDir()) {

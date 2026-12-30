@@ -1,4 +1,4 @@
-const CACHE_PREFIX = "pi-web";
+const CACHE_PREFIX = "agent-web";
 // The offline shell changed independently of the app version, so make this
 // worker precache it into a fresh cache instead of reusing an installed copy.
 const CACHE_VERSION = `${new URL(self.location.href).searchParams.get("v") || "dev"}-plus-offline-v2`;
@@ -44,7 +44,7 @@ self.addEventListener("activate", (event) => {
           keys
             .filter(
               (key) =>
-                key.startsWith(`${CACHE_PREFIX}-`) &&
+                (key.startsWith(`${CACHE_PREFIX}-`) || key.startsWith("pi-web-")) &&
                 key !== STATIC_CACHE &&
                 !keepStaticKeys.has(key),
             )
@@ -168,13 +168,22 @@ async function fetchWithTimeout(request, timeoutMs) {
 }
 
 async function cacheFirst(request) {
+  const forceReload =
+    request.cache === "reload" ||
+    request.cache === "no-store" ||
+    request.cache === "no-cache";
   const cached = await caches.match(request);
-  if (cached) return cached;
+  if (cached && !forceReload) return cached;
 
-  const response = await fetchWithTimeout(request, ASSET_TIMEOUT_MS);
-  if (response.ok && response.status === 200 && response.type === "basic") {
-    const cache = await caches.open(STATIC_CACHE);
-    await cache.put(request, response.clone());
+  try {
+    const response = await fetchWithTimeout(request, ASSET_TIMEOUT_MS);
+    if (response.ok && response.status === 200 && response.type === "basic") {
+      const cache = await caches.open(STATIC_CACHE);
+      await cache.put(request, response.clone());
+    }
+    return response;
+  } catch (error) {
+    if (cached && !forceReload) return cached;
+    throw error;
   }
-  return response;
 }
