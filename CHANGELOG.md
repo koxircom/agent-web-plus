@@ -3,6 +3,11 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.53.47] - 2026-12-30
+
+### Fixed
+- **usage-guard 封存失败单测断言对齐契约**：`bin/usage-guard/windows-session-delete.test.cjs` 中「封存中途失败仍释放并关闭锁 fd」用例此前仍断言旧版退出码 `1`；而 `pi-usage-seal-worker.cjs` 与 `pi-usage-delete-guard.cjs` 已升级为按组隔离失败并通过 `exit 0` + `{ ok: true, targets: {}, failures }` 返回失败详情。现改为校验新契约（同时保留锁关闭先于 unlink 与锁文件清理断言），`bin/usage-guard/*.test.cjs` 18/18 全绿。
+
 ## [1.53.46] - 2026-12-30
 
 ### Fixed
