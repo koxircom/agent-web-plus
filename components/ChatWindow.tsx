@@ -8,6 +8,7 @@ import { observedLivePiPromptRequestIds, observedPromptRequestIds, selectCompose
 import { discardPromptSubmission, discardPromptSubmissionsForSession, getPendingPromptSubmissions, type PendingPromptSubmission } from "@/lib/prompt-submissions";
 import { userMessageRequestId } from "@/lib/prompt-recovery";
 import { SESSION_LOAD_TIMEOUT_ERROR, SESSION_LOAD_CHANGING_ERROR } from "@/lib/session-load-deadline";
+import { detectInterruptedTurn } from "@/lib/interrupted-turn";
 
 import { registerAbortHandler, unregisterAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
@@ -301,6 +302,25 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
   }, [onDiscardPendingSession]);
 
   const [sustainedOfflineError, setSustainedOfflineError] = useState<string | null>(null);
+  // Process start time lets us tell an unanswered trailing user message left by a
+  // previous runtime (restart / deploy killed the turn) from a normal in-flight one.
+  const [serverStartedAtMs, setServerStartedAtMs] = useState<number | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const response = await fetch("/api/health", { cache: "no-store" });
+        if (!response.ok) return;
+        const payload = await response.json() as { uptimeSeconds?: unknown };
+        const uptime = typeof payload.uptimeSeconds === "number" ? payload.uptimeSeconds : null;
+        if (cancelled || uptime === null || !Number.isFinite(uptime) || uptime < 0) return;
+        setServerStartedAtMs(Date.now() - uptime * 1000);
+      } catch {
+        /* health is best-effort; without it we simply never show the notice */
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
   const {
     data, loading, historySyncing, error, historyPageNotice, messages, activeToolResults, entryIds, historyCursor, hasEarlierMessages, streamState,
     agentRunning, nativeTaskTiming, bashRunning, pendingBash, modelNames, modelList, modelError, modelsLoading, modelThinkingLevels, modelThinkingLevelMaps, toolPreset, thinkingLevel,
@@ -1503,6 +1523,14 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
     document.addEventListener("keydown", onKeyDown, true);
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [subagentReturnParentId]);
+  // A trailing user message older than this process' start time can never be
+  // answered by the current runtime: the turn was cut short by a restart/deploy.
+  const interruptedTurn = useMemo(() => detectInterruptedTurn({
+    serverStartedAtMs,
+    busy: Boolean(agentRunning || sessionRunning || streamState.isStreaming || bashRunning),
+    messages,
+  }), [serverStartedAtMs, agentRunning, sessionRunning, streamState.isStreaming, bashRunning, messages]);
+
   const reconciledSubagentStatus = subagentRelation
     ? reconcileSubagentStatus(
         subagentRelation.status,
@@ -1805,6 +1833,26 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
               messages={messages}
               onOpenFile={onOpenFile}
             />
+            {/* The previous runtime died before answering: never leave it silent. */}
+            {interruptedTurn && !agentRunning && (
+              <div
+                data-pi-interrupted-turn="true"
+                role="status"
+                className="flex flex-wrap items-center gap-2 pt-2 pb-2 text-left text-[13px] text-text-muted"
+              >
+                <span>上一条请求未得到回复（服务可能已重启，请求被中断）。</span>
+                {interruptedTurn.text && (
+                  <button
+                    type="button"
+                    data-pi-interrupted-turn-retry="true"
+                    className="underline hover:opacity-80"
+                    onClick={() => { void handleSend(interruptedTurn.text); }}
+                  >
+                    重新发送
+                  </button>
+                )}
+              </div>
+            )}
             {/* Keep one left-aligned status + live stopwatch row directly beneath the latest streamed output. */}
             {agentRunning && (
               <div
