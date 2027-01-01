@@ -3,6 +3,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { hasEngineCapability } from "@/lib/execution-engine-capabilities";
+import {
+  invalidateSessionCheckpointsCache,
+  readCachedSessionCheckpointsRaw,
+  writeCachedSessionCheckpointsRaw,
+} from "@/lib/modal-data-prefetch";
 import { listenForStackedDialogEscape, openStackedDialog } from "@/lib/stacked-dialog";
 import type { Translate } from "@/lib/i18n/types";
 import { createCheckpointTranslator, resolveCheckpointLocale } from "./checkpoint-messages";
@@ -316,6 +321,9 @@ export async function fetchSessionCheckpoints(
     data = await response.json();
   } catch {
     data = null;
+  }
+  if (!options.fetchImpl && (response.ok || response.status === 501)) {
+    writeCachedSessionCheckpointsRaw(sessionId, { ok: response.ok, status: response.status, data });
   }
   return parseCheckpointsListResponse(response.ok, response.status, data, fallbackError);
 }
@@ -822,9 +830,16 @@ export function CheckpointRollbackModal({
 }: CheckpointRollbackModalProps) {
   const { locale } = useI18n();
   const t = useMemo(() => createCheckpointTranslator(locale), [locale]);
-  const [listState, setListState] = useState<CheckpointListState>(() =>
-    sessionId ? { status: "loading" } : { status: "no-session" },
-  );
+  const [listState, setListState] = useState<CheckpointListState>(() => {
+    if (!sessionId || !sessionId.trim()) return { status: "no-session" };
+    if (!fetchImpl) {
+      const cached = readCachedSessionCheckpointsRaw(sessionId);
+      if (cached) {
+        return parseCheckpointsListResponse(cached.ok, cached.status, cached.data, t("checkpoint.modal.loadError"));
+      }
+    }
+    return { status: "loading" };
+  });
   const [confirmTarget, setConfirmTarget] = useState<CheckpointEntry | null>(null);
   const [rollbackMode, setRollbackMode] = useState<CheckpointRollbackMode>("atomic");
   const [restoring, setRestoring] = useState(false);
@@ -871,6 +886,10 @@ export function CheckpointRollbackModal({
     const controller = new AbortController();
     abortRef.current = controller;
     if (isRefresh) {
+      setRefreshing(true);
+    } else if (!fetchRef.current && readCachedSessionCheckpointsRaw(sessionId)) {
+      const cached = readCachedSessionCheckpointsRaw(sessionId)!;
+      setListState(parseCheckpointsListResponse(cached.ok, cached.status, cached.data, t("checkpoint.modal.loadError")));
       setRefreshing(true);
     } else {
       setListState({ status: "loading" });
@@ -934,6 +953,7 @@ export function CheckpointRollbackModal({
         previousLeafEntryId: parsed.previousLeafEntryId,
         undone: isUndo,
       };
+      invalidateSessionCheckpointsCache(sessionId);
       setConfirmTarget(null);
       setLastRestore(nextRestore);
       onRestoredRef.current?.(nextRestore);

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { readCachedSettingsJson, writeCachedSettingsJson } from "@/lib/settings-tab-prefetch";
 import { ConfigButton, ConfigSwitch } from "../SettingsUi";
 import { SettingsGroup } from "../SettingsGroup";
 import type {
@@ -42,7 +43,11 @@ function isLspPolicyResponse(value: unknown): value is LspPolicyResponse {
 }
 
 export function LspPolicySection({ cwd }: { cwd: string | null }) {
-  const [data, setData] = useState<LspPolicyResponse | null>(null);
+  const cacheUrl = `/api/lsp-policy${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`;
+  const [data, setData] = useState<LspPolicyResponse | null>(() => {
+    const hit = readCachedSettingsJson<unknown>(cacheUrl);
+    return isLspPolicyResponse(hit) ? hit : null;
+  });
   const [busy, setBusy] = useState(false);
   const [installingTarget, setInstallingTarget] = useState<LspToolchainInstallTarget | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -58,11 +63,12 @@ export function LspPolicySection({ cwd }: { cwd: string | null }) {
       if (!res.ok) throw new Error(`读取 LSP 策略失败 (HTTP ${res.status})`);
       const json: unknown = await res.json().catch(() => null);
       if (!isLspPolicyResponse(json)) return;
+      writeCachedSettingsJson(cacheUrl, json);
       setData(json);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
-  }, [cwd]);
+  }, [cacheUrl, cwd]);
 
   useEffect(() => {
     void load();
@@ -84,6 +90,7 @@ export function LspPolicySection({ cwd }: { cwd: string | null }) {
       if (!res.ok || !isLspPolicyResponse(json)) {
         throw new Error(json?.error || "保存 LSP 策略失败");
       }
+      writeCachedSettingsJson(cacheUrl, json);
       setData(json);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

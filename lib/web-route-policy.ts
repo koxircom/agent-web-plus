@@ -89,7 +89,10 @@ export function isMemberAllowedApiRoute(pathname: string, method: string): boole
   if (pathname === "/api/project-trust") return m === "GET";
   if (pathname === "/api/queue-modes") return m === "GET";
   if (pathname === "/api/notices") return m === "GET";
-  if (pathname === "/api/usage/ledger" || pathname === "/api/usage/pricing" || pathname === "/api/provider-usage/query") {
+  if (pathname === "/api/usage/ledger") {
+    return m === "GET" || m === "POST";
+  }
+  if (pathname === "/api/usage/pricing") {
     return m === "GET";
   }
   if (pathname === "/api/session-addon-updates") return m === "GET";

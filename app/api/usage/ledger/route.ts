@@ -1,6 +1,8 @@
+import { filterUsageLedgerForMember } from "@/lib/usage-ledger-access";
 import { parseCodexUsageScope, ScopedUsageError } from "@/lib/usage-ledger-scoped";
 import type { UsageLedgerMode } from "@/lib/usage-ledger-service";
 import { readUsageLedgerResponse } from "@/lib/usage-ledger-worker";
+import { resolveRequestWebUser } from "@/lib/web-users";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -25,7 +27,13 @@ async function respond(refresh = false, request?: Request) {
     if (scopedConnection) {
       return Response.json({ error: "Codex 统计已停用，请使用官方账号统计", code: "CODEX_USAGE_DISABLED" }, { status: 410, headers: { "Cache-Control": "no-store" } });
     }
+    const webUser = resolveRequestWebUser(request);
     const { body, mode, status } = await readUsageLedgerResponse(refresh);
+    if (status === 200 && webUser?.role === "member") {
+      const parsed = JSON.parse(new TextDecoder().decode(body)) as Record<string, unknown>;
+      const filtered = await filterUsageLedgerForMember(parsed, webUser);
+      return Response.json(filtered, { status, headers: responseHeaders(mode) });
+    }
     // Worker thread already merges pricing + acpUsage + engineStatus.acp before
     // encoding once, avoiding multi-MB JSON re-parse/re-stringify on the event loop.
     // The HTTP server owns content encoding; precompressed bodies would be

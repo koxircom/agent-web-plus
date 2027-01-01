@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { homedir, hostname as osHostname } from "node:os";
 import path from "node:path";
 import { writePrivateFileAtomicSync } from "./atomic-file.ts";
@@ -807,6 +807,12 @@ export interface SwarmBoardStore {
 
 export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): SwarmBoardStore {
   const nowFn = options.nowFn ?? (() => Date.now());
+  const boardSummaryCache = new Map<string, {
+    mtimeMs: number;
+    size: number;
+    parentSessionId: string | undefined;
+    summary: SwarmBoardSummary;
+  }>();
 
   function getBoardsDir(): string {
     return resolveSwarmBoardsDir(options);
@@ -872,6 +878,18 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
     ensureBoardsDir();
     const filePath = resolveBoardFilePath(record.board.id);
     writePrivateFileAtomicSync(filePath, `${JSON.stringify(record, null, 2)}\n`);
+    try {
+      const st = statSync(filePath);
+      const publicBoard = toPublicSwarmBoard(record);
+      boardSummaryCache.set(record.board.id, {
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+        parentSessionId: publicBoard.parentSessionId,
+        summary: summarizeSwarmBoard(publicBoard),
+      });
+    } catch {
+      boardSummaryCache.delete(record.board.id);
+    }
   }
 
   function withLockedBoard<T>(swarmId: string, fn: () => T): T {
@@ -1195,17 +1213,53 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
     }
 
     const summaries: SwarmBoardSummary[] = [];
+    const seenIds = new Set<string>();
     for (const entry of entries) {
       if (!entry.endsWith(".json") || entry.startsWith(".")) continue;
       const swarmId = entry.slice(0, -".json".length);
       if (!isValidSwarmId(swarmId)) continue;
+      seenIds.add(swarmId);
+      const filePath = path.resolve(dir, entry);
+      let mtimeMs = -1;
+      let size = -1;
+      try {
+        const st = statSync(filePath);
+        mtimeMs = st.mtimeMs;
+        size = st.size;
+      } catch {
+        boardSummaryCache.delete(swarmId);
+        continue;
+      }
+      const cached = boardSummaryCache.get(swarmId);
+      if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
+        if (filter?.parentSessionId && cached.parentSessionId !== filter.parentSessionId) {
+          continue;
+        }
+        summaries.push({ ...cached.summary });
+        continue;
+      }
       const rec = readStoredRecord(swarmId);
-      if (!rec) continue;
+      if (!rec) {
+        boardSummaryCache.delete(swarmId);
+        continue;
+      }
       const publicBoard = toPublicSwarmBoard(rec);
+      const summary = summarizeSwarmBoard(publicBoard);
+      boardSummaryCache.set(swarmId, {
+        mtimeMs,
+        size,
+        parentSessionId: publicBoard.parentSessionId,
+        summary,
+      });
       if (filter?.parentSessionId && publicBoard.parentSessionId !== filter.parentSessionId) {
         continue;
       }
-      summaries.push(summarizeSwarmBoard(publicBoard));
+      summaries.push({ ...summary });
+    }
+    if (boardSummaryCache.size > seenIds.size) {
+      for (const cachedId of boardSummaryCache.keys()) {
+        if (!seenIds.has(cachedId)) boardSummaryCache.delete(cachedId);
+      }
     }
 
     summaries.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
@@ -1231,6 +1285,7 @@ export function createSwarmBoardStore(options: SwarmBoardStoreOptions = {}): Swa
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
       throw new SwarmStoreError("io-error", 500, "删除 Swarm 看板失败");
     }
+    boardSummaryCache.delete(safeId);
     emitSwarmBoardEvent({
       type: "board_deleted",
       swarmId: safeId,

@@ -6,7 +6,7 @@ import "server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { codexConnectionIdentity, codexThreadId, readCodexConnectionServiceSnapshot, readValidatedLegacyCodexSource } from "../execution-engine-settings";
 import { codexBridgeConnectionIdentity, CodexBridgeError, codexBridgeJson, codexBridgeRequest } from "./codex-bridge-client";
-import { decodeCodexSessionId, encodeCodexSessionId, encodeLegacyCodexSessionId, isNativeCodexSessionId, LEGACY_CONNECTION_ID } from "../codex-connection-session-id";
+import { decodeCodexSessionId, encodeCodexSessionId, encodeLegacyCodexSessionId, isNativeCodexSessionId, LEGACY_CONNECTION_ID, NATIVE_CODEX_CONNECTION_ID } from "../codex-connection-session-id";
 import { isNativeCodexPreferred } from "./codex-native-settings";
 import {
   createNativeCodexSession,
@@ -556,7 +556,13 @@ export async function listCodexSessions(options?: ListCodexSessionsOptions | Abo
   const isForce = options && !(options instanceof AbortSignal) && options.force === true;
   const connectionId = options && !(options instanceof AbortSignal) ? options.connectionId : undefined;
   if (await isNativeCodexPreferred(connectionId)) {
-    return await listNativeCodexSessions({ archived: isArchived, force: isForce });
+    const listed = await listNativeCodexSessions({ archived: isArchived, force: isForce });
+    if (typeof offset === "number" || typeof limit === "number") {
+      const start = typeof offset === "number" && offset > 0 ? offset : 0;
+      const end = typeof limit === "number" && limit >= 0 ? start + limit : undefined;
+      return { ...listed, sessions: listed.sessions.slice(start, end) };
+    }
+    return listed;
   }
   const source = await codexConnectionContext(connectionId);
   const identity = source.cacheKey;
@@ -1123,12 +1129,26 @@ export async function messageActionCodexSession(
   expectedSource?: CodexSessionSourceCondition,
 ) {
   if (isNativeCodexSessionId(id)) {
+    if (expectedSource && expectedSource.connectionId !== NATIVE_CODEX_CONNECTION_ID) {
+      const mismatch = new CodexBridgeError("会话来源与预期 Codex 连接不一致", 409, "codex_source_mismatch") as CodexBridgeError & { dispatched?: boolean };
+      mismatch.dispatched = false;
+      throw mismatch;
+    }
     if (action === "archive" || action === "unarchive") {
       await nativeCodexArchiveSession(id, action === "archive");
     }
     return {
       ok: true,
       session: { id, archived: action === "archive", pinned: action === "pin", unread: action === "unread" } as unknown as SessionInfo,
+      ...(expectedSource
+        ? {
+            accepted: true,
+            source: {
+              connectionId: NATIVE_CODEX_CONNECTION_ID,
+              registryRevision: expectedSource.registryRevision,
+            },
+          }
+        : {}),
     };
   }
   const conditioned = expectedSource ? await codexSessionContextForCondition(id, expectedSource) : undefined;

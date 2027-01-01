@@ -7,12 +7,15 @@ import { requestSessionListRefresh } from "@/lib/sidebar-decorations-store";
 
 const PAGE_SIZE = 100;
 
+const NATIVE_CONNECTION_ID = "native";
+
 type Connection = { id: string; name: string; enabled: boolean };
 type RegistrySnapshot = {
   revision: number;
   selectedConnectionId: string | null;
   connections: Connection[];
   migrationRequired: boolean;
+  preferNative?: boolean;
 };
 type Source = { connectionId: string; registryRevision: number; name: string };
 type ArchivedSession = {
@@ -44,11 +47,22 @@ async function readRegistry(signal?: AbortSignal): Promise<RegistrySnapshot> {
         || typeof value.enabled !== "boolean") throw new Error("Codex 连接身份返回格式异常");
     connections.push({ id: value.id, name: value.name, enabled: value.enabled });
   }
+  const nativeMeta = record(body) && record(body.codexNative) ? body.codexNative : null;
+  const nativeEnabled = Boolean(nativeMeta && nativeMeta.enabled === true);
+  const preferNative = Boolean(nativeEnabled && nativeMeta?.mode === "native");
+  if (nativeEnabled && !connections.some((c) => c.id === NATIVE_CONNECTION_ID)) {
+    connections.unshift({
+      id: NATIVE_CONNECTION_ID,
+      name: "内置原生 Codex（本地）",
+      enabled: true,
+    });
+  }
   return {
     revision: registry.revision as number,
     selectedConnectionId: registry.selectedConnectionId as string | null,
     connections,
     migrationRequired: record(body) && body.migrationRequired === true,
+    preferNative,
   };
 }
 
@@ -56,6 +70,10 @@ function chooseConnection(snapshot: RegistrySnapshot, currentId?: string | null)
   const enabled = snapshot.connections.filter((connection) => connection.enabled);
   if (currentId && enabled.some((connection) => connection.id === currentId)) {
     return enabled.find((connection) => connection.id === currentId) ?? null;
+  }
+  if (snapshot.preferNative) {
+    const nativeConn = enabled.find((connection) => connection.id === NATIVE_CONNECTION_ID);
+    if (nativeConn) return nativeConn;
   }
   if (snapshot.selectedConnectionId) {
     return enabled.find((connection) => connection.id === snapshot.selectedConnectionId) ?? null;

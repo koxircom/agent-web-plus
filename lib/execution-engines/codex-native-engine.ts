@@ -294,8 +294,8 @@ const DISCOVERY_STATE_KEY = Symbol.for("pi-web.codex-native-discovery-state");
 const globals = globalThis as unknown as Record<symbol, unknown>;
 
 const MODEL_CACHE_TTL_MS = 5 * 60_000;
-const PROBE_CACHE_FRESH_MS = 60_000;
-const PROBE_CACHE_SWR_MS = 60 * 60_000;
+const PROBE_CACHE_FRESH_MS = 15 * 60_000;
+const PROBE_CACHE_SWR_MS = 12 * 60 * 60_000;
 const SESSION_CACHE_FRESH_MS = 20_000;
 const SESSION_CACHE_SWR_MS = 60 * 60_000;
 const CACHE_RETRY_BACKOFF_MS = 10_000;

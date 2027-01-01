@@ -31,7 +31,11 @@ export async function POST(req: Request) {
     }
     const connectionId = body.connectionId as string | undefined;
     const engine = connectionId ? "codex" : body.engine === "pi" || body.engine === "codex" || body.engine === "acp" ? body.engine : (await readExecutionEngineSettings()).defaultEngine;
+    const webUser = resolveRequestWebUser(req);
     if (engine === "codex" && !(await isNativeCodexPreferred(connectionId))) {
+      if (webUser?.role === "member" && (!cwd || !isCwdAllowedForUser(cwd, webUser))) {
+        return NextResponse.json({ error: "当前账号无权访问该工作区目录" }, { status: 403 });
+      }
       const projects = await (await import("@/lib/execution-engines/codex-engine")).codexProjects(connectionId);
       const hasTraversal = cwd.split(/[\\/]+/).some(part => part === "." || part === "..");
       const project = hasTraversal ? undefined : projects.filter(p => p.cwd === cwd || cwd.startsWith(p.cwd.replace(/\/$/, "") + "/"))
@@ -42,6 +46,9 @@ export async function POST(req: Request) {
       try {
         const { validateCodexCwd } = await import("@/lib/execution-engines/codex-workspaces");
         const validated = await validateCodexCwd(cwd, connectionId);
+        if (webUser?.role === "member" && !isCwdAllowedForUser(validated.cwd, webUser)) {
+          return NextResponse.json({ error: "当前账号无权访问该工作区目录" }, { status: 403 });
+        }
         return Response.json({ success: true, cwd: validated.cwd, projectRoot: validated.projectRoot, projectKey: codexProjectKey(validated.projectRoot), codexWorkspaceKey: validated.projectKey });
       } catch {
         return Response.json({ error: "请选择 Codex 服务配置的工作区" }, { status: 400 });
@@ -52,6 +59,9 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Path is required" }, { status: 400 });
     }
     if (process.platform !== "win32" && isWindowsDrivePath(cwd)) {
+      if (webUser?.role === "member" && !isCwdAllowedForUser(cwd, webUser)) {
+        return NextResponse.json({ error: "当前账号无权访问该工作区目录" }, { status: 403 });
+      }
       if (engine === "acp" && isRemoteAcpSettings(await readAcpSettings())) {
         return NextResponse.json({ success: true, cwd, projectRoot: cwd, projectKey: cwd, remote: true });
       }
@@ -59,7 +69,6 @@ export async function POST(req: Request) {
     }
 
     const normalizedCwd = normalizeCwd(cwd);
-    const webUser = resolveRequestWebUser(req);
     if (webUser?.role === "member" && !isCwdAllowedForUser(normalizedCwd, webUser)) {
       return NextResponse.json({ error: "当前账号无权访问该工作区目录" }, { status: 403 });
     }

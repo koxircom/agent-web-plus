@@ -1,11 +1,12 @@
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { DefaultResourceLoader, getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { SkillInfo, SkillsResponse } from "@/lib/api-types";
 import { annotateSkillsWithInstallInfo } from "@/lib/skill-lock";
 import { getProjectTrustStatus, projectTrustReloadOptions } from "@/lib/project-trust";
 
-const SKILLS_CACHE_TTL_MS = 5 * 60_000;
-const SKILLS_CACHE_STALE_MS = 15 * 60_000;
+const SKILLS_CACHE_TTL_MS = 10 * 60_000;
+const SKILLS_CACHE_STALE_MS = 12 * 60 * 60_000;
 const MAX_SKILLS_CACHE_ENTRIES = 32;
 
 interface SkillsCacheEntry {
@@ -47,7 +48,16 @@ async function computeSkillsWithInstallInfo(
   agentDir: string,
   trusted: boolean,
 ): Promise<SkillsResponse> {
-  const loader = new DefaultResourceLoader({ cwd, agentDir });
+  // Skip loading extensions (e.g. mcp-bridge), prompt templates, themes, and context files:
+  // getSkills() only needs skill discovery, cutting cold reload latency ~60x (2.6s -> ~44ms).
+  const loader = new DefaultResourceLoader({
+    cwd,
+    agentDir,
+    noExtensions: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+  });
   await loader.reload(projectTrustReloadOptions(cwd, agentDir));
   const { skills, diagnostics } = loader.getSkills();
   return {
@@ -121,4 +131,28 @@ export async function loadSkillsWithInstallInfo(cwd: string): Promise<SkillsResp
   }
 
   return refreshSkillsCacheEntry(cacheKey, cwd, agentDir, trusted);
+}
+
+export async function warmSkillsForCwds(cwds: readonly string[], maxCount = 4): Promise<void> {
+  const seen = new Set<string>();
+  const targets: string[] = [];
+  for (const raw of cwds) {
+    if (targets.length >= maxCount) break;
+    const trimmed = typeof raw === "string" ? raw.trim() : "";
+    if (!trimmed) continue;
+    const resolved = path.resolve(trimmed);
+    if (seen.has(resolved) || !existsSync(resolved)) continue;
+    seen.add(resolved);
+    targets.push(resolved);
+  }
+  for (let i = 0; i < targets.length; i += 1) {
+    try {
+      await loadSkillsWithInstallInfo(targets[i]);
+    } catch {
+      // Best-effort warmup only.
+    }
+    if (i + 1 < targets.length) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+  }
 }

@@ -260,6 +260,10 @@ export function isAbortError(e: unknown): boolean {
 export const PROMPT_SETTLE_INITIAL_DELAY_MS = 800;
 export const PROMPT_SETTLE_POLL_MS = 600;
 export const PROMPT_SETTLE_MAX_MS = 20_000;
+// A terminal event must not leave the UI in "running" while a slow state read
+// is still in flight; the lightweight runtime snapshot is bounded so a stalled
+// status endpoint falls back to the full state check instead of hanging.
+export const RUNTIME_IDLE_CHECK_TIMEOUT_MS = 3_000;
 export const EVENT_STREAM_IDLE_GRACE_MS = 30_000;
 export const AGENT_STATE_RECONCILE_MS = 2_500; // 优化为 2.5 秒，实现手机端与电脑端秒级队列同步
 export const BASH_STATE_RECONCILE_MS = 1_000;

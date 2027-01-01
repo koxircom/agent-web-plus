@@ -18,6 +18,7 @@ import {
 import { homedir } from "node:os";
 import path from "node:path";
 import { normalizeSlashes } from "./allowed-roots";
+import { isWindowsAbsolutePath } from "./paths";
 import { hasParentDirectorySegment, isExistingPathWithinRoots, isPathWithinRoots } from "./path-security";
 import {
   BUILTIN_PERMISSION_GROUP_PRESETS,
@@ -770,9 +771,9 @@ export function isCwdAllowedForUser(
   if (!targetCwd || hasParentDirectorySegment(targetCwd)) return false;
   const whitelist = getMemberWhitelistRoots(user);
   if (whitelist.size === 0) return false;
-  const resolved = path.resolve(targetCwd);
+  const resolved = isWindowsAbsolutePath(targetCwd) ? path.win32.resolve(targetCwd) : path.resolve(targetCwd);
   if (!isPathWithinRoots(resolved, whitelist)) return false;
-  if (existsSync(resolved)) {
+  if (!isWindowsAbsolutePath(targetCwd) && existsSync(resolved)) {
     return isExistingPathWithinRoots(resolved, whitelist);
   }
   return true;

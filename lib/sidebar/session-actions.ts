@@ -106,27 +106,55 @@ export async function ensureSessionIngestedBeforeDelete(sessionId: string, deps:
       return true;
     }
     if (!checkIngested(sessionId, meta)) {
-      const refreshHost = win.location?.hostname ? win.location.hostname : "127.0.0.1";
-      let result: any;
+      let rawLedger: any = null;
+      let sealedViaSameOrigin = false;
+      let sameOriginErr: any = null;
       try {
-        result = await request(`http://${refreshHost}:30149/usage/refresh`, { method: "POST" });
-      } catch (fetchErr) {
-        if (refreshHost !== "127.0.0.1") {
-          result = await request("http://127.0.0.1:30149/usage/refresh", { method: "POST" });
-        } else {
-          throw fetchErr;
+        const postPayload = await request("/api/usage/ledger", { method: "POST" });
+        const candidate = postPayload?.ledger && typeof postPayload.ledger === "object"
+          ? postPayload.ledger
+          : postPayload;
+        if (validateLedger(candidate)) {
+          rawLedger = candidate;
+          if (win && typeof win === "object") validatedLedgerByWindow.set(win, rawLedger);
+          meta = await freshMeta();
+          sealedViaSameOrigin = checkIngested(sessionId, meta, rawLedger);
         }
+      } catch (err) {
+        sameOriginErr = err;
       }
-      if (result.ok !== true) throw new Error("服务端入账失败，已阻止删除");
-      const snapshotPayload = await request(`/api/usage/ledger?usageSnapshot=${Date.now()}`);
-      const rawLedger = snapshotPayload?.ledger && typeof snapshotPayload.ledger === "object"
-        ? snapshotPayload.ledger
-        : snapshotPayload;
-      if (!validateLedger(rawLedger)) throw new Error("用量快照校验失败，已阻止删除");
-      if (win && typeof win === "object") validatedLedgerByWindow.set(win, rawLedger);
-      meta = await freshMeta();
-      if (!checkIngested(sessionId, meta, rawLedger)) {
-        throw new Error("会话仍有未入账用量、未结束工具或版本变化，已阻止删除");
+
+      if (!sealedViaSameOrigin) {
+        const isHttpsOrigin = win?.location?.protocol === "https:";
+        if (!isHttpsOrigin) {
+          const refreshHost = win.location?.hostname ? win.location.hostname : "127.0.0.1";
+          let result: any;
+          try {
+            result = await request(`http://${refreshHost}:30149/usage/refresh`, { method: "POST" });
+          } catch (fetchErr) {
+            if (refreshHost !== "127.0.0.1") {
+              result = await request("http://127.0.0.1:30149/usage/refresh", { method: "POST" });
+            } else {
+              throw sameOriginErr ?? fetchErr;
+            }
+          }
+          if (result?.ok !== true) throw new Error("服务端入账失败，已阻止删除");
+          const snapshotPayload = await request(`/api/usage/ledger?usageSnapshot=${Date.now()}`);
+          rawLedger = snapshotPayload?.ledger && typeof snapshotPayload.ledger === "object"
+            ? snapshotPayload.ledger
+            : snapshotPayload;
+          if (!validateLedger(rawLedger)) throw new Error("用量快照校验失败，已阻止删除");
+          if (win && typeof win === "object") validatedLedgerByWindow.set(win, rawLedger);
+          meta = await freshMeta();
+        } else if (sameOriginErr) {
+          throw sameOriginErr;
+        } else if (!validateLedger(rawLedger)) {
+          throw new Error("用量快照校验失败，已阻止删除");
+        }
+
+        if (!checkIngested(sessionId, meta, rawLedger)) {
+          throw new Error("会话仍有未入账用量、未结束工具或版本变化，已阻止删除");
+        }
       }
     }
     deps.knownSessionsMap.set(sessionId, meta);

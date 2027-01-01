@@ -292,18 +292,32 @@ export function SidebarListModeToggleButton({
   listMode: SidebarListMode;
   onChangeMode: (next: SidebarListMode) => void;
 }) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const isEn = locale === "en";
+  const isTw = locale === "zh-TW";
+  const activeLabel = listMode === "recent"
+    ? (isEn
+        ? `${t("sidebar.listRecent")} (click to group by project)`
+        : isTw
+          ? `${t("sidebar.listRecent")}（點擊切換依專案分組）`
+          : `${t("sidebar.listRecent")}（点击切换按项目分组）`)
+    : (isEn
+        ? `${t("sidebar.listProjects")} (click to sort by date)`
+        : isTw
+          ? `${t("sidebar.listProjects")}（點擊切換依時間排序）`
+          : `${t("sidebar.listProjects")}（点击切换按时间排序）`);
   return (
     <button
       type="button"
       data-pi-list-mode-toggle="true"
+      data-list-mode={listMode}
       onClick={() => {
         const next: SidebarListMode = listMode === "recent" ? "projects" : "recent";
         onChangeMode(next);
         saveListMode(next);
       }}
-      title={t("sidebar.listRecent")}
-      aria-label={t("sidebar.listRecent")}
+      title={activeLabel}
+      aria-label={activeLabel}
       aria-pressed={listMode === "recent"}
       className={`ow-sidebar-action-btn${listMode === "recent" ? " is-active" : ""}`}
     >

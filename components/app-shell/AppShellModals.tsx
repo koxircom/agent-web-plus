@@ -13,10 +13,10 @@ import type { ExecutionEngine } from "@/lib/execution-engine-capabilities";
 import type { ArtifactCanvasPayload } from "@/lib/artifact-preview";
 import type { ProjectTrustStatus } from "@/lib/api-types";
 import type { ProjectTrustFailure } from "../ProjectTrustDialog";
-import { GitMultiDiffModal } from "../GitMultiDiffModal";
 import {
   AccountPermissionsModal,
   ArtifactCanvasDrawer,
+  GitMultiDiffModal,
   ProjectTrustDialog,
   SettingsPanel,
 } from "./AppShellDynamicPanels";

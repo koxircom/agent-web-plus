@@ -2,6 +2,7 @@
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useI18n } from "@/hooks/useI18n";
 import {
   TOOL_SAFETY_LABELS,
   TOOL_SAFETY_MENU_ORDER,
@@ -9,10 +10,22 @@ import {
   type ToolSafetyMode,
 } from "./app-shell/app-shell-helpers";
 
+const SAFETY_MODE_LABELS_EN: Record<ToolSafetyMode, string> = {
+  read_only: "Read-only",
+  confirm_destructive: "Ask destructive",
+  auto: "Full access",
+};
+
 const SAFETY_MODE_DESCRIPTIONS: Record<ToolSafetyMode, string> = {
   read_only: "仅允许查看与查询，自动拦截所有文件写入和修改",
   confirm_destructive: "仅对检测到的高危或破坏性操作请求批准",
   auto: "可直接读写工作区文件并执行命令，无需确认",
+};
+
+const SAFETY_MODE_DESCRIPTIONS_EN: Record<ToolSafetyMode, string> = {
+  read_only: "Allow read & search only; block all file writes and mutations",
+  confirm_destructive: "Prompt for approval only on high-risk or destructive actions",
+  auto: "Read, write, and run commands directly without confirmation",
 };
 
 export function ToolSafetyModeIcon({ mode, size = 15 }: { mode: ToolSafetyMode; size?: number }) {
@@ -103,6 +116,10 @@ export function ToolSafetyModeMenu({
   onOpen,
   onSelect,
 }: ToolSafetyModeMenuProps) {
+  const { locale } = useI18n();
+  const isEn = locale === "en";
+  const modeLabels = isEn ? SAFETY_MODE_LABELS_EN : TOOL_SAFETY_LABELS;
+  const modeDescriptions = isEn ? SAFETY_MODE_DESCRIPTIONS_EN : SAFETY_MODE_DESCRIPTIONS;
   const [internalOpen, setInternalOpen] = useState(false);
   const controlled = openProp !== undefined;
   const open = controlled ? openProp : internalOpen;
@@ -119,7 +136,7 @@ export function ToolSafetyModeMenu({
     width: MENU_WIDTH,
   });
 
-  const label = TOOL_SAFETY_LABELS[mode];
+  const label = modeLabels[mode];
   const triggerColor = mode === "auto"
     ? "var(--ow-safety-full-fg, #f97316)"
     : mode === "read_only"
@@ -183,7 +200,7 @@ export function ToolSafetyModeMenu({
       <div
         ref={menuRef}
         role="menu"
-        aria-label="切换操作权限"
+        aria-label={isEn ? "Switch permission mode" : "切换操作权限"}
         data-safety-mode-menu="true"
         className="ow-safety-menu is-topbar-popover"
         onClick={(e) => e.stopPropagation()}
@@ -203,9 +220,9 @@ export function ToolSafetyModeMenu({
         }}
       >
         <div className="ow-safety-menu-header">
-          <span className="ow-safety-menu-title">应如何批准 Agent 操作？</span>
+          <span className="ow-safety-menu-title">{isEn ? "How should Agent actions be approved?" : "应如何批准 Agent 操作？"}</span>
           <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <span className="ow-safety-menu-scope" title="实时拦截覆盖 Pi / Durable / Swarm；Codex 使用独立原生沙箱">
+            <span className="ow-safety-menu-scope" title={isEn ? "Applies to Pi / Durable / Swarm; Codex uses its own native sandbox" : "实时拦截覆盖 Pi / Durable / Swarm；Codex 使用独立原生沙箱"}>
               Pi / Durable / Swarm
             </span>
             <button
@@ -213,8 +230,8 @@ export function ToolSafetyModeMenu({
               className="ag-topbar-popover-close"
               style={{ width: 22, height: 22 }}
               onClick={closeFromPanel}
-              aria-label="关闭"
-              title="关闭"
+              aria-label={isEn ? "Close" : "关闭"}
+              title={isEn ? "Close" : "关闭"}
             >
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                 <line x1="6" y1="6" x2="18" y2="18" /><line x1="18" y1="6" x2="6" y2="18" />
@@ -246,8 +263,8 @@ export function ToolSafetyModeMenu({
                   <ToolSafetyModeIcon mode={optMode} size={18} />
                 </span>
                 <span className="ow-safety-menu-copy">
-                  <span className="ow-safety-menu-label">{TOOL_SAFETY_LABELS[optMode]}</span>
-                  <span className="ow-safety-menu-desc">{SAFETY_MODE_DESCRIPTIONS[optMode]}</span>
+                  <span className="ow-safety-menu-label">{modeLabels[optMode]}</span>
+                  <span className="ow-safety-menu-desc">{modeDescriptions[optMode]}</span>
                 </span>
                 {selected && (
                   <svg className="ow-safety-menu-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -277,8 +294,8 @@ export function ToolSafetyModeMenu({
           setOpen(!open, event.currentTarget);
         }}
         disabled={updating}
-        title={`当前：${label}（点击切换；覆盖 Pi / Durable / Swarm，Codex 使用独立沙箱）`}
-        aria-label={`当前操作权限：${label}`}
+        title={isEn ? `Current: ${label} (click to switch; covers Pi / Durable / Swarm)` : `当前：${label}（点击切换；覆盖 Pi / Durable / Swarm，Codex 使用独立沙箱）`}
+        aria-label={isEn ? `Current permission mode: ${label}` : `当前操作权限：${label}`}
         aria-haspopup="menu"
         aria-expanded={open}
         data-safety-mode-trigger="true"
@@ -309,7 +326,7 @@ export function ToolSafetyModeMenu({
         <div
           ref={menuRef}
           role="menu"
-          aria-label="切换操作权限"
+          aria-label={isEn ? "Switch permission mode" : "切换操作权限"}
           data-safety-mode-menu="true"
           data-ag-topbar-popover="true"
           className="pi-native-menu-motion ag-topbar-popover ow-safety-menu"
@@ -331,9 +348,9 @@ export function ToolSafetyModeMenu({
           }}
         >
           <div className="ow-safety-menu-header">
-            <span className="ow-safety-menu-title">应如何批准 Agent 操作？</span>
+            <span className="ow-safety-menu-title">{isEn ? "How should Agent actions be approved?" : "应如何批准 Agent 操作？"}</span>
             <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <span className="ow-safety-menu-scope" title="实时拦截覆盖 Pi / Durable / Swarm；Codex 使用独立原生沙箱">
+              <span className="ow-safety-menu-scope" title={isEn ? "Applies to Pi / Durable / Swarm; Codex uses its own native sandbox" : "实时拦截覆盖 Pi / Durable / Swarm；Codex 使用独立原生沙箱"}>
                 Pi / Durable / Swarm
               </span>
               <button
@@ -341,8 +358,8 @@ export function ToolSafetyModeMenu({
                 className="ag-topbar-popover-close"
                 style={{ width: 22, height: 22 }}
                 onClick={() => setOpen(false)}
-                aria-label="关闭"
-                title="关闭"
+                aria-label={isEn ? "Close" : "关闭"}
+                title={isEn ? "Close" : "关闭"}
               >
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                   <line x1="6" y1="6" x2="18" y2="18" /><line x1="18" y1="6" x2="6" y2="18" />
@@ -378,8 +395,8 @@ export function ToolSafetyModeMenu({
                     <ToolSafetyModeIcon mode={optMode} size={18} />
                   </span>
                   <span className="ow-safety-menu-copy">
-                    <span className="ow-safety-menu-label">{TOOL_SAFETY_LABELS[optMode]}</span>
-                    <span className="ow-safety-menu-desc">{SAFETY_MODE_DESCRIPTIONS[optMode]}</span>
+                    <span className="ow-safety-menu-label">{modeLabels[optMode]}</span>
+                    <span className="ow-safety-menu-desc">{modeDescriptions[optMode]}</span>
                   </span>
                   {selected && (
                     <span className="ow-safety-menu-check" aria-hidden="true">

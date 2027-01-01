@@ -3,6 +3,7 @@ import {
   migrateLegacyCodexSettings,
   readCodexConnectionServiceSnapshot,
 } from "@/lib/execution-engine-settings";
+import { readNativeCodexSettings, toPublicNativeCodexSettings } from "@/lib/execution-engines/codex-native-settings";
 import {
   clearCodexConnectionPassword,
   publicView,
@@ -89,7 +90,17 @@ export async function GET(request: Request): Promise<Response> {
     return Response.json({ error: "请求来源不受信任" }, { status: 403, headers: noStoreHeaders() });
   }
   try {
-    return Response.json(await readCodexConnectionServiceSnapshot(), { headers: noStoreHeaders() });
+    const [snapshot, codexNative] = await Promise.all([
+      readCodexConnectionServiceSnapshot(),
+      readNativeCodexSettings().catch(() => null),
+    ]);
+    return Response.json(
+      {
+        ...snapshot,
+        ...(codexNative ? { codexNative: toPublicNativeCodexSettings(codexNative) } : {}),
+      },
+      { headers: noStoreHeaders() },
+    );
   } catch (error) {
     return errorResponse(error);
   }

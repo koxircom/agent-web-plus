@@ -86,15 +86,31 @@ export function buildLocalFileApiUrl(rawPath: string, explicitSessionId?: string
 }
 
 const _sessionMdImgCache = new Map<string, any>();
+const MAX_SESSION_MD_IMG_CACHE = 64;
+
+function setBoundedMdImgCache(key: string, value: any): void {
+  if (_sessionMdImgCache.has(key)) _sessionMdImgCache.delete(key);
+  _sessionMdImgCache.set(key, value);
+  while (_sessionMdImgCache.size > MAX_SESSION_MD_IMG_CACHE) {
+    const oldestKey = _sessionMdImgCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    _sessionMdImgCache.delete(oldestKey);
+  }
+}
+
 export async function fetchSessionMarkdownImages(sessionId: string, getCurrentSessionId?: () => string | null): Promise<any[]> {
   if (!sessionId) return [];
   const cached = _sessionMdImgCache.get(sessionId);
   if (cached?.ts && Date.now() - cached.ts < 8000) return cached.items;
   if (cached?.promise) return cached.promise;
-  const promise = (async () => {
+  let promise: Promise<any[]> | undefined;
+  promise = (async () => {
     try {
       const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}?tail=120`);
-      if (!resp || !resp.ok) return [];
+      if (!resp || !resp.ok) {
+        if (promise && _sessionMdImgCache.get(sessionId)?.promise === promise) _sessionMdImgCache.delete(sessionId);
+        return [];
+      }
       const data = await resp.json();
       const imgs: any[] = [];
       const re = /!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
@@ -108,13 +124,14 @@ export async function fetchSessionMarkdownImages(sessionId: string, getCurrentSe
           }
         }
       }
-      _sessionMdImgCache.set(sessionId, { ts: Date.now(), items: imgs });
+      setBoundedMdImgCache(sessionId, { ts: Date.now(), items: imgs });
       return imgs;
     } catch {
+      if (promise && _sessionMdImgCache.get(sessionId)?.promise === promise) _sessionMdImgCache.delete(sessionId);
       return [];
     }
   })();
-  _sessionMdImgCache.set(sessionId, { promise });
+  setBoundedMdImgCache(sessionId, { promise });
   return promise;
 }
 

@@ -1,6 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  readCachedSettingsJson,
+  writeCachedSettingsJson,
+} from "@/lib/settings-tab-prefetch";
 import { AcpExecutionEngineSection } from "./AcpExecutionEngineSection";
 import { CodexNativeExecutionEngineSection } from "./CodexNativeExecutionEngineSection";
 import { listenForStackedDialogEscape } from "@/lib/stacked-dialog";
@@ -38,9 +42,23 @@ function parseSettings(value: unknown): ExecutionEngineSettingsState {
   return { defaultEngine: data.defaultEngine };
 }
 
+type CachedEngineSummaryPayload = {
+  settings?: { enabled?: boolean };
+  status?: { installed?: boolean; authenticated?: boolean; version?: string | null };
+};
+
 export function ExecutionEngineSettings() {
-  const [settings, setSettings] = useState<ExecutionEngineSettingsState>(INITIAL_SETTINGS);
-  const [loaded, setLoaded] = useState(false);
+  const [initialCachedSettings] = useState(() => {
+    const hit = readCachedSettingsJson<unknown>("/api/execution-engines");
+    if (!hit) return null;
+    try {
+      return parseSettings(hit);
+    } catch {
+      return null;
+    }
+  });
+  const [settings, setSettings] = useState<ExecutionEngineSettingsState>(() => initialCachedSettings ?? INITIAL_SETTINGS);
+  const [loaded, setLoaded] = useState(() => Boolean(initialCachedSettings));
   const [loadingError, setLoadingError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -50,17 +68,23 @@ export function ExecutionEngineSettings() {
   const engineDropdownRef = useRef<HTMLDivElement | null>(null);
   const mountedRef = useRef(false);
 
-  const [codexNativeSummary, setCodexNativeSummary] = useState<EngineRuntimeSummary>({
-    enabled: true,
-    installed: false,
-    authenticated: false,
-    version: null,
+  const [codexNativeSummary, setCodexNativeSummary] = useState<EngineRuntimeSummary>(() => {
+    const hit = readCachedSettingsJson<CachedEngineSummaryPayload>("/api/execution-engines/codex-native");
+    return {
+      enabled: hit?.settings?.enabled ?? true,
+      installed: Boolean(hit?.status?.installed),
+      authenticated: Boolean(hit?.status?.authenticated),
+      version: hit?.status?.version ?? null,
+    };
   });
-  const [acpSummary, setAcpSummary] = useState<EngineRuntimeSummary>({
-    enabled: true,
-    installed: false,
-    authenticated: false,
-    version: null,
+  const [acpSummary, setAcpSummary] = useState<EngineRuntimeSummary>(() => {
+    const hit = readCachedSettingsJson<CachedEngineSummaryPayload>("/api/execution-engines/acp");
+    return {
+      enabled: hit?.settings?.enabled ?? true,
+      installed: Boolean(hit?.status?.installed),
+      authenticated: Boolean(hit?.status?.authenticated),
+      version: hit?.status?.version ?? null,
+    };
   });
 
   useEffect(() => {
@@ -78,6 +102,7 @@ export function ExecutionEngineSettings() {
       })
       .then((data) => {
         if (controller.signal.aborted || !mountedRef.current) return;
+        writeCachedSettingsJson("/api/execution-engines", data);
         setSettings(data);
         setLoaded(true);
       })
@@ -90,6 +115,7 @@ export function ExecutionEngineSettings() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { settings?: { enabled?: boolean }; status?: { installed?: boolean; authenticated?: boolean; version?: string | null } } | null) => {
         if (!data || !mountedRef.current || controller.signal.aborted) return;
+        writeCachedSettingsJson("/api/execution-engines/codex-native", data);
         setCodexNativeSummary({
           enabled: data.settings?.enabled ?? true,
           installed: Boolean(data.status?.installed),
@@ -103,6 +129,7 @@ export function ExecutionEngineSettings() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { settings?: { enabled?: boolean }; status?: { installed?: boolean; authenticated?: boolean; version?: string | null } } | null) => {
         if (!data || !mountedRef.current || controller.signal.aborted) return;
+        writeCachedSettingsJson("/api/execution-engines/acp", data);
         setAcpSummary({
           enabled: data.settings?.enabled ?? true,
           installed: Boolean(data.status?.installed),
@@ -146,6 +173,7 @@ export function ExecutionEngineSettings() {
       const data = await response.json().catch(() => null);
       if (!response.ok) throw new Error(getErrorMessage(data, `保存执行引擎设置失败（HTTP ${response.status}）。`));
       const saved = parseSettings(data);
+      writeCachedSettingsJson("/api/execution-engines", saved);
       if (mountedRef.current) {
         setSettings(saved);
         setSaveNotice(autoSavedLabel);

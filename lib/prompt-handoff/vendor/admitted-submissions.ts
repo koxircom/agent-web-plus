@@ -2,12 +2,19 @@
 // as this page saw them. A send the owner admitted but has not run yet (queued behind a running
 // turn or an unresolved one) has no stored row, so only this listing shows that it landed.
 const listed = new Map<string, Set<string>>()
+const MAX_LISTED_SUBMISSION_KEYS = 256
 const listeners = new Set<(key: string, ids: Set<string>) => void>()
 
 /** Record one pending snapshot of `key` (called by the pending-submissions reconcile). */
 export function noteListedSubmissions(key: string, inputIds: Iterable<string>): void {
   const ids = new Set(inputIds)
+  if (listed.has(key)) listed.delete(key)
   listed.set(key, ids)
+  while (listed.size > MAX_LISTED_SUBMISSION_KEYS) {
+    const oldest = listed.keys().next().value
+    if (oldest === undefined) break
+    listed.delete(oldest)
+  }
   listeners.forEach(listener => listener(key, ids))
 }
 

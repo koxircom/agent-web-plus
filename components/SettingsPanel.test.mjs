@@ -343,7 +343,7 @@ test("collaboration relay settings tab is registered natively with lazy loading 
   assert.match(panelSource, /\{ id: "collaboration", label: t\("settings\.collaboration"\), requiresProject: false \}/);
   assert.match(zhSource, /"settings\.collaboration": "协作接力"/);
   assert.match(sectionMetaSource, /export const loadCollaborationSettings = \(\) => import\("\.\/CollaborationSettings"\)\.then\(\(module\) => module\.CollaborationSettings\);/);
-  assert.match(panelSource, /const CollaborationSettings = dynamic\(loadCollaborationSettings, \{ loading: \(props\) => <SettingsSectionLoading section="collaboration"/);
+  assert.match(panelSource, /const CollaborationSettings = createFastDynamicComponent\(\s*warmCollaborationSettings,[\s\S]*?<SettingsSectionLoading section="collaboration"/);
   assert.match(panelSource, /\{sectionHost\("collaboration", <CollaborationSettings \/>\)\}/);
   assert.match(sectionMetaSource, /if \(section === "collaboration"\) return <svg/);
   assert.match(cssSource, /\.settings-collaboration-panel/);

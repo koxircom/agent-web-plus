@@ -695,10 +695,17 @@ function attachAgentChannel(
   let unsubscribeSession: (() => void) | null = null;
   let unsubscribeInbox: (() => void) | null = null;
   const lease = acquireSessionLivenessLease(sessionId);
+  const leaseRenewTimer = setInterval(() => {
+    if (!closed) {
+      try { lease.renew(); } catch {}
+    }
+  }, 30_000);
+  leaseRenewTimer.unref?.();
 
   const cleanup = () => {
     if (closed) return;
     closed = true;
+    clearInterval(leaseRenewTimer);
     try { lease.release(); } catch {}
     unsubscribeInbox?.();
     unsubscribeInbox = null;
@@ -801,6 +808,27 @@ function attachAgentChannel(
           if (closed) return;
           const clientEvent = toClientAgentEvent(ev);
           if (clientEvent) {
+            const rec = registry.publish(channel, clientEvent);
+            listener.onEvent(rec);
+          }
+        }
+        // A resumed subscriber receives replayed history, not a fresh snapshot.
+        // Pending blocking UI requests (an unanswered ask_user question) are live
+        // state: without this they are only replayed when they happen to sit in the
+        // sequence buffer after the resume cursor, so the question stays invisible
+        // while the agent waits for an answer.
+        const resumedPendingUiRequests = session.getPendingExtensionUiRequests?.() ?? [];
+        if (resumedPendingUiRequests.length > 0) {
+          const seenUiIds = new Set(
+            buffered
+              .filter((ev) => ev.type === "extension_ui_request" && typeof ev.id === "string")
+              .map((ev) => ev.id as string),
+          );
+          for (const req of resumedPendingUiRequests) {
+            if (closed) return;
+            if (typeof req?.id === "string" && seenUiIds.has(req.id)) continue;
+            const clientEvent = toClientAgentEvent(req);
+            if (!clientEvent) continue;
             const rec = registry.publish(channel, clientEvent);
             listener.onEvent(rec);
           }

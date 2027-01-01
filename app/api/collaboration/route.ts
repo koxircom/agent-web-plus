@@ -6,6 +6,7 @@ import { getOdooLanDispatcher, getOdooLanSessionConsumers } from "@/lib/odoo-lan
 import { sanitizeError } from "@/lib/lock-handoff-dispatcher";
 import { getRpcSession } from "@/lib/rpc-manager";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
+import { resolveRequestWebUser } from "@/lib/web-users";
 import type { OdooLanClient, OdooLanSnapshot } from "@/lib/odoo-lan-types";
 
 export const dynamic = "force-dynamic";
@@ -368,9 +369,24 @@ async function buildPublicCollaborationStatus(options?: {
   };
 }
 
-export async function GET(): Promise<NextResponse> {
+export async function GET(req: Request): Promise<NextResponse> {
   try {
     const status = await buildPublicCollaborationStatus();
+    const webUser = resolveRequestWebUser(req);
+    if (webUser?.role === "member") {
+      const redacted: CollaborationPublicStatusDto = {
+        ...status,
+        resources: status.resources.map((res) => ({
+          ...res,
+          ...(res.owner ? { owner: { title: "其他会话占用中", ...(res.owner.node ? { node: res.owner.node } : {}) } } : {}),
+          queue: res.queue.map((item) => ({
+            title: "排队等待中",
+            ...(item.node ? { node: item.node } : {}),
+          })),
+        })),
+      };
+      return jsonResponse(redacted, 200);
+    }
     return jsonResponse(status, 200);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);

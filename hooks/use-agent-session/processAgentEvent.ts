@@ -90,6 +90,8 @@ export interface AgentEventHandlerContext {
   setAgentRunning: Dispatch<SetStateAction<boolean>>;
   setAgentPhase: Dispatch<SetStateAction<AgentPhase | null>>;
   reconcileAgentState: (sid: string) => Promise<void>;
+  /** Terminal-event settlement that verifies the runtime without waiting on a slow state read. */
+  settleAfterRuntimeCheck?: (sid: string, runId: number) => Promise<void>;
   setRetryInfo: Dispatch<SetStateAction<{ attempt: number; maxAttempts: number; errorMessage?: string } | null>>;
   stopRequestedRef: MutableRefObject<boolean>;
   setIsCompacting: Dispatch<SetStateAction<boolean>>;
@@ -382,7 +384,8 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
         // Pi terminal callbacks carry no task identity. A delayed callback
         // must not settle a follow-up already accepted by the same SDK run.
         if (sid && ctx.executionEngine === "pi" && ctx.agentRunningRef.current) {
-          void ctx.reconcileAgentState(sid);
+          if (ctx.settleAfterRuntimeCheck) void ctx.settleAfterRuntimeCheck(sid, ctx.promptRunIdRef.current);
+          else void ctx.reconcileAgentState(sid);
           break;
         }
         const wasRunning = ctx.settleUiStage();
@@ -420,7 +423,8 @@ export function processAgentSessionEvent(event: AgentEvent, ctx: AgentEventHandl
           // agent_settled event perform the next completion transition.
           if (!ctx.sdkAgentActiveRef.current) {
             if (sid && ctx.executionEngine === "pi" && ctx.agentRunningRef.current) {
-              void ctx.reconcileAgentState(sid);
+              if (ctx.settleAfterRuntimeCheck) void ctx.settleAfterRuntimeCheck(sid, ctx.promptRunIdRef.current);
+              else void ctx.reconcileAgentState(sid);
             } else {
               ctx.settleUiStage();
               ctx.notifyPromptStage(runId);

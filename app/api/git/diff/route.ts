@@ -41,7 +41,12 @@ export async function GET(request: NextRequest) {
     const rawConnectionId = request.nextUrl.searchParams.get("connectionId");
     if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
     const connectionId = resolveCodexWorkspaceConnectionId(sessionId, rawConnectionId);
-    if (await shouldUseCodexWorkspace(sessionId, requestedEngine, connectionId)) return NextResponse.json(await codexGitDiff(cwd, filePath, connectionId, sessionId));
+    if (await shouldUseCodexWorkspace(sessionId, requestedEngine, connectionId)) {
+      const { authorizeCodexOrRemoteWorkspaceRequest } = await import("@/lib/codex-workspace-access");
+      const denied = await authorizeCodexOrRemoteWorkspaceRequest(request, { targetPaths: [cwd, filePath], sessionId });
+      if (denied) return denied;
+      return NextResponse.json(await codexGitDiff(cwd, filePath, connectionId, sessionId));
+    }
     const allowedRoots = await getAllowedFileRootsForRequest(request);
     if (!isFilePathAllowed(cwd, allowedRoots) || !isFilePathAllowed(filePath, allowedRoots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });

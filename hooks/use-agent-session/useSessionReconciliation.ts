@@ -18,6 +18,7 @@ import {
   NATIVE_STATE_HEADERS,
   normalizeQueuedMessages,
   PROMPT_SETTLE_POLL_MS,
+  RUNTIME_IDLE_CHECK_TIMEOUT_MS,
   type AgentPhase,
   type AgentStateResponse,
   type ConcreteThinkingLevel,
@@ -372,6 +373,59 @@ export function useSessionReconciliation(options: SessionReconciliationOptions) 
     syncLiveModel,
   ]);
 
+  /**
+   * Ends the visible run for a terminal event (agent_settled / prompt_done).
+   *
+   * Pi terminal callbacks carry no task identity, so the runtime must still be
+   * verified before the current task is closed. The full state read goes through
+   * the session's get_state RPC and can stall behind post-turn work, which used
+   * to leave the UI in "running" long after the run ended (the sidebar already
+   * knew it was idle). The authoritative running snapshot is cheap and shares its
+   * source with the sidebar's completion signal, so an idle snapshot settles the
+   * UI immediately; anything else falls back to the full state check.
+   */
+  const settleAfterRuntimeCheck = useCallback(async (sid: string, runId: number) => {
+    if (!sessionHookMountedRef.current || sessionIdRef.current !== sid || promptRunIdRef.current !== runId) return;
+    if (!agentRunningRef.current) return;
+    const admissionPending = !stopRequestedRef.current && (
+      Boolean(preparationRef.current)
+      || isStreamingPromptDispatchingForSession(sid)
+      || getPendingPromptSubmissions().some((row) => row.sessionId === sid && row.status === "sending")
+    );
+    if (!admissionPending) {
+      let idle: boolean | null = null;
+      try {
+        const res = await fetch("/api/agent/running?engine=pi", {
+          cache: "no-store",
+          signal: AbortSignal.timeout(RUNTIME_IDLE_CHECK_TIMEOUT_MS),
+        });
+        if (res.ok) {
+          const payload = await res.json() as { runningSessionIds?: unknown };
+          const ids = Array.isArray(payload?.runningSessionIds) ? payload.runningSessionIds : null;
+          if (ids) idle = !ids.includes(sid);
+        }
+      } catch {
+        idle = null;
+      }
+      if (!sessionHookMountedRef.current || sessionIdRef.current !== sid || promptRunIdRef.current !== runId) return;
+      if (!agentRunningRef.current) return;
+      if (idle === true) {
+        await finishPromptWithoutStreamRef.current(sid, runId);
+        return;
+      }
+    }
+    await reconcileAgentState(sid);
+  }, [
+    agentRunningRef,
+    finishPromptWithoutStreamRef,
+    preparationRef,
+    promptRunIdRef,
+    reconcileAgentState,
+    sessionHookMountedRef,
+    sessionIdRef,
+    stopRequestedRef,
+  ]);
+
   const reconcileSelectedHistory = useEffectEvent(() => {
     if (sessionPending) return;
     const sid = session?.id ?? sessionIdRef.current;
@@ -511,5 +565,6 @@ export function useSessionReconciliation(options: SessionReconciliationOptions) 
     scheduleEventStreamClose,
     waitForBashSettlement,
     reconcileAgentState,
+    settleAfterRuntimeCheck,
   };
 }

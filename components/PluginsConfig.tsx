@@ -23,6 +23,7 @@ import {
 import {
   fetchCachedSettingsJson,
   invalidateSettingsPrefetch,
+  readCachedSettingsJson,
 } from "@/lib/settings-tab-prefetch";
 import {
   ConfigAddSourcePanel,
@@ -658,12 +659,32 @@ export function PluginsConfig({
   trust?: ProjectTrustStatus | null;
 }) {
   const { locale, t } = useI18n();
-  const [data, setData] = useState<PluginsResponse | null>(null);
+  const [initialCachedPlugins] = useState(() =>
+    cwd ? readCachedSettingsJson<PluginsResponse>(`/api/plugins?cwd=${encodeURIComponent(cwd)}`) : null,
+  );
+  const [data, setData] = useState<PluginsResponse | null>(() => initialCachedPlugins);
   const [pickerQuery, setPickerQuery] = useState("");
   const deferredPickerQuery = useDeferredValue(pickerQuery);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialCachedPlugins);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(() => getLastSettingsSelection("plugins", cwd));
+  const [selected, setSelected] = useState<string | null>(() => {
+    const remembered = getLastSettingsSelection("plugins", cwd);
+    if (!initialCachedPlugins) return remembered;
+    if (
+      remembered
+      && (
+        initialCachedPlugins.packages.some((pkg) => packageKey(pkg) === remembered)
+        || initialCachedPlugins.standaloneExtensions.some((ext) => extensionKey(ext) === remembered)
+      )
+    ) {
+      return remembered;
+    }
+    return initialCachedPlugins.packages[0]
+      ? packageKey(initialCachedPlugins.packages[0])
+      : initialCachedPlugins.standaloneExtensions[0]
+        ? extensionKey(initialCachedPlugins.standaloneExtensions[0])
+        : null;
+  });
   const [addMode, setAddMode] = useState(false);
   const [installSource, setInstallSource] = useState("");
   const [installScope, setInstallScope] = useState<PluginScope>("global");
@@ -698,7 +719,9 @@ export function PluginsConfig({
   }, [packages]);
 
   const loadPlugins = useCallback(async (bypassCache = true) => {
-    setLoading(true);
+    if (bypassCache || !readCachedSettingsJson(`/api/plugins?cwd=${encodeURIComponent(cwd)}`)) {
+      setLoading(true);
+    }
     setError(null);
     setGroupStatus(null);
     try {

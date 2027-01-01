@@ -166,6 +166,7 @@ export interface RuntimeTelemetryController {
   isActive(): boolean;
   getSnapshot(now?: number): RuntimeTelemetrySnapshot;
   runStorageCleanupNow(overrides?: Partial<SafeStorageCleanupOptions>): Promise<SafeStorageCleanupResult>;
+  resetWindowIfNoStalls?(): void;
 }
 
 function roundMs(value: number): number {
@@ -690,6 +691,16 @@ export function createRuntimeTelemetryController(
     }
 
     if (source === "timer_fallback") {
+      if (wallNow - lastHistogramResetAt >= histogramResetMs) {
+        fallbackSamples.length = 0;
+        maxLagMs = lagMs;
+        jankCount = lagMs >= jankThresholdMs ? 1 : 0;
+        if (jankCount === 0) {
+          lastJankAt = null;
+          lastJankMs = null;
+        }
+        lastHistogramResetAt = wallNow;
+      }
       fallbackSamples.push(lagMs);
       if (fallbackSamples.length > MAX_FALLBACK_SAMPLES) fallbackSamples.shift();
       return;
@@ -708,6 +719,12 @@ export function createRuntimeTelemetryController(
           histogram.reset();
         } catch {
           // Keep monitoring if reset is unsupported.
+        }
+        maxLagMs = lagMs;
+        jankCount = lagMs >= jankThresholdMs ? 1 : 0;
+        if (jankCount === 0) {
+          lastJankAt = null;
+          lastJankMs = null;
         }
         lastHistogramResetAt = wallNow;
       }
@@ -875,6 +892,24 @@ export function createRuntimeTelemetryController(
     };
   };
 
+  const resetWindowIfNoStalls = () => {
+    if (!active || stallCount > 0) return;
+    if (histogram) {
+      try {
+        histogram.reset();
+      } catch {
+        // Ignore unsupported reset.
+      }
+    }
+    fallbackSamples.length = 0;
+    maxLagMs = 0;
+    jankCount = 0;
+    lastJankAt = null;
+    lastJankMs = null;
+    lastHistogramResetAt = nowFn();
+    lastTickPerfMs = perfNowFn();
+  };
+
   return {
     start,
     stop,
@@ -886,6 +921,7 @@ export function createRuntimeTelemetryController(
       storageCleanup: { ...cleanupState },
     }),
     runStorageCleanupNow,
+    resetWindowIfNoStalls,
   };
 }
 
@@ -951,6 +987,10 @@ export function stopRuntimeTelemetry(): void {
   const existing = getGlobalController();
   existing?.stop();
   (globalThis as Record<symbol, RuntimeTelemetryController | undefined>)[RUNTIME_TELEMETRY_KEY] = undefined;
+}
+
+export function resetRuntimeTelemetryWindowIfNoStalls(): void {
+  getGlobalController()?.resetWindowIfNoStalls?.();
 }
 
 export function getRuntimeTelemetrySnapshot(now = Date.now()): RuntimeTelemetrySnapshot {

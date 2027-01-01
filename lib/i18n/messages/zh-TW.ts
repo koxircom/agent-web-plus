@@ -370,6 +370,7 @@ export const zhTWLocale: LocalePlugin = {
     "sidebar.recentWeek": "過去 7 天",
     "sidebar.recentEarlier": "更早",
     "sidebar.listRecent": "依時間排序",
+    "sidebar.listProjects": "依專案分組",
     "sidebar.noSessions": "找不到工作階段",
     "sidebar.catalogStale": "清單暫時無法重新整理，已保留上次讀取的工作階段。",
     "sidebar.catalogReadFailed": "暫時無法讀取工作階段清單，請稍後再試。",

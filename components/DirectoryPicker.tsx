@@ -4,6 +4,12 @@ import { type CSSProperties, type FormEvent, useCallback, useEffect, useRef, use
 import { createPortal } from "react-dom";
 import { useI18n } from "@/hooks/useI18n";
 import { useEnhancementPreference } from "@/hooks/useEnhancementPreference";
+import {
+  buildDirectoryBrowseUrl,
+  invalidateDirectoryBrowseCache,
+  readCachedDirectoryBrowse,
+  writeCachedDirectoryBrowse,
+} from "@/lib/modal-data-prefetch";
 
 interface DirectoryEntry {
   name: string;
@@ -66,14 +72,11 @@ const secondaryActionStyle: CSSProperties = {
 };
 
 async function loadDirectories(directory?: string, engine?: "pi" | "codex" | "acp", connectionId?: string | null): Promise<BrowseResponse> {
-  const params = new URLSearchParams();
-  if (directory) params.set("path", directory);
-  if (engine) params.set("engine", engine);
-  if (connectionId && connectionId !== "legacy") params.set("connectionId", connectionId);
-  const query = params.size ? `?${params}` : "";
-  const response = await fetch(`/api/cwd/browse${query}`);
+  const url = buildDirectoryBrowseUrl(directory, engine, connectionId);
+  const response = await fetch(url);
   const data = await response.json() as BrowseResponse;
   if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
+  writeCachedDirectoryBrowse(url, data);
   return data;
 }
 
@@ -91,6 +94,7 @@ async function createDirectory(parentPath: string, name: string, engine?: "pi" |
   if (!response.ok || data.error || !data.path) {
     throw new Error(data.error ?? `HTTP ${response.status}`);
   }
+  invalidateDirectoryBrowseCache();
   return data.path;
 }
 
@@ -129,14 +133,17 @@ interface Props {
 export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngine, connectionId, busy = false, error }: Props) {
   const { t } = useI18n();
   const workspaceHoverEnabled = useEnhancementPreference("workspace-picker-hover");
+  const [initialBrowse] = useState(() =>
+    readCachedDirectoryBrowse<BrowseResponse>(initialPath || undefined, executionEngine, connectionId),
+  );
   const [portalTarget, setPortalTarget] = useState<HTMLElement | null>(null);
-  const [currentPath, setCurrentPath] = useState("");
-  const [parentDirectory, setParentDirectory] = useState<string | null>(null);
-  const [pathInput, setPathInput] = useState(initialPath ?? "");
-  const [directories, setDirectories] = useState<DirectoryEntry[]>([]);
-  const [drives, setDrives] = useState<DirectoryEntry[] | null>(null);
+  const [currentPath, setCurrentPath] = useState(() => initialBrowse?.path ?? initialPath ?? "");
+  const [parentDirectory, setParentDirectory] = useState<string | null>(() => initialBrowse?.parentPath ?? null);
+  const [pathInput, setPathInput] = useState(() => initialBrowse?.path ?? initialPath ?? "");
+  const [directories, setDirectories] = useState<DirectoryEntry[]>(() => initialBrowse?.directories ?? []);
+  const [drives, setDrives] = useState<DirectoryEntry[] | null>(() => initialBrowse?.drives ?? null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialBrowse);
   const [createOpen, setCreateOpen] = useState(false);
   const [directoryName, setDirectoryName] = useState("");
   const [createError, setCreateError] = useState<string | null>(null);
@@ -151,7 +158,18 @@ export function DirectoryPicker({ onCancel, onSelect, initialPath, executionEngi
 
   const navigateTo = useCallback(async (directory?: string, inputRevision = pathInputRevision.current) => {
     const revision = ++navigationRevision.current;
-    setLoading(true);
+    const cached = readCachedDirectoryBrowse<BrowseResponse>(directory, executionEngine, connectionId);
+    if (cached) {
+      const cachedPath = cached.path ?? directory ?? "/";
+      setCurrentPath(cachedPath);
+      setParentDirectory(cached.parentPath ?? null);
+      if (inputRevision === pathInputRevision.current) setPathInput(cachedPath);
+      setDirectories(cached.directories ?? []);
+      setDrives(cached.drives ?? null);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setLoadError(null);
     try {
       const data = await loadDirectories(directory, executionEngine, connectionId);

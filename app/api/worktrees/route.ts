@@ -5,6 +5,7 @@ import { addWorktree, diagnoseWorktrees, findCurrentWorktreePath, removeWorktree
 import { allowFileRoot, getAllowedFileRootsForRequest, isExistingFilePathAllowed, isFilePathAllowed } from "@/lib/file-access";
 import { cwdMissingBody } from "@/lib/missing-cwd";
 import { projectIdentityKey } from "@/lib/project-identity";
+import { authorizeCodexOrRemoteWorkspaceRequest } from "@/lib/codex-workspace-access";
 import { isNativeCodexPreferred } from "@/lib/execution-engines/codex-native-settings";
 
 /** Same gate as /api/files: only session cwds / project roots / explicitly
@@ -31,11 +32,15 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "cwd is required" }, { status: 400 });
     }
     if (engine === "codex" && !(await isNativeCodexPreferred(connectionId))) {
+      const denied = await authorizeCodexOrRemoteWorkspaceRequest(req, { targetPaths: [cwd] });
+      if (denied) return denied;
       const { fetchCodexWorktrees } = await import("@/lib/execution-engines/codex-workspaces");
       const data = await fetchCodexWorktrees(cwd, connectionId || undefined);
       return NextResponse.json(data);
     }
     if (!isCwdCompatibleWithLocalServer(cwd)) {
+      const denied = await authorizeCodexOrRemoteWorkspaceRequest(req, { targetPaths: [cwd] });
+      if (denied) return denied;
       return NextResponse.json({
         projectRoot: cwd,
         projectKey: cwd,
@@ -94,6 +99,8 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Codex connectionId 无效或与 engine 冲突" }, { status: 400 });
     }
     if ((body.connectionId || body.engine === "codex") && !(await isNativeCodexPreferred(body.connectionId))) {
+      const denied = await authorizeCodexOrRemoteWorkspaceRequest(req, { targetPaths: [body.cwd] });
+      if (denied) return denied;
       const { createCodexWorktree } = await import("@/lib/execution-engines/codex-workspaces");
       const result = await createCodexWorktree(body.cwd, body.branch, body.connectionId);
       return NextResponse.json(result);

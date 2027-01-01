@@ -48,10 +48,11 @@ export interface LspToolchainStatus {
   installProgress: LspToolchainInstallProgress | null;
 }
 
-const STATUS_CACHE_TTL_MS = 30_000;
+const STATUS_CACHE_TTL_MS = 5 * 60_000;
 const PROGRESS_SYMBOL = Symbol.for("awp.lsp-toolchain.progress");
 const LOCK_SYMBOL = Symbol.for("awp.lsp-toolchain.lock");
 const CACHE_SYMBOL = Symbol.for("awp.lsp-toolchain.status-cache");
+const BIN_VER_CACHE_SYMBOL = Symbol.for("awp.lsp-toolchain.bin-version-cache");
 const globalBag = globalThis as unknown as Record<symbol, unknown>;
 
 const RUFF_RELEASE_BASE = [
@@ -95,6 +96,7 @@ function setProgress(next: LspToolchainInstallProgress | null): void {
 
 export function invalidateLspToolchainCache(): void {
   delete globalBag[CACHE_SYMBOL];
+  delete globalBag[BIN_VER_CACHE_SYMBOL];
 }
 
 function parseVersionString(raw: string): string | null {
@@ -134,13 +136,32 @@ function resolveSystemExecutable(binary: string, excludeDir: string): string | n
 
 function readBinaryVersionSync(binaryPath: string): string | null {
   try {
+    let statKey = "";
+    try {
+      const st = statSync(binaryPath);
+      statKey = `${binaryPath}|${st.ino}:${st.size}:${st.mtimeMs}`;
+    } catch {
+      statKey = "";
+    }
+    const binCache = (globalBag[BIN_VER_CACHE_SYMBOL] as Map<string, string | null> | undefined)
+      ?? new Map<string, string | null>();
+    globalBag[BIN_VER_CACHE_SYMBOL] = binCache;
+    if (statKey && binCache.has(statKey)) {
+      return binCache.get(statKey) ?? null;
+    }
+
     const res = spawnSync(binaryPath, ["--version"], {
       encoding: "utf8",
       timeout: 3_500,
       shell: process.platform === "win32" && /\.(cmd|bat)$/i.test(binaryPath),
     });
     if (res.status !== 0 && !res.stdout && !res.stderr) return null;
-    return parseVersionString(`${res.stdout || ""}\n${res.stderr || ""}`) ?? "installed";
+    const parsed = parseVersionString(`${res.stdout || ""}\n${res.stderr || ""}`) ?? "installed";
+    if (statKey) {
+      if (binCache.size > 32) binCache.clear();
+      binCache.set(statKey, parsed);
+    }
+    return parsed;
   } catch {
     return null;
   }

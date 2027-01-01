@@ -1,6 +1,6 @@
 {
   "name": "agent-web-plus",
-  "version": "1.53.47",
+  "version": "1.53.53",
   "capabilities": {
     "nativeSettingsHost": true,
     "nativeSettingsLayout": true,

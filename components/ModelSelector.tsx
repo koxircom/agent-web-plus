@@ -61,6 +61,7 @@ interface ModelSelectorProps {
 
 const MODEL_FILTER_THRESHOLD = 8;
 const MODEL_OPTION_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const PRE_SORTED_OPTION_ARRAYS = new WeakSet<ModelSelectorOption[]>();
 
 function compareModelOptions(a: ModelSelectorOption, b: ModelSelectorOption): number {
   return MODEL_OPTION_COLLATOR.compare(a.name || a.modelId, b.name || b.modelId)
@@ -71,6 +72,7 @@ function compareModelOptions(a: ModelSelectorOption, b: ModelSelectorOption): nu
 export function groupAndSortModelOptions(
   options: ModelSelectorOption[],
 ): { provider: string; options: ModelSelectorOption[] }[] {
+  const alreadySorted = PRE_SORTED_OPTION_ARRAYS.has(options);
   const groups = new Map<string, ModelSelectorOption[]>();
   for (const option of options) {
     const existing = groups.get(option.provider);
@@ -81,7 +83,7 @@ export function groupAndSortModelOptions(
     .sort(([providerA], [providerB]) => MODEL_OPTION_COLLATOR.compare(providerA, providerB))
     .map(([provider, groupOptions]) => ({
       provider,
-      options: [...groupOptions].sort(compareModelOptions),
+      options: alreadySorted ? groupOptions : [...groupOptions].sort(compareModelOptions),
     }));
 }
 
@@ -140,10 +142,63 @@ export function ModelSelector({
     listRef,
     syncKey: `${filter}:${value?.provider ?? ""}:${value?.modelId ?? ""}`,
   });
-  const sortedOptions = useMemo(() => [...options].sort(compareModelOptions), [options]);
-  const filteredOptions = useMemo(() => filterModelOptions(sortedOptions, filter), [sortedOptions, filter]);
+  const sortedIndexedOptions = useMemo(() => {
+    const sorted = [...options].sort(compareModelOptions);
+    return sorted.map((option) => ({
+      option,
+      searchText: `${option.name} ${option.modelId}`.toLocaleLowerCase(),
+    }));
+  }, [options]);
+  const sortedOptions = useMemo(() => {
+    const arr = sortedIndexedOptions.map((item) => item.option);
+    PRE_SORTED_OPTION_ARRAYS.add(arr);
+    return arr;
+  }, [sortedIndexedOptions]);
+  const filteredOptions = useMemo(() => {
+    const normalizedQuery = filter.trim().toLocaleLowerCase();
+    if (!normalizedQuery) return sortedOptions;
+    const out: ModelSelectorOption[] = [];
+    for (const item of sortedIndexedOptions) {
+      if (item.searchText.includes(normalizedQuery)) out.push(item.option);
+    }
+    PRE_SORTED_OPTION_ARRAYS.add(out);
+    return out;
+  }, [sortedIndexedOptions, sortedOptions, filter]);
   const showFilter = sortedOptions.length > MODEL_FILTER_THRESHOLD;
   const modelsByProvider = useMemo(() => groupAndSortModelOptions(filteredOptions), [filteredOptions]);
+
+  const quotaLocksByKey = useMemo(() => {
+    const map = new Map<string, ModelQuotaLockItem | null>();
+    if (activeQuotaLocks.length === 0) return map;
+    for (const opt of sortedOptions) {
+      const k = `${opt.provider}\0${opt.modelId}`;
+      if (!map.has(k)) {
+        map.set(k, findModelQuotaLock(activeQuotaLocks, opt.provider, opt.modelId));
+      }
+    }
+    return map;
+  }, [activeQuotaLocks, sortedOptions]);
+
+  const exhaustedProviders = useMemo(() => {
+    const set = new Set<string>();
+    if (activeQuotaLocks.length === 0) return set;
+    const byProvider = new Map<string, ModelSelectorOption[]>();
+    for (const opt of sortedOptions) {
+      if (opt.provider !== "workbuddy2api") continue;
+      const list = byProvider.get(opt.provider);
+      if (list) list.push(opt);
+      else byProvider.set(opt.provider, [opt]);
+    }
+    for (const [provider, list] of byProvider) {
+      if (
+        list.length > 0
+        && list.every((opt) => isModelQuotaExhausted(quotaLocksByKey.get(`${opt.provider}\0${opt.modelId}`) ?? null))
+      ) {
+        set.add(provider);
+      }
+    }
+    return set;
+  }, [activeQuotaLocks.length, quotaLocksByKey, sortedOptions]);
 
   const selectedOption = value
     ? sortedOptions.find((option) => option.modelId === value.modelId && option.provider === value.provider)
@@ -458,10 +513,7 @@ export function ModelSelector({
               ) : modelsByProvider.map((group, index) => {
                 const groupBrand = showIcon ? resolveProviderGroupBrand(group.provider, group.options) : null;
                 const showGroupHeader = modelsByProvider.length > 1 || (showIcon && !compactMenu && group.provider !== "unknown");
-                const providerOptions = options.filter((option) => option.provider === group.provider);
-                const groupExhausted = group.provider === "workbuddy2api"
-                  && providerOptions.length > 0
-                  && providerOptions.every((option) => isModelQuotaExhausted(findModelQuotaLock(activeQuotaLocks, option.provider, option.modelId)));
+                const groupExhausted = exhaustedProviders.has(group.provider);
                 return (
                 <div key={group.provider} data-model-provider-group={group.provider}>
                   {showGroupHeader && (
@@ -471,7 +523,10 @@ export function ModelSelector({
                     </div>
                   )}
                   {group.options.map((option) => {
-                    const optionLock = findModelQuotaLock(activeQuotaLocks, option.provider, option.modelId);
+                    const optionLock = activeQuotaLocks.length === 0
+                      ? null
+                      : (quotaLocksByKey.get(`${option.provider}\0${option.modelId}`)
+                        ?? findModelQuotaLock(activeQuotaLocks, option.provider, option.modelId));
                     const optionExhausted = isModelQuotaExhausted(optionLock);
                     const optionHint = optionLock ? formatQuotaLockHint(optionLock, nowMs) : null;
                     const optionTrailing = optionLock ? formatQuotaLockTrailing(optionLock, nowMs) : null;

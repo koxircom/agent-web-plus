@@ -1,6 +1,7 @@
 "use client";
 
 import React, { memo, useCallback } from "react";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import { SessionSidebar } from "../SessionSidebar";
 import { WebUserFooterBadge } from "../WebUserFooterBadge";
 import { SettingsShortcuts } from "./AppShellDynamicPanels";
@@ -70,7 +71,11 @@ export const AppShellSidebar = memo(function AppShellSidebar({ ctx }: { ctx: any
     closeWorkTab,
     locale,
   } = ctx;
+  const isMobile = useIsMobile();
   const activeCwd = ctx.activeCwd;
+  const handleCloseSidebar = useCallback(() => {
+    setSidebarOpen(false);
+  }, [setSidebarOpen]);
   const handleOpenUsers = useCallback(() => {
     setAccountModalOpen(true);
   }, [setAccountModalOpen]);
@@ -125,6 +130,7 @@ export const AppShellSidebar = memo(function AppShellSidebar({ ctx }: { ctx: any
         onSessionsChange={handleSessionsChange}
         onProjectsChange={handleProjectsChange}
         onDiscardPendingSession={handleDiscardPendingSession}
+        onCloseSidebar={isMobile ? handleCloseSidebar : undefined}
         localSessions={scopedLocalSessions}
       />}
       <div ref={shortcutsHostRef} data-pi-enh-shortcuts-host="true" className="sidebar-footer-bar">

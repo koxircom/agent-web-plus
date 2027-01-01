@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
-import { createModelRuntimeWithExtensions } from "@/lib/model-runtime";
+import { getAgentDir, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import {
   shareModelCatalogRefresh,
   isModelNetworkDisabled,
@@ -305,7 +304,7 @@ export class UsagePricingManager {
 
   constructor(options: UsagePricingManagerOptions = {}) {
     this.now = options.now ?? (() => Date.now());
-    this.runtimeFactory = options.runtimeFactory ?? createModelRuntimeWithExtensions;
+    this.runtimeFactory = options.runtimeFactory ?? (() => ModelRuntime.create({ refreshOnCreate: false }));
     this.refreshFn = options.refreshFn ?? shareModelCatalogRefresh;
     this.modelsJsonPath = options.modelsJsonPath;
     this.modelsStorePath = options.modelsStorePath;

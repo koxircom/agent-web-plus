@@ -20,6 +20,7 @@ import {
 import {
   fetchCachedSettingsJson,
   invalidateSettingsPrefetch,
+  readCachedSettingsJson,
 } from "@/lib/settings-tab-prefetch";
 import {
   ConfigAddSourceHeading,
@@ -542,12 +543,22 @@ export function SkillsConfig({
   trust?: ProjectTrustStatus | null;
 }) {
   const { locale, t } = useI18n();
-  const [skills, setSkills] = useState<Skill[]>([]);
+  const [initialCachedSkills] = useState(() =>
+    cwd ? readCachedSettingsJson<Partial<SkillsResponse>>(`/api/skills?cwd=${encodeURIComponent(cwd)}`) : null,
+  );
+  const [skills, setSkills] = useState<Skill[]>(() => initialCachedSkills?.skills ?? []);
   const [pickerQuery, setPickerQuery] = useState("");
   const deferredPickerQuery = useDeferredValue(pickerQuery);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !initialCachedSkills);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState<string | null>(() => getLastSettingsSelection("skills", cwd));
+  const [selected, setSelected] = useState<string | null>(() => {
+    const remembered = getLastSettingsSelection("skills", cwd);
+    const list = initialCachedSkills?.skills;
+    if (!list || list.length === 0) return remembered;
+    if (remembered && list.some((skill) => skill.filePath === remembered)) return remembered;
+    const initialSkill = list.find((skill) => !skill.disableModelInvocation) ?? list[0];
+    return initialSkill?.filePath ?? null;
+  });
   const [toggling, setToggling] = useState<Set<string>>(new Set());
   const [saveError, setSaveError] = useState<string | null>(null);
   // The group switch that is running, and what the last one left undone.
@@ -559,10 +570,12 @@ export function SkillsConfig({
   const [checkingAll, setCheckingAll] = useState(false);
   const [updatingSkill, setUpdatingSkill] = useState<string | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
-  const [projectResourcesLoaded, setProjectResourcesLoaded] = useState(true);
+  const [projectResourcesLoaded, setProjectResourcesLoaded] = useState(() => initialCachedSkills?.projectResourcesLoaded ?? true);
 
   const loadSkills = useCallback(async (bypassCache = true) => {
-    setLoading(true);
+    if (bypassCache || !readCachedSettingsJson(`/api/skills?cwd=${encodeURIComponent(cwd)}`)) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const url = `/api/skills?cwd=${encodeURIComponent(cwd)}`;

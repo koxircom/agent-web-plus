@@ -241,6 +241,24 @@ export function extractSessionSnapshotEvents(
     : null;
 
   const events: AgentEventLike[] = [];
+  // Pending blocking UI requests (an unanswered ask_user question, a permission
+  // dialog) are live state, not history: a subscriber that attaches after the
+  // request was emitted — a resumed stream, a reconnect, a second tab — must still
+  // receive it, or the question never reaches the screen while the agent waits.
+  const livePendingRequests = typeof session.getPendingExtensionUiRequests === "function"
+    ? (session.getPendingExtensionUiRequests?.() ?? [])
+    : [];
+  const bufferedRequestIds = new Set(
+    bufferedEvents
+      .filter((event) => event.type === "extension_ui_request" && typeof event.id === "string")
+      .map((event) => event.id as string),
+  );
+  const replayEvents: AgentEventLike[] = livePendingRequests.length > 0
+    ? [
+        ...livePendingRequests.filter((request) => typeof request?.id !== "string" || !bufferedRequestIds.has(request.id)),
+        ...bufferedEvents,
+      ]
+    : bufferedEvents;
   events.push({
     type: "connected",
     sessionId,
@@ -248,7 +266,7 @@ export function extractSessionSnapshotEvents(
     isRunning,
     taskTiming,
     taskTimingObservedAt: Date.now(),
-    pendingExtensionUiIds: bufferedEvents
+    pendingExtensionUiIds: replayEvents
       .filter((event) => event.type === "extension_ui_request" && typeof event.id === "string")
       .map((event) => event.id as string),
   });
@@ -264,7 +282,7 @@ export function extractSessionSnapshotEvents(
     console.error("[agent-web] failed to push initial queue snapshot:", e);
   }
 
-  for (const event of bufferedEvents) {
+  for (const event of replayEvents) {
     if (!isEventIncludedInSnapshot(event, snapshot)) {
       const clientEvent = toClientAgentEvent(event);
       if (clientEvent) events.push(clientEvent);
@@ -355,7 +373,8 @@ export function createAgentEventStream(
         queuedBytes: () => Math.max(0, STREAM_HIGH_WATER_MARK_BYTES - (controller.desiredSize ?? STREAM_HIGH_WATER_MARK_BYTES)),
       };
       cancelStream = cleanup;
-      releaseLease = acquireSessionLivenessLease(sessionId).release;
+      const lease = acquireSessionLivenessLease(sessionId);
+      releaseLease = () => lease.release();
       streamInfos.set(cleanup, streamInfo);
       activeStreamClosers.add(cleanup);
 
@@ -560,7 +579,12 @@ export function createAgentEventStream(
       }
       req.signal.addEventListener("abort", abortHandler, { once: true });
 
-      heartbeat = setInterval(() => encode({ type: "heartbeat" }), HEARTBEAT_INTERVAL_MS);
+      heartbeat = setInterval(() => {
+        if (!closed) {
+          try { lease.renew(); } catch {}
+        }
+        encode({ type: "heartbeat" });
+      }, HEARTBEAT_INTERVAL_MS);
 
       // Force the response headers through without claiming that the agent is
       // ready. The client waits for the later `connected` data event.

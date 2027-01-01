@@ -5,6 +5,10 @@ import { createPortal } from "react-dom";
 import "../../app/live-work.css";
 import { SubagentStatusGlyph } from "../SubagentStatusGlyph";
 import {
+  preloadAgentSessionPanel,
+  preloadSwarmPanel,
+} from "./AppShellDynamicPanels";
+import {
   buildSubagentPillModel,
   type SubagentIndicatorState,
   type SubagentIndicatorSummary,
@@ -214,6 +218,8 @@ export function TopbarLiveWorkIndicators({
           title={swarmLabel}
           aria-label={swarmLabel}
           aria-pressed={swarmCurrent}
+          onPointerEnter={() => { void preloadSwarmPanel().catch(() => {}); }}
+          onFocus={() => { void preloadSwarmPanel().catch(() => {}); }}
           onClick={onOpenSwarm}
         >
           <SubagentStatusGlyph state={swarmState} variant="dot" size={6} className="ag-live-work-status" />
@@ -240,6 +246,7 @@ export function TopbarLiveWorkIndicators({
           aria-label={pillModel.tooltip}
           aria-pressed={subagentsCurrent}
           onMouseEnter={(e) => {
+            void preloadAgentSessionPanel().catch(() => {});
             if (typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches) return;
             showPillTooltip(e.currentTarget);
           }}
@@ -248,6 +255,7 @@ export function TopbarLiveWorkIndicators({
             setTooltip((curr) => (curr?.anchor === target ? null : curr));
           }}
           onFocus={(e) => {
+            void preloadAgentSessionPanel().catch(() => {});
             if (e.currentTarget.matches?.(":focus-visible")) {
               showPillTooltip(e.currentTarget);
             }

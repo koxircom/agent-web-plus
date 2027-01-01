@@ -12,6 +12,7 @@ import {
 } from "@/lib/settings-archive-helpers";
 import { discardPromptSubmissionsForSession } from "@/lib/prompt-submissions";
 import { deleteSessionViewSnapshot } from "@/lib/session-view-cache";
+import { readCachedSettingsJson, writeCachedSettingsJson } from "@/lib/settings-tab-prefetch";
 import { fetchSharedModelsConfig, invalidateSharedModelsConfigCache } from "@/lib/shared-models-config-fetch";
 import { requestSessionListRefresh, rerenderSessions } from "@/lib/sidebar-decorations-store";
 import { clearTabOpenSession } from "@/lib/tab-session";
@@ -92,9 +93,25 @@ function syncLocalArchiveMirror(_remaining: ArchivedRecord[], action: "restore" 
 }
 
 export function PiArchivedSessionsTab({ active = true, sessionId, onSessionReloaded }: Props) {
-  const [entries, setEntries] = useState<ArchivedRecord[]>([]);
-  const [sessionMetaMap, setSessionMetaMap] = useState<Map<string, SessionSummaryMeta>>(() => new Map());
-  const [loading, setLoading] = useState(true);
+  const [initialSeed] = useState(() => {
+    const cachedCfg = readCachedSettingsJson<{ archivedSessions?: unknown[] }>("/api/models-config")
+      ?? readCachedSettingsJson<{ archivedSessions?: unknown[] }>("/api/user-ui-state");
+    const cachedSessions = readCachedSettingsJson<{ sessions?: SessionSummaryMeta[] }>("/api/sessions?engine=pi");
+    if (!cachedCfg) return null;
+    const rawList = Array.isArray(cachedCfg.archivedSessions) ? cachedCfg.archivedSessions : [];
+    const normalized = rawList.map(normalizeRecord).filter((item): item is ArchivedRecord => Boolean(item));
+    const metaMap = new Map<string, SessionSummaryMeta>();
+    if (Array.isArray(cachedSessions?.sessions)) {
+      for (const s of cachedSessions.sessions) {
+        if (s && typeof s.id === "string") metaMap.set(s.id, s);
+      }
+    }
+    return { normalized, metaMap };
+  });
+  const [entries, setEntries] = useState<ArchivedRecord[]>(() => initialSeed?.normalized ?? []);
+  const [sessionMetaMap, setSessionMetaMap] = useState<Map<string, SessionSummaryMeta>>(() => initialSeed?.metaMap ?? new Map());
+  const [loading, setLoading] = useState(() => !initialSeed);
+  const hasEntriesRef = useRef(Boolean(initialSeed));
   const [busy, setBusy] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
@@ -105,18 +122,21 @@ export function PiArchivedSessionsTab({ active = true, sessionId, onSessionReloa
   const lastCheckedIndexRef = useRef<number | null>(null);
   const confirmState = useInlineConfirm({ disabled: busy });
 
-  const loadArchived = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
+  const loadArchived = useCallback(async (signal?: AbortSignal, forceInvalidate = false) => {
+    if (!hasEntriesRef.current) setLoading(true);
     try {
       const useMemberState = await isRestrictedMemberClient();
       const endpoint = useMemberState ? "/api/user-ui-state" : "/api/models-config";
-      invalidateSharedModelsConfigCache(endpoint);
+      if (forceInvalidate) {
+        invalidateSharedModelsConfigCache(endpoint);
+      }
       const [{ resp, json }, sessionsRes] = await Promise.all([
-        fetchSharedModelsConfig(endpoint, { cache: "no-store", signal }, fetch, 0),
+        fetchSharedModelsConfig(endpoint, { cache: "no-store", signal }, fetch, forceInvalidate ? 0 : 8_000),
         fetch("/api/sessions?engine=pi", { cache: "no-store", signal }).catch(() => null),
       ]);
       if (signal?.aborted) return;
       if (!resp?.ok) throw new Error(`读取已归档列表失败 (HTTP ${resp?.status ?? "error"})`);
+      writeCachedSettingsJson(endpoint, json);
       const rawList = Array.isArray((json as { archivedSessions?: unknown[] })?.archivedSessions)
         ? (json as { archivedSessions: unknown[] }).archivedSessions
         : [];
@@ -125,6 +145,7 @@ export function PiArchivedSessionsTab({ active = true, sessionId, onSessionReloa
       const metaMap = new Map<string, SessionSummaryMeta>();
       if (sessionsRes?.ok) {
         const sData = (await sessionsRes.json().catch(() => null)) as { sessions?: SessionSummaryMeta[] } | null;
+        if (sData) writeCachedSettingsJson("/api/sessions?engine=pi", sData);
         if (Array.isArray(sData?.sessions)) {
           for (const s of sData.sessions) {
             if (s && typeof s.id === "string") metaMap.set(s.id, s);
@@ -132,6 +153,7 @@ export function PiArchivedSessionsTab({ active = true, sessionId, onSessionReloa
         }
       }
 
+      hasEntriesRef.current = true;
       setSessionMetaMap(metaMap);
       setEntries(normalized);
       setSelectedIds((prev) => {
@@ -154,7 +176,7 @@ export function PiArchivedSessionsTab({ active = true, sessionId, onSessionReloa
     if (!active) return;
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     void loadArchived(controller?.signal);
-    const onExternalArchiveChange = () => void loadArchived();
+    const onExternalArchiveChange = () => void loadArchived(undefined, true);
     window.addEventListener("pi-enh-archive-state-changed", onExternalArchiveChange);
     return () => {
       controller?.abort();

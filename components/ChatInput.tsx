@@ -1662,9 +1662,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         {isCodexActive && (
           <VerticalResizeHandle
             className={` ${heightLocked ? "chat-composer-height-locked" : ""} ${dragHeight !== null ? "chat-composer-resizing" : ""}`}
-            aria-label={heightLocked ? "取消输入框高度锁定" : "锁定输入框高度"}
+            aria-label={locale === "en" ? (heightLocked ? "Unlock composer height" : "Lock composer height") : (heightLocked ? "取消输入框高度锁定" : "锁定输入框高度")}
             aria-pressed={heightLocked}
-            title={heightLocked ? "高度已锁定，单击恢复自动撑高；拖动调整高度" : "自动撑高，单击锁定当前高度；拖动调整并锁定高度"}
+            title={locale === "en" ? (heightLocked ? "Height locked; click to auto-grow or drag to resize" : "Auto-growing; click to lock current height or drag to resize") : (heightLocked ? "高度已锁定，单击恢复自动撑高；拖动调整高度" : "自动撑高，单击锁定当前高度；拖动调整并锁定高度")}
             onClick={toggleComposerHeightLock}
             onPointerDown={handleResizerPointerDown}
             onPointerMove={handleResizerPointerMove}

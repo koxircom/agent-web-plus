@@ -63,7 +63,7 @@ test("collaboration settings tab is native, requires no project and lazy-loads",
   assert.match(navSource, /"collaboration"/);
   assert.match(panelSource, /\{ id: "collaboration", label: (?:t\("settings\.collaboration"\)|"协作接力"), requiresProject: false \}/);
   assert.match(sectionMetaSource, /export const loadCollaborationSettings = \(\) => import\("\.\/CollaborationSettings"\)/);
-  assert.match(panelSource, /const CollaborationSettings = dynamic\(loadCollaborationSettings/);
+  assert.match(panelSource, /const CollaborationSettings = createFastDynamicComponent\(\s*warmCollaborationSettings/);
   assert.match(panelSource, /\{sectionHost\("collaboration", <CollaborationSettings \/>\)\}/);
   assert.match(panelSource, /"execution-engine", "collaboration", (?:[^\]]*?) "enhancements"/);
   assert.match(sectionMetaSource, /if \(section === "collaboration"\) return <svg/);

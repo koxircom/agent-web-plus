@@ -3533,7 +3533,7 @@ html.dark .pi-unread-session-dot {
   min-width: 0;
   flex: 1;
   padding: 5px 7px;
-  margin: -3px -5px;
+  margin: -3px 0 -3px -5px;
   border: none;
   border-radius: 10px;
   background: transparent;

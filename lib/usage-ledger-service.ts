@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync, type Stats } from "node:fs";
 import { loadNativeCommonJs, resolveUsageGuardBinDir } from "./usage-delete-guard";
 import * as os from "node:os";
 import path from "node:path";
@@ -37,10 +37,21 @@ const ledgerCore = loadNativeCommonJs<{
   validate: (ledger: unknown) => unknown;
 }>(path.join(guardBinDir, "usage-ledger-core.js"));
 
-function readValidLedger(filePath: string, validate: (ledger: unknown) => unknown): UsageLedger | null {
+type CachedLedgerEntry = {
+  token: string;
+  mtimeMs: number;
+  raw?: string;
+  ledger: UsageLedger;
+};
+
+function statTokenOf(st: Stats): string {
+  return `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+}
+
+function parseAndValidateLedger(raw: string, validate: (ledger: unknown) => unknown): UsageLedger | null {
   let value: unknown;
   try {
-    value = JSON.parse(readFileSync(filePath, "utf8"));
+    value = JSON.parse(raw);
   } catch {
     return null;
   }
@@ -118,6 +129,50 @@ export function createUsageLedgerService(options: ServiceOptions = {}) {
   let nextBackgroundAttempt = 0;
   let backgroundFailed = false;
   let lastVerifiedRefresh = 0;
+  const parsedCache = new Map<string, CachedLedgerEntry>();
+
+  function readValidLedgerWithMtime(filePath: string): { ledger: UsageLedger | null; mtimeMs: number } {
+    let st: Stats;
+    try {
+      st = statSync(filePath);
+    } catch {
+      parsedCache.delete(filePath);
+      return { ledger: null, mtimeMs: 0 };
+    }
+    const token = statTokenOf(st);
+    const cached = parsedCache.get(filePath);
+    if (st.size >= 65_536 && cached && cached.token === token) {
+      return { ledger: cached.ledger, mtimeMs: st.mtimeMs };
+    }
+    let raw: string;
+    try {
+      raw = readFileSync(filePath, "utf8");
+    } catch {
+      parsedCache.delete(filePath);
+      return { ledger: null, mtimeMs: 0 };
+    }
+    if (cached && cached.raw !== undefined && cached.raw === raw) {
+      cached.token = token;
+      cached.mtimeMs = st.mtimeMs;
+      return { ledger: cached.ledger, mtimeMs: st.mtimeMs };
+    }
+    const ledger = parseAndValidateLedger(raw, validate);
+    if (!ledger) {
+      parsedCache.delete(filePath);
+      return { ledger: null, mtimeMs: st.mtimeMs };
+    }
+    parsedCache.set(filePath, {
+      token,
+      mtimeMs: st.mtimeMs,
+      ...(st.size < 65_536 ? { raw } : {}),
+      ledger,
+    });
+    return { ledger, mtimeMs: st.mtimeMs };
+  }
+
+  function readValidLedger(filePath: string): UsageLedger | null {
+    return readValidLedgerWithMtime(filePath).ledger;
+  }
 
   const publicLedgerPath = path.join(cwd, "public", "pi-usage-ledger.json");
 
@@ -132,10 +187,10 @@ export function createUsageLedgerService(options: ServiceOptions = {}) {
     }
 
     if (globalLedgerPath) {
-      const globalLedger = readValidLedger(globalLedgerPath, validate);
+      const globalLedger = readValidLedger(globalLedgerPath);
       if (globalLedger) return { ledger: globalLedger, mode: "legacy-central" };
     }
-    const publicLedger = readValidLedger(publicLedgerPath, validate);
+    const publicLedger = readValidLedger(publicLedgerPath);
     if (publicLedger) return { ledger: publicLedger, mode: "legacy-central" };
     if (configured) {
       throw modeError("Configured central usage ledger is missing or invalid", "legacy-central");
@@ -145,23 +200,24 @@ export function createUsageLedgerService(options: ServiceOptions = {}) {
 
   async function runSingleflight(source: string) {
     if (!generation) {
-      generation = generate(source, cwd).finally(() => { generation = null; });
+      generation = generate(source, cwd).finally(() => {
+        parsedCache.delete(resolveNativePath(source));
+        generation = null;
+      });
     }
     return generation;
   }
 
   async function readNative(): Promise<UsageLedgerResult> {
     const nativeLedgerPath = resolveNativePath(nativeSource);
-    const existing = readValidLedger(nativeLedgerPath, validate);
+    const { ledger: existing, mtimeMs } = readValidLedgerWithMtime(nativeLedgerPath);
     if (existing) {
-      let stale = false;
-      try { stale = now() - Math.max(statSync(nativeLedgerPath).mtimeMs, lastVerifiedRefresh) >= refreshIntervalMs; }
-      catch { stale = true; }
+      const stale = mtimeMs <= 0 || now() - Math.max(mtimeMs, lastVerifiedRefresh) >= refreshIntervalMs;
       if (stale && !generation && now() >= nextBackgroundAttempt) {
         nextBackgroundAttempt = now() + refreshIntervalMs;
         backgroundFailed = false;
         void runSingleflight(nativeSource).then(() => {
-          if (!readValidLedger(nativeLedgerPath, validate)) throw new Error("Usage ledger refresh produced an invalid snapshot");
+          if (!readValidLedger(nativeLedgerPath)) throw new Error("Usage ledger refresh produced an invalid snapshot");
           lastVerifiedRefresh = now();
         }).catch(() => { backgroundFailed = true; nextBackgroundAttempt = now() + refreshIntervalMs; });
       }
@@ -169,7 +225,7 @@ export function createUsageLedgerService(options: ServiceOptions = {}) {
       return { ledger: existing, mode: "native-local", ...(refreshStatus ? { refreshStatus } : {}) };
     }
     await runSingleflight(nativeSource);
-    const generated = readValidLedger(nativeLedgerPath, validate);
+    const generated = readValidLedger(nativeLedgerPath);
     if (!generated) throw modeError("Native usage ledger generation produced no valid snapshot", "native-local");
     return { ledger: generated, mode: "native-local" };
   }
@@ -184,7 +240,7 @@ export function createUsageLedgerService(options: ServiceOptions = {}) {
     const central = readCentral();
     if (central) return central;
     await runSingleflight(nativeSource);
-    const generated = readValidLedger(resolveNativePath(nativeSource), validate);
+    const generated = readValidLedger(resolveNativePath(nativeSource));
     if (!generated) throw modeError("Native usage ledger generation produced no valid snapshot", "native-local");
     backgroundFailed = false;
     lastVerifiedRefresh = now();

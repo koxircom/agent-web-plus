@@ -35,6 +35,7 @@ import { createDirectory, deleteEntry, FileManageError, moveEntry, resolveManage
 import { parseFormDataWithinLimit, RequestBodyTooLargeError } from "@/lib/bounded-form-data";
 import { filePathFromApiSegments, samePath } from "@/lib/paths";
 import { readTextPreviewChunk } from "@/lib/text-preview";
+import { authorizeCodexOrRemoteWorkspaceRequest } from "@/lib/codex-workspace-access";
 import { handleCodexFileGET, handleCodexFilePOST, resolveCodexWorkspaceConnectionId, shouldUseCodexWorkspace } from "@/lib/execution-engines/codex-files";
 
 const IGNORED_NAMES = new Set([
@@ -160,7 +161,10 @@ export async function POST(
     if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
     const connectionId = resolveCodexWorkspaceConnectionId(sessionId, rawConnectionId);
     if (await shouldUseCodexWorkspace(sessionId, requestedEngine, connectionId)) {
-      return await handleCodexFilePOST(request, filePathFromApiSegments(segments), connectionId);
+      const targetFilePath = filePathFromApiSegments(segments);
+      const denied = await authorizeCodexOrRemoteWorkspaceRequest(request, { targetPaths: [targetFilePath], sessionId });
+      if (denied) return denied;
+      return await handleCodexFilePOST(request, targetFilePath, connectionId);
     }
     if (MANAGE_TYPES.has(type)) return manageEntry(request, segments, type);
     const uploadDirectory = await getUploadDirectory(request, segments);
@@ -490,6 +494,8 @@ export async function GET(
     if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
     const connectionId = resolveCodexWorkspaceConnectionId(sessionId, rawConnectionId);
     if (await shouldUseCodexWorkspace(sessionId, requestedEngine, connectionId)) {
+      const denied = await authorizeCodexOrRemoteWorkspaceRequest(request, { targetPaths: [filePath], sessionId });
+      if (denied) return denied;
       return await handleCodexFileGET(request, type, filePath, connectionId);
     }
 

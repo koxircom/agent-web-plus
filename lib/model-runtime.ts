@@ -6,9 +6,10 @@ import {
   SettingsManager,
   type ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
+import { withYieldingExtensionServices } from "./extension-cache-warmer";
 
-const MODEL_RUNTIME_CACHE_TTL_MS = 10 * 60 * 1000;
-const MODEL_RUNTIME_SWR_WINDOW_MS = 30 * 60 * 1000;
+const MODEL_RUNTIME_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const MODEL_RUNTIME_SWR_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 interface ModelRuntimeCacheEntry {
   sig: string;
@@ -86,7 +87,19 @@ export function computeModelRuntimeFingerprint(agentDir = getAgentDir()): string
  */
 export async function createModelRuntimeWithExtensions(): Promise<ModelRuntime> {
   const agentDir = getAgentDir();
-  const services = await createAgentSessionServices({ cwd: agentDir, agentDir });
+  const services = await withYieldingExtensionServices(agentDir, agentDir, {}, () =>
+    createAgentSessionServices({
+      cwd: agentDir,
+      agentDir,
+      resourceLoaderOptions: {
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        noContextFiles: true,
+        disabledBuiltinExtensions: ["mcp"],
+      },
+    }),
+  );
   return services.modelRuntime;
 }
 

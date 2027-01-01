@@ -7,21 +7,37 @@ const { createJiti } = require('jiti');
 const jiti = createJiti(__filename, { tsconfigPaths: true });
 const { ensureSessionIngestedBeforeDelete } = jiti(path.join(__dirname, '../../lib/sidebar/session-actions.ts'));
 
-function fixture({ failSnapshot = false, running = false, changed = false, refreshFails = false } = {}) {
+function fixture({
+  failSnapshot = false,
+  running = false,
+  changed = false,
+  refreshFails = false,
+  protocol = 'http:',
+  hostname = '127.0.0.1',
+  centralModeUnsealedOnPost = false,
+} = {}) {
   const events = [];
   const requests = [];
   const map = new Map();
   let ingested = false;
-  const win = { location: { hostname: '127.0.0.1', port: '39031' } };
+  const win = { location: { protocol, hostname, port: '39031' } };
   const baseFetch = async (url, init) => {
+    const method = init?.method || 'GET';
     events.push(url);
-    requests.push({ url, method: init?.method || 'GET', hasAbortSignal: init?.signal instanceof AbortSignal });
+    requests.push({ url, method, hasAbortSignal: init?.signal instanceof AbortSignal });
     if (url === 'http://127.0.0.1:30149/usage/refresh') {
+      if (!refreshFails) ingested = true;
       return { ok: true, json: async () => ({ ok: !refreshFails }) };
     }
     if (url.startsWith('/api/usage/ledger')) {
       assert.equal(init?.signal instanceof AbortSignal, true);
       if (failSnapshot) return { ok: false, status: 503, json: async () => ({ error: 'snapshot unavailable' }) };
+      if (method === 'POST' && (centralModeUnsealedOnPost || refreshFails)) {
+        return {
+          ok: true,
+          json: async () => ({ version: 2, buckets: [], sessions: {} }),
+        };
+      }
       ingested = true;
       return {
         ok: true,
@@ -45,14 +61,12 @@ function fixture({ failSnapshot = false, running = false, changed = false, refre
   return { guard, events, map, requests };
 }
 
-test('deletion guard fetches /api/usage/ledger directly when sealing is needed and rechecks the current leaf', async () => {
-  const f = fixture();
+test('deletion guard seals via same-origin POST /api/usage/ledger over HTTPS without Mixed Content :30149 calls', async () => {
+  const f = fixture({ protocol: 'https:', hostname: 'awp.koxir.com' });
   assert.equal(await f.guard('owned'), true);
   assert.equal(f.map.get('owned').leafId, 'leaf');
-  assert.equal(f.events.some((x) => x.startsWith('/api/usage/ledger?usageSnapshot=')), true);
-  assert.deepEqual(f.requests.filter((x) => x.url.startsWith('http:')).map(({ url, method }) => ({ url, method })), [
-    { url: 'http://127.0.0.1:30149/usage/refresh', method: 'POST' },
-  ]);
+  assert.equal(f.requests.some((x) => x.url === '/api/usage/ledger' && x.method === 'POST'), true);
+  assert.equal(f.requests.some((x) => x.url.includes(':30149')), false);
   assert.equal(f.events.filter((x) => x.includes('/api/sessions?')).length, 2);
   assert(
     f.requests.filter((x) => x.url.startsWith('/api/sessions?')).every((x) => {
@@ -61,6 +75,16 @@ test('deletion guard fetches /api/usage/ledger directly when sealing is needed a
     }),
     'Pi deletion precheck explicitly selects fresh Pi session list',
   );
+});
+
+test('deletion guard falls back to local :30149 refresh on plain HTTP when central POST snapshot is unsealed', async () => {
+  const f = fixture({ protocol: 'http:', centralModeUnsealedOnPost: true });
+  assert.equal(await f.guard('owned'), true);
+  assert.equal(f.map.get('owned').leafId, 'leaf');
+  assert.equal(f.events.some((x) => x.startsWith('/api/usage/ledger?usageSnapshot=')), true);
+  assert.deepEqual(f.requests.filter((x) => x.url.startsWith('http:')).map(({ url, method }) => ({ url, method })), [
+    { url: 'http://127.0.0.1:30149/usage/refresh', method: 'POST' },
+  ]);
 });
 
 test('snapshot failure, active execution, and concurrent leaf changes all block deletion', async () => {

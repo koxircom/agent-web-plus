@@ -106,8 +106,12 @@ export function GeneralMaintenanceSection() {
           ? connData.registry.selectedConnectionId
           : null;
         setCodexConnectionId(connId);
-        const query = connId ? `?connectionId=${encodeURIComponent(connId)}` : "";
-        const res = await fetch(`/api/codex-update${query}`, { cache: "no-store" });
+        const query = connId ? `connectionId=${encodeURIComponent(connId)}` : "";
+        // Paint installed local CLI version immediately (<5ms) without waiting on external npm registry.
+        const localRes = await fetch(`/api/codex-update?localOnly=1${query ? `&${query}` : ""}`, { cache: "no-store" });
+        const localData = localRes.ok ? (await localRes.json() as CodexCliReleaseStatus) : null;
+        if (active && localData) setCodexCliStatus(localData);
+        const res = await fetch(`/api/codex-update${query ? `?${query}` : ""}`, { cache: "no-store" });
         const data = res.ok ? (await res.json() as CodexCliReleaseStatus) : null;
         if (active && data) setCodexCliStatus(data);
       })

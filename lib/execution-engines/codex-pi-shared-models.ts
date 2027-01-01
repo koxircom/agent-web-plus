@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { createAgentSessionServices, getAgentDir } from "@earendil-works/pi-coding-agent";
+import { ModelRuntime, SettingsManager, getAgentDir } from "@earendil-works/pi-coding-agent";
 import { resolveVisibleModels } from "../model-scope";
 
 export const PI_SHARED_MODEL_PREFIX = "pi/";
@@ -280,31 +280,37 @@ export async function discoverCodexPiSharedCatalog(options: {
   const visibleKeySet = new Set<string>();
   let authStorageGetApiKey: ((provider: string) => Promise<string | undefined>) | null = null;
   let hasEnabledModelScope = false;
+  let modelRuntime: ModelRuntime | null = null;
 
   try {
-    const services = await createAgentSessionServices({ cwd: effectiveCwd, agentDir });
-    const rawAvail = await services.modelRuntime.getAvailable();
-    allAvailableModels = rawAvail.map((m) => ({
-      provider: String(m.provider || ""),
-      id: String(m.id || ""),
-      name: String(m.name || m.id || ""),
-      api: String(m.api || ""),
-      baseUrl: String(m.baseUrl || ""),
-      reasoning: Boolean(m.reasoning),
-      input: Array.isArray(m.input) && m.input.length > 0 ? m.input.map(String) : ["text"],
-    }));
+    try {
+      const runtime = await ModelRuntime.create({
+        authPath: join(agentDir, "auth.json"),
+        modelsPath: join(agentDir, "models.json"),
+        refreshOnCreate: false,
+      });
+      modelRuntime = runtime;
+      await runtime.refresh({ allowNetwork: false });
+      const rawAvail = await runtime.getAvailable();
+      allAvailableModels = rawAvail.map((m) => ({
+        provider: String(m.provider || ""),
+        id: String(m.id || ""),
+        name: String(m.name || m.id || ""),
+        api: String(m.api || ""),
+        baseUrl: String(m.baseUrl || ""),
+        reasoning: Boolean(m.reasoning),
+        input: Array.isArray(m.input) && m.input.length > 0 ? m.input.map(String) : ["text"],
+      }));
 
-    const enabledPatterns = services.settingsManager.getEnabledModels();
-    hasEnabledModelScope = Array.isArray(enabledPatterns) && enabledPatterns.length > 0;
-    const scope = await resolveVisibleModels(services.modelRuntime, enabledPatterns);
-    for (const m of scope.visible) {
-      visibleKeySet.add(`${m.provider}:${m.id}`);
-    }
-    const authStorage = (services as { authStorage?: { getApiKey?: (p: string) => Promise<string | undefined> } }).authStorage;
-    if (typeof authStorage?.getApiKey === "function") {
-      authStorageGetApiKey = (p: string) => authStorage.getApiKey!(p);
-    }
-  } catch {
+      const settingsManager = SettingsManager.create(effectiveCwd, agentDir);
+      const enabledPatterns = settingsManager.getEnabledModels();
+      hasEnabledModelScope = Array.isArray(enabledPatterns) && enabledPatterns.length > 0;
+      const scope = await resolveVisibleModels(runtime, enabledPatterns);
+      for (const m of scope.visible) {
+        visibleKeySet.add(`${m.provider}:${m.id}`);
+      }
+      authStorageGetApiKey = async (p: string) => (await runtime.getAuth(p))?.auth.apiKey;
+    } catch {
     // Fallback to pure models.json + known auth.json entries if Pi SDK services fail to load
     const enabledRaw = Array.isArray(settingsJson?.enabledModels)
       ? settingsJson!.enabledModels.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
@@ -479,12 +485,17 @@ export async function discoverCodexPiSharedCatalog(options: {
       ?? sharedModels[0]?.id
       ?? null);
 
-  return {
-    providers,
-    models: sharedModels,
-    envVars,
-    defaultModelId,
-    fingerprint: fpHasher.digest("hex").slice(0, 16),
-    excludedGoogleProviders: [...excludedGoogleProviders].sort(),
-  };
+    return {
+      providers,
+      models: sharedModels,
+      envVars,
+      defaultModelId,
+      fingerprint: fpHasher.digest("hex").slice(0, 16),
+      excludedGoogleProviders: [...excludedGoogleProviders].sort(),
+    };
+  } finally {
+    if (modelRuntime) {
+      await (modelRuntime as ModelRuntime).dispose().catch(() => {});
+    }
+  }
 }

@@ -32,6 +32,10 @@ import {
   getLastSettingsSelection,
   setLastSettingsSelection,
 } from "@/lib/settings-navigation";
+import {
+  readCachedSettingsJson,
+  writeCachedSettingsJson,
+} from "@/lib/settings-tab-prefetch";
 import { focusAfterChange, focusIfLost } from "@/lib/stacked-dialog";
 import {
   ConfigButton,
@@ -300,9 +304,21 @@ export function McpConfig({
   /** Hands the page `cwd`'s trust after an Add wrote to its `.pi/mcp.json` (and maybe trusted it). */
   onProjectTrustChanged?: (cwd: string, status: ProjectTrustStatus) => void;
 }) {
-  const [load, setLoad] = useState<McpConfigLoad>({ state: "loading" });
+  const mcpCacheUrl = `/api/mcp${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`;
+  const [initialCachedMcp] = useState(() => readCachedSettingsJson<McpResponse>(mcpCacheUrl));
+  const [load, setLoad] = useState<McpConfigLoad>(() =>
+    initialCachedMcp && Array.isArray(initialCachedMcp.servers)
+      ? { state: "loaded", data: initialCachedMcp }
+      : { state: "loading" },
+  );
   const [refreshing, setRefreshing] = useState(false);
-  const [selected, setSelected] = useState<string | null>(() => getLastSettingsSelection("mcp", cwd));
+  const [selected, setSelected] = useState<string | null>(() => {
+    const remembered = getLastSettingsSelection("mcp", cwd);
+    if (initialCachedMcp && Array.isArray(initialCachedMcp.servers)) {
+      return pickMcpSelection(mcpServerGroups(initialCachedMcp, Boolean(cwd)), remembered);
+    }
+    return remembered;
+  });
   const [codemodeSave, setCodemodeSave] = useState<McpCodemodeSaveState>({ saving: false, error: null });
   // Which change is on its way (`switch:<key>`, `remove:<key>`, `sign-out:<key>`, `group:<scope>`, `undo`); one at a time.
   const [busy, setBusy] = useState<string | null>(null);
@@ -351,6 +367,7 @@ export function McpConfig({
       setLoad({ state: "failed", error: result.error });
       return;
     }
+    writeCachedSettingsJson(`/api/mcp${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ""}`, result.data);
     setLoad({ state: "loaded", data: result.data, ...(result.projectError ? { projectError: result.projectError } : {}) });
     setSelected((current) => pickMcpSelection(mcpServerGroups(result.data, Boolean(cwd)), current));
   }, [cwd]);

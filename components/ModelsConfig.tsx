@@ -10,6 +10,7 @@ import {
 import {
   fetchCachedSettingsJson,
   invalidateSettingsPrefetch,
+  readCachedSettingsJson,
 } from "@/lib/settings-tab-prefetch";
 import {
   collectModelRenames,
@@ -66,20 +67,39 @@ export function ModelsConfig({ onClose, embedded = false, cwd = null }: {
   // `enabledModels` lives in pi's settings, not models.json, so these switches
   // apply immediately instead of waiting for this panel's Save button.
   const enabledModels = useEnabledModels(cwd);
-  const [config, setConfig] = useState<ModelsJson>({ providers: {} });
+  const [initialCachedConfig] = useState(() => {
+    const hit = readCachedSettingsJson<ModelsJson>("/api/models-config");
+    return hit ? stripAuthoritativeModelsConfigFields(hit.providers ? hit : { ...hit, providers: {} }) : null;
+  });
+  const [initialCachedAuth] = useState(() =>
+    readCachedSettingsJson<{ oauthProviders?: OAuthProvider[]; apiKeyProviders?: ApiKeyProvider[] }>("/api/auth/providers"),
+  );
+  const [config, setConfig] = useState<ModelsJson>(() => initialCachedConfig ?? { providers: {} });
   const configRef = useRef(config);
   configRef.current = config;
-  const [loading, setLoading] = useState(true);
-  const [savedConfigJson, setSavedConfigJson] = useState<string | null>(null);
+  const [loading, setLoading] = useState(() => !initialCachedConfig);
+  const [savedConfigJson, setSavedConfigJson] = useState<string | null>(() =>
+    initialCachedConfig ? JSON.stringify(initialCachedConfig) : null,
+  );
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   // Set when models.json could not be read. Saving stays disabled: the draft
   // would not contain the file's providers, and a save replaces the whole file.
   const [loadError, setLoadError] = useState<string | null>(null);
   const [savedOk, setSavedOk] = useState(false);
-  const [selection, setSelection] = useState<Selection | null>(readRememberedSelection);
-  const [oauthProviders, setOauthProviders] = useState<OAuthProvider[]>([]);
-  const [apiKeyProviders, setApiKeyProviders] = useState<ApiKeyProvider[]>([]);
+  const [selection, setSelection] = useState<Selection | null>(() => {
+    const remembered = readRememberedSelection();
+    if (!initialCachedConfig) return remembered;
+    if (remembered && customSelectionExists(initialCachedConfig, remembered)) return remembered;
+    const keys = Object.keys(initialCachedConfig.providers ?? {});
+    return keys[0] ? { type: "provider", name: keys[0] } : null;
+  });
+  const [oauthProviders, setOauthProviders] = useState<OAuthProvider[]>(() =>
+    Array.isArray(initialCachedAuth?.oauthProviders) ? initialCachedAuth.oauthProviders : [],
+  );
+  const [apiKeyProviders, setApiKeyProviders] = useState<ApiKeyProvider[]>(() =>
+    Array.isArray(initialCachedAuth?.apiKeyProviders) ? initialCachedAuth.apiKeyProviders : [],
+  );
   const [pickerOpen, setPickerOpen] = useState(false);
   const mountedRef = useRef(true);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);

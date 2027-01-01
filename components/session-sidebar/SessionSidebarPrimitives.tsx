@@ -516,5 +516,6 @@ export interface SessionSidebarProps {
   onSessionsChange?: (sessions: SessionInfo[]) => void;
   onProjectsChange?: (projects: Array<{ cwd: string; label: string; projectRoot?: string | null; projectKey?: string | null }>) => void;
   onDiscardPendingSession?: (session: SessionInfo) => void;
+  onCloseSidebar?: () => void;
   startNewSessionRef?: { current: (() => boolean) | null };
 }

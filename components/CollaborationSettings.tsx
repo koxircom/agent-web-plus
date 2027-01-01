@@ -1,6 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  readCachedSettingsJson,
+  writeCachedSettingsJson,
+} from "@/lib/settings-tab-prefetch";
 import { ConfigButton } from "./SettingsUi";
 
 export interface CollaborationQueueItem {
@@ -205,9 +209,18 @@ function parseCollaborationData(data: unknown): CollaborationResponse {
 }
 
 export function CollaborationSettings() {
-  const [data, setData] = useState<CollaborationResponse | null>(null);
-  const [fetchedAtMs, setFetchedAtMs] = useState<number>(0);
-  const [loading, setLoading] = useState(true);
+  const [initialCachedCollab] = useState(() => {
+    const raw = readCachedSettingsJson<unknown>("/api/collaboration");
+    if (!raw) return null;
+    try {
+      return parseCollaborationData(raw);
+    } catch {
+      return null;
+    }
+  });
+  const [data, setData] = useState<CollaborationResponse | null>(() => initialCachedCollab);
+  const [fetchedAtMs, setFetchedAtMs] = useState<number>(() => (initialCachedCollab ? Date.now() : 0));
+  const [loading, setLoading] = useState(() => !initialCachedCollab);
   const [error, setError] = useState<string | null>(null);
   const [refreshIndex, setRefreshIndex] = useState(0);
   const [confirmingKey, setConfirmingKey] = useState<string | null>(null);
@@ -246,6 +259,7 @@ export function CollaborationSettings() {
       })
       .then((parsed) => {
         if (controller.signal.aborted || !mountedRef.current) return;
+        writeCachedSettingsJson("/api/collaboration", parsed);
         setData(parsed);
         setFetchedAtMs(Date.now());
         setLoading(false);

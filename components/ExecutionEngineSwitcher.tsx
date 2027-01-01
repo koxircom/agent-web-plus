@@ -1,6 +1,7 @@
 "use client";
 
 import { useRef, useState, type ReactNode } from "react";
+import { useI18n } from "@/hooks/useI18n";
 import { useRuntimeVersionSync } from "@/lib/runtime-version-sync";
 import { EngineBrandLockup, EngineMarkIcon, type EngineBrandKind } from "./EngineMarkIcon";
 import { ModelSelector, type ModelSelectorOption } from "./ModelSelector";
@@ -47,6 +48,8 @@ export function ExecutionEngineSwitcher({
   onChange?: (engine: Engine) => Promise<void>;
   onAfterSelect?: () => void;
 }) {
+  const { locale } = useI18n();
+  const isEn = locale === "en";
   const [pending, setPending] = useState(false);
   const switchingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,7 +65,7 @@ export function ExecutionEngineSwitcher({
   return <div className="pi-native-engine-switcher min-w-0" data-pi-native-engine-switcher="true">
     <ModelSelector
       ariaLabel="切换 Agent"
-      title={pending ? "正在切换 Agent…" : `${selectedLabel} · 切换 Agent`}
+      title={isEn ? (pending ? "Switching Agent…" : `${selectedLabel} · Switch Agent`) : (pending ? "正在切换 Agent…" : `${selectedLabel} · 切换 Agent`)}
       options={options}
       value={{ provider: "agent", modelId: engine }}
       selectedLabel={selectedLabel}
@@ -96,12 +99,12 @@ export function ExecutionEngineSwitcher({
       }}
     />
     {actions}
-    <div role="status" aria-live="polite" className="pi-native-engine-status" title={error || (connected ? (versionMismatch ? `服务端版本 v${serverVersion}，当前页面版本 v${version}；刷新页面后加载当前版本` : version ? `Agent Web Plus v${version}（网页服务已连接，任务状态自动同步）` : "网页服务已连接，任务状态自动同步") : "尚未取得有效任务状态，请检查执行引擎连接；聊天记录和草稿会保留，不会自动重发")}>
+    <div role="status" aria-live="polite" className="pi-native-engine-status" title={error || (isEn ? (connected ? (versionMismatch ? `Server v${serverVersion}, page v${version}; reload to update` : version ? `Agent Web Plus v${version} (connected, task status synced)` : "Connected, task status synced") : "Task status pending; check execution engine connection. Chat history and drafts are preserved and will not auto-resend") : (connected ? (versionMismatch ? `服务端版本 v${serverVersion}，当前页面版本 v${version}；刷新页面后加载当前版本` : version ? `Agent Web Plus v${version}（网页服务已连接，任务状态自动同步）` : "网页服务已连接，任务状态自动同步") : "尚未取得有效任务状态，请检查执行引擎连接；聊天记录和草稿会保留，不会自动重发"))}>
       <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: "50%", background: connected ? "#22c55e" : "#eab308", flexShrink: 0 }} />
-      <span>{error ? "切换失败" : (pending ? "正在切换…" : connected ? "已连接" : "状态待确认")}</span>
+      <span>{isEn ? (error ? "Switch failed" : (pending ? "Switching…" : connected ? "Connected" : "Status pending")) : (error ? "切换失败" : (pending ? "正在切换…" : connected ? "已连接" : "状态待确认"))}</span>
       {connected && !error && !pending && version ? (
         <span className="pi-enh-header-version" data-version={version}>
-          {versionMismatch ? `· 服务 v${serverVersion}（页面 v${version}）` : `· v${version}`}
+          {versionMismatch ? (isEn ? `· Server v${serverVersion} (Page v${version})` : `· 服务 v${serverVersion}（页面 v${version}）`) : `· v${version}`}
         </span>
       ) : null}
     </div>

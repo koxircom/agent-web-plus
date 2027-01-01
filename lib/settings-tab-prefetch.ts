@@ -47,6 +47,10 @@ export function readCachedSettingsJson<T>(url: string, ttlMs = SETTINGS_TAB_PREF
   return hit.data as T;
 }
 
+export function writeCachedSettingsJson(url: string, data: unknown): void {
+  valueCache.set(url, { data, ts: Date.now() });
+}
+
 function invalidateFastModelsCacheIfRelevant(prefix?: string): void {
   if (!prefix) {
     invalidateModelsCache();
@@ -124,6 +128,49 @@ export function prefetchPluginsTabData(cwd: string | null | undefined): void {
 export function prefetchSkillsTabData(cwd: string | null | undefined): void {
   if (typeof window === "undefined" || !cwd) return;
   void fetchCachedSettingsJson(`/api/skills?cwd=${encodeURIComponent(cwd)}`).catch(() => {});
+}
+
+export function prefetchGeneralTabData(cwd?: string | null, includeAdmin = false): void {
+  if (typeof window === "undefined") return;
+  void fetchCachedSettingsJson("/api/web-auth").catch(() => {});
+  if (!includeAdmin) return;
+  void fetchCachedSettingsJson("/api/tools/settings").catch(() => {});
+  void fetchCachedSettingsJson("/api/queue-modes").catch(() => {});
+  void fetchCachedSettingsJson("/api/notices").catch(() => {});
+  const lspQs = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";
+  void fetchCachedSettingsJson(`/api/lsp-policy${lspQs}`).catch(() => {});
+}
+
+export function prefetchAgentsTabData(cwd: string | null | undefined): void {
+  if (typeof window === "undefined" || !cwd) return;
+  void fetchCachedSettingsJson(`/api/subagents/profiles?cwd=${encodeURIComponent(cwd)}`).catch(() => {});
+  void fetchCachedSettingsJson("/api/subagents/settings").catch(() => {});
+  void fetchCachedSettingsJson(`/api/models?cwd=${encodeURIComponent(cwd)}`).catch(() => {});
+}
+
+export function prefetchMcpTabData(cwd?: string | null): void {
+  if (typeof window === "undefined") return;
+  const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : "";
+  void fetchCachedSettingsJson(`/api/mcp${query}`).catch(() => {});
+}
+
+export function prefetchExecutionEngineTabData(): void {
+  if (typeof window === "undefined") return;
+  void fetchCachedSettingsJson("/api/execution-engines").catch(() => {});
+  void fetchCachedSettingsJson("/api/execution-engines/codex-native").catch(() => {});
+  void fetchCachedSettingsJson("/api/execution-engines/acp").catch(() => {});
+}
+
+export function prefetchCollaborationTabData(): void {
+  if (typeof window === "undefined") return;
+  void fetchCachedSettingsJson("/api/collaboration").catch(() => {});
+}
+
+export function prefetchArchivedTabData(isMember = false): void {
+  if (typeof window === "undefined") return;
+  const endpoint = isMember ? "/api/user-ui-state" : "/api/models-config";
+  void fetchCachedSettingsJson(endpoint).catch(() => {});
+  void fetchCachedSettingsJson("/api/sessions?engine=pi").catch(() => {});
 }
 
 export function resetSettingsTabPrefetchForTests(): void {

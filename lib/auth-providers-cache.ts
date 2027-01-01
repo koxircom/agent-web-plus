@@ -10,8 +10,8 @@ import {
   getCachedModelRuntimeWithExtensions,
 } from "@/lib/model-runtime";
 
-export const AUTH_PROVIDERS_CACHE_TTL_MS = 5 * 60 * 1000;
-export const AUTH_PROVIDERS_SWR_WINDOW_MS = 15 * 60 * 1000;
+export const AUTH_PROVIDERS_CACHE_TTL_MS = 10 * 60 * 1000;
+export const AUTH_PROVIDERS_SWR_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export interface AuthProvidersPayload {
   providers: ReturnType<typeof buildOAuthProviderList>;

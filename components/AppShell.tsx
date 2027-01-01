@@ -28,6 +28,7 @@ import { useViewportHeight } from "@/hooks/useViewportHeight";
 import { useAudio } from "@/hooks/useAudio";
 import { noteSessionNavigation } from "@/lib/session-view-prefetch";
 import { preloadFileViewer } from "@/lib/file-viewer-preload";
+import { scheduleIdleUsageLedgerPrefetch } from "@/lib/usage-ledger-client-cache";
 import { sendAgentCommand } from "@/lib/agent-client";
 import { discardPromptSubmission, discardPromptSubmissionsForSession, getPendingPromptSubmissions, type PendingPromptSubmission } from "@/lib/prompt-submissions";
 import { getFileName } from "@/lib/file-paths";
@@ -105,6 +106,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
     }
   }
   useExclusiveMediaPlayback();
+  useEffect(() => scheduleIdleUsageLedgerPrefetch(), []);
   const router = useRouter();
   const searchParams = useSearchParams();
   const sidebarNewSessionRef = useRef<(() => boolean) | null>(null);
@@ -1782,7 +1784,7 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
           {activeFileTabId === SWARM_WORK_TAB_ID && (
             <div data-right-work-panel="swarm" style={{ width: "100%", height: "100%", minHeight: 0, display: "flex" }}>
               <SwarmPanel
-                open
+                open={rightPanelOpen}
                 mode="inline"
                 sessionId={selectedSession?.id ?? null}
                 cwd={activeCwd ?? null}
@@ -1845,8 +1847,33 @@ export function AppShell({ bootstrap, initialWebUser }: { bootstrap?: SidebarBoo
             </div>
           )}
           {!activeFileTab?.filePath && !activeWorkPanelKind && ((!piExecutionReady && activeExecutionEngine !== "acp") || !terminalTabs.some((tab) => tab.id === activeFileTabId)) ? (
-            <div data-file-panel-empty="true" style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--text-dim)", fontSize: 12 }}>
-               {translate("files.noneOpen")}
+            <div data-file-panel-empty="true" style={{ height: "100%", display: "flex", flexDirection: "column", gap: 12, alignItems: "center", justifyContent: "center", color: "var(--text-dim)", fontSize: 12, padding: "0 20px", textAlign: "center" }}>
+              <span>{translate("files.noneOpen")}</span>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, justifyContent: "center" }}>
+                {(piExecutionReady || activeExecutionEngine === "acp") && activeCwd && (
+                  <button
+                    type="button"
+                    data-file-panel-open-terminal="true"
+                    onClick={() => handleOpenTerminal(activeCwd)}
+                    style={{ padding: "5px 11px", borderRadius: 7, border: "1px solid var(--ow-border, var(--border))", background: "var(--ow-card-bg, var(--bg-hover))", color: "var(--text-muted)", fontSize: 11.5, cursor: "pointer" }}
+                  >
+                    {locale?.toLowerCase().startsWith("en") ? "Open Terminal" : "打开工作区终端"}
+                  </button>
+                )}
+                {!sidebarOpen && (
+                  <button
+                    type="button"
+                    data-file-panel-open-sidebar="true"
+                    onClick={() => {
+                      if (isMobile) setRightPanelOpen(false);
+                      setSidebarOpen(true);
+                    }}
+                    style={{ padding: "5px 11px", borderRadius: 7, border: "1px solid var(--ow-border, var(--border))", background: "transparent", color: "var(--text-muted)", fontSize: 11.5, cursor: "pointer" }}
+                  >
+                    {translate("sidebar.show")}
+                  </button>
+                )}
+              </div>
             </div>
           ) : null}
           {(piExecutionReady || activeExecutionEngine === "acp") && terminalTabs.map((tab) => (

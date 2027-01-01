@@ -692,12 +692,19 @@
     for (const b of ledger.buckets) {
       if (b.engine !== undefined && b.engine !== "pi" && b.engine !== "codex") throw new Error(`Invalid bucket engine: ${b.engine}`);
       if (!["main", "subagent", "system"].includes(b.role)) throw new Error("Invalid execution role");
+      let dayStartMs = null;
+      let dayEndMs = null;
       if (b.day !== "unknown") {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(b.day)) throw new Error(`Invalid day format: ${b.day}`);
         const [y, m, d] = b.day.split("-").map(Number);
-        const dt = new Date(Date.UTC(y, m - 1, d));
+        const utcMidnight = Date.UTC(y, m - 1, d);
+        const dt = new Date(utcMidnight);
         if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== m - 1 || dt.getUTCDate() !== d) {
           throw new Error(`Invalid calendar date: ${b.day}`);
+        }
+        if (y >= 1000 && y <= 9999) {
+          dayStartMs = utcMidnight - 8 * 3600000;
+          dayEndMs = dayStartMs + 86400000;
         }
       }
       for (const k of fields) {
@@ -715,8 +722,11 @@
           const ts = entry[0];
           if (ts !== null) {
             if (typeof ts !== "number" || !Number.isSafeInteger(ts)) throw new Error("Invalid timeline timestamp");
-            if (b.day !== "unknown" && day(ts) !== b.day) {
-              throw new Error(`Timeline timestamp day mismatch: ${day(ts)} vs bucket ${b.day}`);
+            if (b.day !== "unknown") {
+              const dayMatches = dayStartMs !== null ? (ts >= dayStartMs && ts < dayEndMs) : (day(ts) === b.day);
+              if (!dayMatches) {
+                throw new Error(`Timeline timestamp day mismatch: ${day(ts)} vs bucket ${b.day}`);
+              }
             }
           }
           for (let i = 0; i < fields.length; i++) {

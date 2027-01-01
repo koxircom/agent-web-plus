@@ -17,6 +17,10 @@ import {
   setLastSettingsSelection,
 } from "@/lib/settings-navigation";
 import {
+  readCachedSettingsJson,
+  writeCachedSettingsJson,
+} from "@/lib/settings-tab-prefetch";
+import {
   ConfigButton,
   ConfigDetail,
   ConfigDetailActions,
@@ -160,17 +164,46 @@ export function AgentsConfig({
 }) {
   const isMobile = useIsMobile();
   const { locale, t } = useI18n();
-  const [profiles, setProfiles] = useState<SubagentProfile[]>([]);
+  const [initialAgentSeed] = useState(() => {
+    const profilesHit = cwd
+      ? readCachedSettingsJson<Partial<SubagentProfilesResponse>>(`/api/subagents/profiles?cwd=${encodeURIComponent(cwd)}`)
+      : null;
+    const settingsHit = readCachedSettingsJson<Partial<SubagentSettingsResponse>>("/api/subagents/settings");
+    const modelsHit = cwd
+      ? readCachedSettingsJson<Partial<ModelsData>>(`/api/models?cwd=${encodeURIComponent(cwd)}`)
+      : null;
+    const list = profilesHit?.profiles ?? null;
+    const remembered = getLastSettingsSelection("agents", cwd);
+    const chosen = list
+      ? (list.find((p) => profileKey(p) === remembered)
+        ?? list.find((p) => p.scope === "project")
+        ?? list.find((p) => p.scope === "global")
+        ?? list[0]
+        ?? null)
+      : null;
+    return { list, chosen, settingsHit, modelsHit };
+  });
+  const [profiles, setProfiles] = useState<SubagentProfile[]>(() => initialAgentSeed.list ?? []);
   const [pickerQuery, setPickerQuery] = useState("");
   const deferredPickerQuery = useDeferredValue(pickerQuery);
-  const [modelOptions, setModelOptions] = useState<ModelsData["modelList"]>([]);
-  const [modelsLoading, setModelsLoading] = useState(true);
+  const [modelOptions, setModelOptions] = useState<ModelsData["modelList"]>(() => initialAgentSeed.modelsHit?.modelList ?? []);
+  const [modelsLoading, setModelsLoading] = useState(() => !initialAgentSeed.modelsHit);
   const [modelsError, setModelsError] = useState<string | null>(null);
-  const [selectedKey, setSelectedKey] = useState<string | null>(() => getLastSettingsSelection("agents", cwd));
-  const [draft, setDraft] = useState<EditableProfile>(EMPTY_PROFILE);
-  const [mode, setMode] = useState<EditorMode>("view");
-  const [targetScope, setTargetScope] = useState<SubagentWritableScope>("global");
-  const [loading, setLoading] = useState(true);
+  const [selectedKey, setSelectedKey] = useState<string | null>(() =>
+    initialAgentSeed.list
+      ? (initialAgentSeed.chosen ? profileKey(initialAgentSeed.chosen) : null)
+      : getLastSettingsSelection("agents", cwd),
+  );
+  const [draft, setDraft] = useState<EditableProfile>(() =>
+    initialAgentSeed.chosen ? editableProfile(initialAgentSeed.chosen) : EMPTY_PROFILE,
+  );
+  const [mode, setMode] = useState<EditorMode>(() =>
+    initialAgentSeed.chosen && isWritableScope(initialAgentSeed.chosen.scope) ? "edit" : "view",
+  );
+  const [targetScope, setTargetScope] = useState<SubagentWritableScope>(() =>
+    initialAgentSeed.chosen && isWritableScope(initialAgentSeed.chosen.scope) ? initialAgentSeed.chosen.scope : "global",
+  );
+  const [loading, setLoading] = useState(() => !initialAgentSeed.list);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [savedOk, setSavedOk] = useState(false);
@@ -178,10 +211,16 @@ export function AgentsConfig({
   const deleteConfirm = useInlineConfirm({ disabled: saving || toggling || deleting });
   const resetDeleteConfirm = deleteConfirm.reset;
   const [error, setError] = useState<string | null>(null);
-  const [builtInEnabled, setBuiltInEnabled] = useState(false);
-  const [maxConcurrent, setMaxConcurrent] = useState(10);
-  const [maxConcurrentInput, setMaxConcurrentInput] = useState("10");
-  const [settingsLoading, setSettingsLoading] = useState(true);
+  const [builtInEnabled, setBuiltInEnabled] = useState(() =>
+    typeof initialAgentSeed.settingsHit?.enabled === "boolean" ? initialAgentSeed.settingsHit.enabled : false,
+  );
+  const [maxConcurrent, setMaxConcurrent] = useState(() =>
+    typeof initialAgentSeed.settingsHit?.maxConcurrent === "number" ? initialAgentSeed.settingsHit.maxConcurrent : 10,
+  );
+  const [maxConcurrentInput, setMaxConcurrentInput] = useState(() =>
+    typeof initialAgentSeed.settingsHit?.maxConcurrent === "number" ? String(initialAgentSeed.settingsHit.maxConcurrent) : "10",
+  );
+  const [settingsLoading, setSettingsLoading] = useState(() => typeof initialAgentSeed.settingsHit?.enabled !== "boolean");
   const [settingsSaving, setSettingsSaving] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [reloadNeeded, setReloadNeeded] = useState(false);
@@ -212,12 +251,16 @@ export function AgentsConfig({
       saveTimerRef.current = null;
     }
     pendingEditRef.current = null;
-    setLoading(true);
+    if (!readCachedSettingsJson(`/api/subagents/profiles?cwd=${encodeURIComponent(cwd)}`)) {
+      setLoading(true);
+    }
     setError(null);
     try {
-      const response = await fetch(`/api/subagents/profiles?cwd=${encodeURIComponent(cwd)}`, { cache: "no-store" });
+      const url = `/api/subagents/profiles?cwd=${encodeURIComponent(cwd)}`;
+      const response = await fetch(url, { cache: "no-store" });
       const data = await response.json() as Partial<SubagentProfilesResponse> & { error?: string };
       if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
+      writeCachedSettingsJson(url, data);
       const next = data.profiles ?? [];
       setProfiles(next);
       const rememberedKey = preferredKey ?? getLastSettingsSelection("agents", cwd);
@@ -257,6 +300,7 @@ export function AgentsConfig({
         if (!response.ok || data.error || typeof data.enabled !== "boolean") {
           throw new Error(data.error ?? `HTTP ${response.status}`);
         }
+        writeCachedSettingsJson("/api/subagents/settings", data);
         setBuiltInEnabled(data.enabled);
         if (typeof data.maxConcurrent === "number") {
           setMaxConcurrent(data.maxConcurrent);
@@ -295,6 +339,7 @@ export function AgentsConfig({
         const response = await fetch(`/api/models?cwd=${encodeURIComponent(cwd)}`, { signal: controller.signal });
         const data = await response.json() as Partial<ModelsData> & { error?: string };
         if (!response.ok || data.error) throw new Error(data.error ?? `HTTP ${response.status}`);
+        writeCachedSettingsJson(`/api/models?cwd=${encodeURIComponent(cwd)}`, data);
         setModelOptions(data.modelList ?? []);
         setModelsError(data.modelError ?? null);
       } catch (cause) {

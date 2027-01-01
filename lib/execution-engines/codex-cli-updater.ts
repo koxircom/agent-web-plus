@@ -1,6 +1,6 @@
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { execFile, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { chmod, lstat, mkdir, rm, symlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
@@ -40,9 +40,35 @@ export interface CodexCliReleaseStatus {
 
 const PROGRESS_KEY = Symbol.for("pi-web.codex-cli-install-progress");
 const CACHE_KEY = Symbol.for("pi-web.codex-cli-latest-cache");
+const LATEST_INFLIGHT_KEY = Symbol.for("pi-web.codex-cli-latest-inflight");
+const BIN_VERSION_CACHE_KEY = Symbol.for("pi-web.codex-cli-bin-version-cache");
 const globals = globalThis as unknown as Record<symbol, unknown>;
 
-const LATEST_CACHE_TTL_MS = 10 * 60_000;
+const LATEST_CACHE_TTL_MS = 30 * 60_000;
+const LATEST_CACHE_SWR_MS = 6 * 60 * 60_000;
+const BIN_VERSION_CACHE_TTL_MS = 10 * 60_000;
+
+interface CodexBinVersionCacheEntry {
+  statKey: string;
+  version: string;
+  expiresAt: number;
+}
+
+function getCodexBinVersionCache(): Map<string, CodexBinVersionCacheEntry> {
+  if (!(globals[BIN_VERSION_CACHE_KEY] instanceof Map)) {
+    globals[BIN_VERSION_CACHE_KEY] = new Map<string, CodexBinVersionCacheEntry>();
+  }
+  return globals[BIN_VERSION_CACHE_KEY] as Map<string, CodexBinVersionCacheEntry>;
+}
+
+export function invalidateCodexCliVersionCache(binaryPath?: string): void {
+  const cache = getCodexBinVersionCache();
+  if (!binaryPath) {
+    cache.clear();
+    return;
+  }
+  cache.delete(binaryPath);
+}
 
 export function getCodexCliInstallProgress(): CodexCliInstallProgress | null {
   return (globals[PROGRESS_KEY] as CodexCliInstallProgress | null) ?? null;
@@ -70,49 +96,91 @@ export function compareSemver(a: string | null, b: string | null): number {
 
 export async function readInstalledCodexCliVersion(binaryPath: string): Promise<string | null> {
   try {
-    if ((binaryPath.includes("/") || binaryPath.includes("\\")) && !existsSync(binaryPath)) {
-      return null;
+    const isPath = binaryPath.includes("/") || binaryPath.includes("\\");
+    let statKey: string | null = null;
+    if (isPath) {
+      if (!existsSync(binaryPath)) return null;
+      try {
+        const st = statSync(binaryPath);
+        statKey = `${st.mtimeMs}:${st.size}`;
+      } catch {
+        statKey = null;
+      }
+    }
+    const cache = getCodexBinVersionCache();
+    const cached = statKey ? cache.get(binaryPath) : undefined;
+    if (cached && statKey && cached.statKey === statKey && cached.expiresAt > Date.now()) {
+      return cached.version;
     }
     const { stdout, stderr } = await execFileAsync(binaryPath, ["--version"], { timeout: 6_000 });
-    return parseCodexCliVersion(String(stdout || stderr || ""));
+    const parsed = parseCodexCliVersion(String(stdout || stderr || ""));
+    if (parsed && statKey) {
+      cache.set(binaryPath, {
+        statKey,
+        version: parsed,
+        expiresAt: Date.now() + BIN_VERSION_CACHE_TTL_MS,
+      });
+    }
+    return parsed;
   } catch {
     return null;
   }
 }
 
-export async function fetchLatestCodexCliVersion(force = false): Promise<{ version: string | null; error?: string }> {
-  const cached = globals[CACHE_KEY] as { at: number; version: string } | undefined;
-  if (!force && cached && Date.now() - cached.at < LATEST_CACHE_TTL_MS) {
-    return { version: cached.version };
-  }
-  try {
-    const res = await fetch(CODEX_NPM_REGISTRY_URL, {
-      headers: { Accept: "application/json" },
-      signal: AbortSignal.timeout(10_000),
-    });
-    if (res.ok) {
-      const data = await res.json() as { version?: unknown };
-      if (typeof data?.version === "string" && data.version.trim()) {
-        const version = data.version.trim();
+async function refreshLatestCodexCliVersion(): Promise<{ version: string | null; error?: string }> {
+  const existing = globals[LATEST_INFLIGHT_KEY] as Promise<{ version: string | null; error?: string }> | undefined;
+  if (existing) return existing;
+  const run = (async (): Promise<{ version: string | null; error?: string }> => {
+    try {
+      const res = await fetch(CODEX_NPM_REGISTRY_URL, {
+        headers: { Accept: "application/json" },
+        signal: AbortSignal.timeout(6_000),
+      });
+      if (res.ok) {
+        const data = await res.json() as { version?: unknown };
+        if (typeof data?.version === "string" && data.version.trim()) {
+          const version = data.version.trim();
+          globals[CACHE_KEY] = { at: Date.now(), version };
+          return { version };
+        }
+      }
+    } catch {
+      // Fall back to npm view which honors local npm proxy settings.
+    }
+    try {
+      const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
+      const { stdout } = await execFileAsync(npmCmd, ["view", CODEX_NPM_PACKAGE, "version"], { timeout: 10_000 });
+      const version = parseCodexCliVersion(String(stdout || ""));
+      if (version) {
         globals[CACHE_KEY] = { at: Date.now(), version };
         return { version };
       }
+      return { version: null, error: "未能解析官方 @openai/codex 最新版本号" };
+    } catch (error) {
+      return { version: null, error: error instanceof Error ? error.message : "查询官方 @openai/codex 版本失败" };
     }
-  } catch {
-    // Fall back to npm view which honors local npm proxy settings.
-  }
-  try {
-    const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
-    const { stdout } = await execFileAsync(npmCmd, ["view", CODEX_NPM_PACKAGE, "version"], { timeout: 15_000 });
-    const version = parseCodexCliVersion(String(stdout || ""));
-    if (version) {
-      globals[CACHE_KEY] = { at: Date.now(), version };
-      return { version };
+  })().finally(() => {
+    if (globals[LATEST_INFLIGHT_KEY] === run) {
+      delete globals[LATEST_INFLIGHT_KEY];
     }
-    return { version: null, error: "未能解析官方 @openai/codex 最新版本号" };
-  } catch (error) {
-    return { version: null, error: error instanceof Error ? error.message : "查询官方 @openai/codex 版本失败" };
+  });
+  globals[LATEST_INFLIGHT_KEY] = run;
+  return run;
+}
+
+export async function fetchLatestCodexCliVersion(force = false): Promise<{ version: string | null; error?: string }> {
+  const cached = globals[CACHE_KEY] as { at: number; version: string } | undefined;
+  if (!force && cached) {
+    const age = Date.now() - cached.at;
+    if (age < LATEST_CACHE_TTL_MS) {
+      return { version: cached.version };
+    }
+    if (age < LATEST_CACHE_SWR_MS) {
+      void refreshLatestCodexCliVersion().catch(() => {});
+      return { version: cached.version };
+    }
   }
+  return refreshLatestCodexCliVersion();
 }
 
 export async function getCodexCliReleaseStatus(options: {
@@ -236,6 +304,7 @@ async function runInstallJob(targetVersion: string | null, agentDir: string): Pr
     }
 
     const effectiveBin = process.platform === "win32" ? binTarget : binLink;
+    invalidateCodexCliVersionCache();
     const verifiedVersion = await readInstalledCodexCliVersion(effectiveBin);
     if (!verifiedVersion) {
       throw new Error("Codex CLI 已下载但无法执行 --version，请检查容器架构兼容性");

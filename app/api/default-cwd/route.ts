@@ -3,9 +3,10 @@ import { readExecutionEngineSettings } from "@/lib/execution-engine-settings";
 import { isNativeCodexPreferred } from "@/lib/execution-engines/codex-native-settings";
 import { NextResponse } from "next/server";
 import { mkdirSync } from "fs";
+import { resolveMemberSafeHomeCwd } from "@/lib/codex-workspace-access";
 import { allowFileRoot } from "@/lib/allowed-roots";
 import { defaultCwdPath } from "@/lib/default-cwd";
-import { getMemberWhitelistRoots, resolveRequestWebUser } from "@/lib/web-users";
+import { getMemberWhitelistRoots, isCwdAllowedForUser, resolveRequestWebUser } from "@/lib/web-users";
 
 // POST /api/default-cwd
 // Creates ~/pi-cwd/<YYYYMMDD> (local date) if it doesn't exist and returns the path.
@@ -21,14 +22,21 @@ export async function POST(req: Request) {
     engine = resolveExecutionEngine(connectionId ? "codex" : params.get("engine"), (await readExecutionEngineSettings()).defaultEngine);
   }
   catch (error) { return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 400 }); }
+  const user = resolveRequestWebUser(req);
   if (engine === "codex" && !(await isNativeCodexPreferred(connectionId))) {
     const projects = await (await import("@/lib/execution-engines/codex-engine")).codexProjects(connectionId);
+    if (user?.role === "member") {
+      const permitted = projects.find((p) => isCwdAllowedForUser(p.cwd, user));
+      if (permitted) return Response.json({ cwd: permitted.cwd });
+      const fallback = resolveMemberSafeHomeCwd(user);
+      if (fallback) return Response.json({ cwd: fallback });
+      return Response.json({ error: "当前账号尚未配置允许的 Codex 工作目录" }, { status: 403 });
+    }
     if (!projects[0]) return Response.json({ error: "Codex 尚未配置工作区" }, { status: 409 });
     return Response.json({ cwd: projects[0].cwd });
   }
   try {
-    const user = resolveRequestWebUser(req);
-    if (user?.defaultCwd) {
+    if (user?.defaultCwd && (user.role !== "member" || isCwdAllowedForUser(user.defaultCwd, user))) {
       return NextResponse.json({ cwd: user.defaultCwd });
     }
     if (user && user.role === "member") {

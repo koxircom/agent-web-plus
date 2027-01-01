@@ -8,7 +8,15 @@ import { ToolSafetyModeMenu } from "../ToolSafetyModeMenu";
 import { useIsNarrowMobile } from "@/hooks/useIsMobile";
 import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
 import { OpenSessionContext } from "../open-session-context";
-import { BranchNavigator, SettingsShortcuts } from "./AppShellDynamicPanels";
+import {
+  BranchNavigator,
+  SettingsShortcuts,
+  preloadBranchNavigator,
+  preloadCheckpointRollbackModal,
+  preloadSwarmPanel,
+  preloadUnifiedTasksPopover,
+} from "./AppShellDynamicPanels";
+import { prefetchSessionCheckpoints } from "@/lib/modal-data-prefetch";
 import { SessionUsageSummary } from "../SessionUsageSummary";
 import type { TerminalTab } from "../terminal-tab-state";
 import type { TopbarOverflowMenuItem } from "./TopbarOverflowMenu";
@@ -391,6 +399,14 @@ export function useAppShellToolbarRenderers(ctx: any) {
         data-tasks-idle={tasksBadgeCount === 0 && !open ? "true" : "false"}
         data-mobile-toolbar-action={mobile ? "tasks" : undefined}
         onClick={(event) => toggleTopPanel("tasks", false, event.currentTarget)}
+        onPointerEnter={() => {
+          void preloadUnifiedTasksPopover().catch(() => {});
+          void preloadSwarmPanel().catch(() => {});
+        }}
+        onFocus={() => {
+          void preloadUnifiedTasksPopover().catch(() => {});
+          void preloadSwarmPanel().catch(() => {});
+        }}
         title={fullLabel}
         aria-label={tasksBadgeCount > 0 ? `${fullLabel} (${tasksBadgeCount})` : fullLabel}
         aria-pressed={open}
@@ -445,6 +461,8 @@ export function useAppShellToolbarRenderers(ctx: any) {
           type="button"
           data-topbar-panel-trigger="branches"
           onClick={(event) => toggleTopPanel("branches", false, event.currentTarget)}
+          onPointerEnter={() => { void preloadBranchNavigator().catch(() => {}); }}
+          onFocus={() => { void preloadBranchNavigator().catch(() => {}); }}
           title={translate("i18n.branches")}
           aria-label={translate("i18n.branches")}
           aria-pressed={activeTopPanel === "branches"}
@@ -586,6 +604,14 @@ export function useAppShellToolbarRenderers(ctx: any) {
         type="button"
         data-topbar-panel-trigger="checkpoints"
         onClick={(event) => openCheckpointModal(null, event.currentTarget)}
+        onPointerEnter={() => {
+          void preloadCheckpointRollbackModal().catch(() => {});
+          void prefetchSessionCheckpoints(selectedSession?.id);
+        }}
+        onFocus={() => {
+          void preloadCheckpointRollbackModal().catch(() => {});
+          void prefetchSessionCheckpoints(selectedSession?.id);
+        }}
         title={fullLabel}
         aria-label={fullLabel}
         aria-pressed={open}

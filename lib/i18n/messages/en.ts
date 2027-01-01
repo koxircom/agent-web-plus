@@ -370,6 +370,7 @@ export const enLocale: LocalePlugin = {
     "sidebar.recentWeek": "Previous 7 days",
     "sidebar.recentEarlier": "Earlier",
     "sidebar.listRecent": "Sort by date",
+    "sidebar.listProjects": "Group by project",
     "sidebar.noSessions": "No sessions found",
     "sidebar.catalogStale": "The list could not be refreshed. Previously loaded sessions are retained.",
     "sidebar.catalogReadFailed": "The session list could not be read. Please try again later.",

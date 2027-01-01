@@ -1,11 +1,14 @@
 "use client";
 
 import { useEffect } from "react";
+import { useI18n } from "@/hooks/useI18n";
 import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
 import { prefetchAccountModalPayload } from "@/lib/modal-open-controllers";
 import { preloadAccountPermissionsModal } from "./app-shell/AppShellDynamicPanels";
 
 export function WebUserFooterBadge({ onOpenUsers }: { onOpenUsers: () => void }) {
+  const { locale } = useI18n();
+  const isEn = locale === "en";
   const capabilities = useWebUserCapabilities();
   const user = capabilities.authEnabled ? capabilities.currentUser : null;
 
@@ -64,7 +67,7 @@ export function WebUserFooterBadge({ onOpenUsers }: { onOpenUsers: () => void })
       </span>
       <span className="sidebar-footer-identity">
         <span className="sidebar-footer-name">{label}</span>
-        <span className="sidebar-footer-role">{isAdmin ? "管理员" : "成员"}</span>
+        <span className="sidebar-footer-role">{isEn ? (isAdmin ? "Admin" : "Member") : (isAdmin ? "管理员" : "成员")}</span>
       </span>
     </button>
   );

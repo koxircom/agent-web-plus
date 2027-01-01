@@ -232,15 +232,15 @@ var require_windows_private_config_store = __commonJS({
       };
       let resolveReady;
       let rejectReady;
-      helper.readyPromise = new Promise((resolve, reject) => {
-        resolveReady = resolve;
+      helper.readyPromise = new Promise((resolve2, reject) => {
+        resolveReady = resolve2;
         rejectReady = reject;
       });
       helper.resolveReady = resolveReady;
       helper.rejectReady = rejectReady;
       let resolveClose;
-      helper.closePromise = new Promise((resolve) => {
-        resolveClose = resolve;
+      helper.closePromise = new Promise((resolve2) => {
+        resolveClose = resolve2;
       });
       helper.resolveClose = resolveClose;
       let spawnError = null;
@@ -338,7 +338,7 @@ var require_windows_private_config_store = __commonJS({
       const payload = JSON.stringify({ ...request, id });
       const timeoutMs = request.command === "begin" ? Math.max(100, (request.timeoutMs || 1) + 500) : HELPER_REQUEST_TIMEOUT_MS;
       let promise;
-      promise = new Promise((resolve, reject) => {
+      promise = new Promise((resolve2, reject) => {
         const timer = setTimeout(() => {
           const failure = context ? contextLossError(context) : storageError("WINDOWS_CONFIG_HELPER_TIMEOUT", "Windows \u79C1\u5BC6\u914D\u7F6E\u8F85\u52A9\u7A0B\u5E8F\u8BF7\u6C42\u8D85\u65F6");
           failPersistentHelper(helper, failure);
@@ -347,7 +347,7 @@ var require_windows_private_config_store = __commonJS({
           transactionId: request.transactionId || null,
           operation: request.operation || request.command,
           context,
-          resolve,
+          resolve: resolve2,
           reject,
           timer
         });
@@ -447,8 +447,8 @@ var require_windows_private_config_store = __commonJS({
         inflight: /* @__PURE__ */ new Set()
       };
       let resolveClose;
-      context.closePromise = new Promise((resolve) => {
-        resolveClose = resolve;
+      context.closePromise = new Promise((resolve2) => {
+        resolveClose = resolve2;
       });
       context.resolveClose = resolveClose;
       manager.current = context;
@@ -970,7 +970,7 @@ var require_agent_state_mutex = __commonJS({
         }
         const remaining = timeoutMs - elapsed;
         const waitTime = Math.min(pollIntervalMs, remaining);
-        await new Promise((resolve) => setTimeout(resolve, waitTime));
+        await new Promise((resolve2) => setTimeout(resolve2, waitTime));
       }
     }
     async function withPrivateConfigLock(agentDir, fn, options = {}) {
@@ -1192,10 +1192,13 @@ import path from "node:path";
 var guardBinDir = resolveUsageGuardBinDir();
 var storagePaths = loadNativeCommonJs(path.join(guardBinDir, "usage-storage-paths.cjs"));
 var ledgerCore = loadNativeCommonJs(path.join(guardBinDir, "usage-ledger-core.js"));
-function readValidLedger(filePath, validate) {
+function statTokenOf(st) {
+  return `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`;
+}
+function parseAndValidateLedger(raw, validate) {
   let value;
   try {
-    value = JSON.parse(readFileSync2(filePath, "utf8"));
+    value = JSON.parse(raw);
   } catch {
     return null;
   }
@@ -1211,7 +1214,7 @@ function defaultNativeLedgerPath(source) {
   return storagePaths.resolveUsagePathsForLedger({ source }).outputFile;
 }
 function runGenerator(source, cwd) {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolve2, reject) => {
     const script = path.join(guardBinDir, "generate-usage-ledger.js");
     const child = spawn(process.execPath, [script, "--source", source], {
       cwd,
@@ -1226,7 +1229,7 @@ function runGenerator(source, cwd) {
       settled = true;
       clearTimeout(timeout);
       if (error) reject(error);
-      else resolve();
+      else resolve2();
     };
     child.stderr?.on("data", (chunk) => {
       if (stderr.length < 4096) stderr += String(chunk).slice(0, 4096 - stderr.length);
@@ -1267,6 +1270,48 @@ function createUsageLedgerService(options = {}) {
   let nextBackgroundAttempt = 0;
   let backgroundFailed = false;
   let lastVerifiedRefresh = 0;
+  const parsedCache = /* @__PURE__ */ new Map();
+  function readValidLedgerWithMtime(filePath) {
+    let st;
+    try {
+      st = statSync(filePath);
+    } catch {
+      parsedCache.delete(filePath);
+      return { ledger: null, mtimeMs: 0 };
+    }
+    const token = statTokenOf(st);
+    const cached = parsedCache.get(filePath);
+    if (st.size >= 65536 && cached && cached.token === token) {
+      return { ledger: cached.ledger, mtimeMs: st.mtimeMs };
+    }
+    let raw;
+    try {
+      raw = readFileSync2(filePath, "utf8");
+    } catch {
+      parsedCache.delete(filePath);
+      return { ledger: null, mtimeMs: 0 };
+    }
+    if (cached && cached.raw !== void 0 && cached.raw === raw) {
+      cached.token = token;
+      cached.mtimeMs = st.mtimeMs;
+      return { ledger: cached.ledger, mtimeMs: st.mtimeMs };
+    }
+    const ledger = parseAndValidateLedger(raw, validate);
+    if (!ledger) {
+      parsedCache.delete(filePath);
+      return { ledger: null, mtimeMs: st.mtimeMs };
+    }
+    parsedCache.set(filePath, {
+      token,
+      mtimeMs: st.mtimeMs,
+      ...st.size < 65536 ? { raw } : {},
+      ledger
+    });
+    return { ledger, mtimeMs: st.mtimeMs };
+  }
+  function readValidLedger(filePath) {
+    return readValidLedgerWithMtime(filePath).ledger;
+  }
   const publicLedgerPath = path.join(cwd, "public", "pi-usage-ledger.json");
   function readCentral() {
     const configured = typeof process.env.PI_USAGE_DATA_DIR === "string" && process.env.PI_USAGE_DATA_DIR.trim().length > 0;
@@ -1276,10 +1321,10 @@ function createUsageLedgerService(options = {}) {
       globalLedgerPath = storage.enabled ? storage.globalLedgerFile || null : null;
     }
     if (globalLedgerPath) {
-      const globalLedger = readValidLedger(globalLedgerPath, validate);
+      const globalLedger = readValidLedger(globalLedgerPath);
       if (globalLedger) return { ledger: globalLedger, mode: "legacy-central" };
     }
-    const publicLedger = readValidLedger(publicLedgerPath, validate);
+    const publicLedger = readValidLedger(publicLedgerPath);
     if (publicLedger) return { ledger: publicLedger, mode: "legacy-central" };
     if (configured) {
       throw modeError("Configured central usage ledger is missing or invalid", "legacy-central");
@@ -1289,6 +1334,7 @@ function createUsageLedgerService(options = {}) {
   async function runSingleflight(source) {
     if (!generation) {
       generation = generate(source, cwd).finally(() => {
+        parsedCache.delete(resolveNativePath(source));
         generation = null;
       });
     }
@@ -1296,19 +1342,14 @@ function createUsageLedgerService(options = {}) {
   }
   async function readNative() {
     const nativeLedgerPath = resolveNativePath(nativeSource);
-    const existing = readValidLedger(nativeLedgerPath, validate);
+    const { ledger: existing, mtimeMs } = readValidLedgerWithMtime(nativeLedgerPath);
     if (existing) {
-      let stale = false;
-      try {
-        stale = now() - Math.max(statSync(nativeLedgerPath).mtimeMs, lastVerifiedRefresh) >= refreshIntervalMs;
-      } catch {
-        stale = true;
-      }
+      const stale = mtimeMs <= 0 || now() - Math.max(mtimeMs, lastVerifiedRefresh) >= refreshIntervalMs;
       if (stale && !generation && now() >= nextBackgroundAttempt) {
         nextBackgroundAttempt = now() + refreshIntervalMs;
         backgroundFailed = false;
         void runSingleflight(nativeSource).then(() => {
-          if (!readValidLedger(nativeLedgerPath, validate)) throw new Error("Usage ledger refresh produced an invalid snapshot");
+          if (!readValidLedger(nativeLedgerPath)) throw new Error("Usage ledger refresh produced an invalid snapshot");
           lastVerifiedRefresh = now();
         }).catch(() => {
           backgroundFailed = true;
@@ -1319,7 +1360,7 @@ function createUsageLedgerService(options = {}) {
       return { ledger: existing, mode: "native-local", ...refreshStatus ? { refreshStatus } : {} };
     }
     await runSingleflight(nativeSource);
-    const generated = readValidLedger(nativeLedgerPath, validate);
+    const generated = readValidLedger(nativeLedgerPath);
     if (!generated) throw modeError("Native usage ledger generation produced no valid snapshot", "native-local");
     return { ledger: generated, mode: "native-local" };
   }
@@ -1332,7 +1373,7 @@ function createUsageLedgerService(options = {}) {
     const central = readCentral();
     if (central) return central;
     await runSingleflight(nativeSource);
-    const generated = readValidLedger(resolveNativePath(nativeSource), validate);
+    const generated = readValidLedger(resolveNativePath(nativeSource));
     if (!generated) throw modeError("Native usage ledger generation produced no valid snapshot", "native-local");
     backgroundFailed = false;
     lastVerifiedRefresh = now();
@@ -1401,19 +1442,162 @@ async function readUsageByEngine(operation, _readCodex, _refreshCodex = false) {
 // lib/usage-pricing.ts
 import fs3 from "node:fs";
 import path6 from "node:path";
-import { getAgentDir as getAgentDir4 } from "@earendil-works/pi-coding-agent";
+import { getAgentDir as getAgentDir4, ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 // lib/model-runtime.ts
 import {
   createAgentSessionServices,
   getAgentDir as getAgentDir2,
-  SettingsManager
+  SettingsManager as SettingsManager2
 } from "@earendil-works/pi-coding-agent";
-var MODEL_RUNTIME_CACHE_TTL_MS = 10 * 60 * 1e3;
-var MODEL_RUNTIME_SWR_WINDOW_MS = 30 * 60 * 1e3;
+
+// lib/extension-cache-warmer.ts
+import { existsSync as existsSync2, readdirSync, realpathSync } from "node:fs";
+import { dirname as dirname2, join as join2, resolve } from "node:path";
+import { performance as performance2 } from "node:perf_hooks";
+import { pathToFileURL } from "node:url";
+import {
+  DefaultPackageManager,
+  SettingsManager,
+  getPackageDir
+} from "@earendil-works/pi-coding-agent";
+var WARMER_STATE_KEY = /* @__PURE__ */ Symbol.for("pi-web.extensionCacheWarmerState.v2");
+function getWarmerState() {
+  const bag = globalThis;
+  if (!bag[WARMER_STATE_KEY]) {
+    bag[WARMER_STATE_KEY] = {
+      queue: Promise.resolve(),
+      lastWarmedCwd: null,
+      preTranspiledDirs: /* @__PURE__ */ new Set(),
+      loaderPromise: null
+    };
+  }
+  return bag[WARMER_STATE_KEY];
+}
+function yieldEventLoop(ms = 35) {
+  return new Promise((resolveTick) => {
+    setTimeout(resolveTick, ms);
+  });
+}
+function isTestRuntime() {
+  return process.env.NODE_ENV === "test" || Boolean(process.env.NODE_TEST_CONTEXT) || process.argv.includes("--test") || process.execArgv.some((arg) => arg === "--test" || arg.startsWith("--test="));
+}
+async function resolveSdkExtensionLoader() {
+  const state = getWarmerState();
+  if (!state.loaderPromise) {
+    state.loaderPromise = (async () => {
+      try {
+        if (process.env.PI_PACKAGE_DIR) return null;
+        const pkgDir = realpathSync(getPackageDir());
+        const loaderUrl = pathToFileURL(join2(pkgDir, "dist/core/extensions/loader.js")).href;
+        const mod = await import(
+          /* webpackIgnore: true */
+          loaderUrl
+        );
+        if (typeof mod.loadExtensionsCached !== "function") return null;
+        return {
+          loadExtensionsCached: mod.loadExtensionsCached,
+          ...typeof mod.loadExtensions === "function" ? { loadExtensions: mod.loadExtensions } : {}
+        };
+      } catch {
+        return null;
+      }
+    })();
+  }
+  return state.loaderPromise;
+}
+async function prewarmExtensionSubmodules(extPath, cwd, loadExtensions, preTranspiledDirs) {
+  if (!loadExtensions || !extPath.endsWith(".ts")) return;
+  const libDir = join2(dirname2(extPath), "lib");
+  if (preTranspiledDirs.has(libDir) || !existsSync2(libDir)) return;
+  preTranspiledDirs.add(libDir);
+  let subFiles;
+  try {
+    subFiles = readdirSync(libDir).filter((name) => name.endsWith(".ts") && !name.endsWith(".d.ts")).sort().map((name) => join2(libDir, name));
+  } catch {
+    return;
+  }
+  if (subFiles.length < 6) return;
+  for (const subFile of subFiles) {
+    const t0 = performance2.now();
+    await loadExtensions([subFile], cwd).catch(() => {
+    });
+    if (performance2.now() - t0 >= 10) {
+      await yieldEventLoop(28);
+    }
+  }
+  await yieldEventLoop(35);
+}
+async function warmCwdExtensionsOneByOne(cwd, agentDir) {
+  const state = getWarmerState();
+  const resolvedCwd = resolve(cwd);
+  if (state.lastWarmedCwd === resolvedCwd) return;
+  const loader = await resolveSdkExtensionLoader();
+  if (!loader) return;
+  const { loadExtensionsCached, loadExtensions } = loader;
+  try {
+    const pm = new DefaultPackageManager({
+      cwd,
+      agentDir,
+      settingsManager: SettingsManager.create(cwd, agentDir)
+    });
+    const resolved = await pm.resolve(async () => "skip");
+    const enabledPaths = resolved.extensions.filter((ext) => ext.enabled && !ext.path.startsWith("builtin:")).map((ext) => ext.path);
+    await yieldEventLoop(25);
+    for (const extPath of enabledPaths) {
+      await prewarmExtensionSubmodules(extPath, cwd, loadExtensions, state.preTranspiledDirs);
+      const startedAt = performance2.now();
+      await loadExtensionsCached([extPath], cwd);
+      if (performance2.now() - startedAt >= 12) {
+        await yieldEventLoop(35);
+      }
+    }
+    state.lastWarmedCwd = resolvedCwd;
+    await yieldEventLoop(30);
+  } catch {
+  }
+}
+async function withYieldingExtensionServices(cwd, agentDir, options, run) {
+  if (options.skip || isTestRuntime()) {
+    return run();
+  }
+  const state = getWarmerState();
+  let release;
+  const prev = state.queue;
+  state.queue = new Promise((resolveQueue) => {
+    release = resolveQueue;
+  });
+  await prev.catch(() => {
+  });
+  try {
+    await warmCwdExtensionsOneByOne(cwd, agentDir);
+    return await run();
+  } finally {
+    release();
+  }
+}
+
+// lib/model-runtime.ts
+var MODEL_RUNTIME_CACHE_TTL_MS = 24 * 60 * 60 * 1e3;
+var MODEL_RUNTIME_SWR_WINDOW_MS = 24 * 60 * 60 * 1e3;
 async function createModelRuntimeWithExtensions() {
   const agentDir = getAgentDir2();
-  const services = await createAgentSessionServices({ cwd: agentDir, agentDir });
+  const services = await withYieldingExtensionServices(
+    agentDir,
+    agentDir,
+    {},
+    () => createAgentSessionServices({
+      cwd: agentDir,
+      agentDir,
+      resourceLoaderOptions: {
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        noContextFiles: true,
+        disabledBuiltinExtensions: ["mcp"]
+      }
+    })
+  );
   return services.modelRuntime;
 }
 
@@ -1515,7 +1699,7 @@ import path5 from "node:path";
 import { getAgentDir as getAgentDir3 } from "@earendil-works/pi-coding-agent";
 
 // lib/builtin-model-pricing.ts
-import { existsSync as existsSync2, readdirSync, readFileSync as readFileSync3 } from "node:fs";
+import { existsSync as existsSync3, readdirSync as readdirSync2, readFileSync as readFileSync3 } from "node:fs";
 import path3 from "node:path";
 import { fileURLToPath as fileURLToPath2 } from "node:url";
 var SUFFIX_RE = /-(?:xhigh|minimal|thinking|medium|high|low|max|fast)$/i;
@@ -1561,7 +1745,7 @@ function resolveBuiltinDataDir() {
     try {
       const entry = fileURLToPath2(metaResolve("@earendil-works/pi-ai"));
       const candidate = path3.join(path3.dirname(entry), "providers", "data");
-      if (existsSync2(candidate)) return candidate;
+      if (existsSync3(candidate)) return candidate;
     } catch {
     }
   }
@@ -1570,7 +1754,7 @@ function resolveBuiltinDataDir() {
     let cur = startDir;
     for (let i = 0; i < 8; i += 1) {
       const candidate = path3.join(cur, "node_modules", "@earendil-works", "pi-ai", "dist", "providers", "data");
-      if (existsSync2(candidate)) return candidate;
+      if (existsSync3(candidate)) return candidate;
       const parent = path3.dirname(cur);
       if (parent === cur) break;
       cur = parent;
@@ -1582,7 +1766,7 @@ function loadBuiltinModelCatalog() {
   if (cachedCatalog) return cachedCatalog;
   const records = [];
   const dataDir = resolveBuiltinDataDir();
-  for (const fileName of readdirSync(dataDir).filter((n) => n.endsWith(".json")).sort()) {
+  for (const fileName of readdirSync2(dataDir).filter((n) => n.endsWith(".json")).sort()) {
     try {
       const parsed = JSON.parse(readFileSync3(path3.join(dataDir, fileName), "utf8"));
       for (const apiModels of Object.values(parsed)) {
@@ -2554,7 +2738,7 @@ var UsagePricingManager = class {
     this.lastRefreshError = null;
     this.initOrSyncPromise = null;
     this.now = options.now ?? (() => Date.now());
-    this.runtimeFactory = options.runtimeFactory ?? createModelRuntimeWithExtensions;
+    this.runtimeFactory = options.runtimeFactory ?? (() => ModelRuntime.create({ refreshOnCreate: false }));
     this.refreshFn = options.refreshFn ?? shareModelCatalogRefresh;
     this.modelsJsonPath = options.modelsJsonPath;
     this.modelsStorePath = options.modelsStorePath;
@@ -2837,12 +3021,12 @@ function enrichAcpUsageWithCost(usage, modelId) {
 
 // lib/execution-engines/acp-session-journal.ts
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join as join2 } from "node:path";
+import { join as join3 } from "node:path";
 import { getAgentDir as getAgentDir5 } from "@earendil-works/pi-coding-agent";
 var MAX_JOURNAL_IMAGE_BYTES = 20 * 1024 * 1024;
 var MAX_CACHED_MESSAGES_JSON_BYTES = 24 * 1024 * 1024;
 function resolveJournalDir() {
-  return join2(getAgentDir5(), "acp-journals");
+  return join3(getAgentDir5(), "acp-journals");
 }
 function isValidImage(img) {
   if (!img || typeof img !== "object") return false;
@@ -2902,7 +3086,7 @@ async function readAllAcpSessionJournals() {
   for (const name of entries) {
     if (!name.endsWith(".json")) continue;
     try {
-      const raw = await readFile(join2(resolveJournalDir(), name), "utf8");
+      const raw = await readFile(join3(resolveJournalDir(), name), "utf8");
       const parsed = normalizeJournal(name.slice(0, -5), JSON.parse(raw));
       if (parsed) out.set(parsed.rawSessionId, parsed);
     } catch {
@@ -3001,46 +3185,149 @@ async function readAcpUsageSnapshot() {
 // lib/usage-ledger-worker-entry.ts
 if (!parentPort) throw new Error("Usage ledger worker requires a parent port");
 var port = parentPort;
-var queue = Promise.resolve();
-port.on("message", (message) => {
-  if (!message || !Number.isSafeInteger(message.id) || typeof message.refresh !== "boolean") return;
-  queue = queue.then(async () => {
-    let mode = process.env.PI_USAGE_DATA_DIR?.trim() ? "legacy-central" : "native-local";
-    try {
-      const result = await readUsageByEngine(message.refresh ? refreshUsageLedger : getUsageLedger, void 0, message.refresh);
-      mode = result.mode;
-      let pricing;
-      try {
-        pricing = await getUsagePricing();
-      } catch {
-        console.warn("[usage-ledger] Pricing snapshot unavailable");
+var ENCODED_RESPONSE_TTL_MS = 5e3;
+var ACP_SNAPSHOT_TTL_MS = 5e3;
+var TIMELINE_RETENTION_DAYS = 3;
+var cachedEncoded = null;
+var cachedAcpSnapshot = null;
+var getFlight = null;
+var refreshFlight = null;
+function beijingCutoffDay(nowMs) {
+  return new Date(nowMs - TIMELINE_RETENTION_DAYS * 864e5 + 8 * 36e5).toISOString().slice(0, 10);
+}
+function stripHistoricalBucketTimelines(ledger, cutoffDay) {
+  if (!Array.isArray(ledger.buckets) || ledger.buckets.length === 0) return ledger;
+  let strippedAny = false;
+  const nextBuckets = ledger.buckets.map((rawBucket) => {
+    if (!rawBucket || typeof rawBucket !== "object") return rawBucket;
+    const b = rawBucket;
+    if (Array.isArray(b.timeline) && typeof b.day === "string" && b.day !== "unknown" && /^\d{4}-\d{2}-\d{2}$/.test(b.day) && b.day < cutoffDay) {
+      strippedAny = true;
+      const copy = { ...b };
+      delete copy.timeline;
+      return copy;
+    }
+    return rawBucket;
+  });
+  return strippedAny ? { ...ledger, buckets: nextBuckets } : ledger;
+}
+async function readCachedAcpUsage() {
+  const now = Date.now();
+  if (cachedAcpSnapshot && cachedAcpSnapshot.expiresAt > now) {
+    return cachedAcpSnapshot.value;
+  }
+  try {
+    const value = await readAcpUsageSnapshot();
+    cachedAcpSnapshot = { value, expiresAt: Date.now() + ACP_SNAPSHOT_TTL_MS };
+    return value;
+  } catch {
+    console.warn("[usage-ledger] ACP usage snapshot unavailable");
+    return cachedAcpSnapshot?.value;
+  }
+}
+async function buildEncodedResponse(refresh) {
+  let mode = process.env.PI_USAGE_DATA_DIR?.trim() ? "legacy-central" : "native-local";
+  try {
+    const now = Date.now();
+    const cutoffDay = beijingCutoffDay(now);
+    if (!refresh) {
+      const quickSource = await getUsageLedger();
+      mode = quickSource.mode;
+      if (cachedEncoded && cachedEncoded.expiresAt > now && cachedEncoded.sourceLedger === quickSource.ledger && cachedEncoded.mode === quickSource.mode && cachedEncoded.refreshStatus === quickSource.refreshStatus && cachedEncoded.cutoffDay === cutoffDay) {
+        return { mode, bytes: cachedEncoded.bytes, status: 200 };
       }
-      let acpUsage;
-      try {
-        acpUsage = await readAcpUsageSnapshot();
-      } catch {
-        console.warn("[usage-ledger] ACP usage snapshot unavailable");
-      }
-      const existingEngineStatus = result.ledger.engineStatus && typeof result.ledger.engineStatus === "object" && !Array.isArray(result.ledger.engineStatus) ? result.ledger.engineStatus : {};
-      const payload = {
-        ...result.ledger,
-        ...pricing ? { pricing } : {},
-        ...acpUsage ? {
-          acpUsage,
+      const slimSource = {
+        ...quickSource,
+        ledger: stripHistoricalBucketTimelines(quickSource.ledger, cutoffDay)
+      };
+      const [combined2, pricing2, acpUsage2] = await Promise.all([
+        readUsageByEngine(async () => slimSource, void 0, false),
+        getUsagePricing().catch(() => {
+          console.warn("[usage-ledger] Pricing snapshot unavailable");
+          return void 0;
+        }),
+        readCachedAcpUsage()
+      ]);
+      mode = combined2.mode;
+      const existingEngineStatus2 = combined2.ledger.engineStatus && typeof combined2.ledger.engineStatus === "object" && !Array.isArray(combined2.ledger.engineStatus) ? combined2.ledger.engineStatus : {};
+      const payload2 = {
+        ...combined2.ledger,
+        ...pricing2 ? { pricing: pricing2 } : {},
+        ...acpUsage2 ? {
+          acpUsage: acpUsage2,
           engineStatus: {
-            ...existingEngineStatus,
-            acp: acpUsage.status
+            ...existingEngineStatus2,
+            acp: acpUsage2.status
           }
         } : {}
       };
-      const body = new TextEncoder().encode(JSON.stringify(payload));
-      port.postMessage({ id: message.id, mode, body, status: 200 }, [body.buffer]);
-    } catch (error) {
-      const markedMode = error?.mode;
-      if (markedMode === "legacy-central" || markedMode === "native-local") mode = markedMode;
-      console.warn("[usage-ledger] Snapshot computation failed");
-      const body = new TextEncoder().encode(JSON.stringify({ error: "\u672A\u80FD\u83B7\u53D6\u5230\u6709\u6548\u7684\u8D26\u672C\u5FEB\u7167\u6570\u636E" }));
-      port.postMessage({ id: message.id, mode, body, status: 503 }, [body.buffer]);
+      const bytes2 = new TextEncoder().encode(JSON.stringify(payload2));
+      cachedEncoded = {
+        sourceLedger: quickSource.ledger,
+        mode: quickSource.mode,
+        refreshStatus: quickSource.refreshStatus,
+        cutoffDay,
+        expiresAt: Date.now() + ENCODED_RESPONSE_TTL_MS,
+        bytes: bytes2
+      };
+      return { mode, bytes: bytes2, status: 200 };
     }
+    cachedEncoded = null;
+    cachedAcpSnapshot = null;
+    const freshSource = await refreshUsageLedger();
+    mode = freshSource.mode;
+    const slimFresh = {
+      ...freshSource,
+      ledger: stripHistoricalBucketTimelines(freshSource.ledger, cutoffDay)
+    };
+    const [combined, pricing, acpUsage] = await Promise.all([
+      readUsageByEngine(async () => slimFresh, void 0, true),
+      getUsagePricing().catch(() => {
+        console.warn("[usage-ledger] Pricing snapshot unavailable");
+        return void 0;
+      }),
+      readCachedAcpUsage()
+    ]);
+    mode = combined.mode;
+    const existingEngineStatus = combined.ledger.engineStatus && typeof combined.ledger.engineStatus === "object" && !Array.isArray(combined.ledger.engineStatus) ? combined.ledger.engineStatus : {};
+    const payload = {
+      ...combined.ledger,
+      ...pricing ? { pricing } : {},
+      ...acpUsage ? {
+        acpUsage,
+        engineStatus: {
+          ...existingEngineStatus,
+          acp: acpUsage.status
+        }
+      } : {}
+    };
+    const bytes = new TextEncoder().encode(JSON.stringify(payload));
+    cachedEncoded = {
+      sourceLedger: freshSource.ledger,
+      mode: freshSource.mode,
+      refreshStatus: freshSource.refreshStatus,
+      cutoffDay,
+      expiresAt: Date.now() + ENCODED_RESPONSE_TTL_MS,
+      bytes
+    };
+    return { mode, bytes, status: 200 };
+  } catch (error) {
+    const markedMode = error?.mode;
+    if (markedMode === "legacy-central" || markedMode === "native-local") mode = markedMode;
+    console.warn("[usage-ledger] Snapshot computation failed:", error instanceof Error ? error.message : String(error));
+    const bytes = new TextEncoder().encode(JSON.stringify({ error: "\u672A\u80FD\u83B7\u53D6\u5230\u6709\u6548\u7684\u8D26\u672C\u5FEB\u7167\u6570\u636E" }));
+    return { mode, bytes, status: 503 };
+  }
+}
+port.on("message", (message) => {
+  if (!message || !Number.isSafeInteger(message.id) || typeof message.refresh !== "boolean") return;
+  const run = message.refresh ? refreshFlight ??= buildEncodedResponse(true).finally(() => {
+    refreshFlight = null;
+  }) : getFlight ??= buildEncodedResponse(false).finally(() => {
+    getFlight = null;
+  });
+  void run.then(({ mode, bytes, status }) => {
+    const transferCopy = bytes.slice();
+    port.postMessage({ id: message.id, mode, body: transferCopy, status }, [transferCopy.buffer]);
   });
 });

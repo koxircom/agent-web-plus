@@ -190,6 +190,9 @@ export async function GET(req: NextRequest) {
     if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
     const connectionId = resolveCodexWorkspaceConnectionId(sessionId, rawConnectionId);
     if (await shouldUseCodexWorkspace(sessionId, requestedEngine, connectionId)) {
+      const { authorizeCodexOrRemoteWorkspaceRequest } = await import("@/lib/codex-workspace-access");
+      const denied = await authorizeCodexOrRemoteWorkspaceRequest(req, { targetPaths: [cwd], sessionId });
+      if (denied) return denied;
       const target = await resolveCodexWorkspaceTarget(cwd, connectionId, sessionId);
       const identity = connectionId ? await codexBridgeConnectionIdentity(connectionId) : await codexConnectionIdentity();
       const cacheKey = `codex:${connectionId || "legacy"}:${identity}:${target.project.key}:${target.fullPath}`;

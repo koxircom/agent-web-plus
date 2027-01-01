@@ -2,6 +2,7 @@
 
 import React, { useState, useCallback, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
+import { useI18n } from "@/hooks/useI18n";
 import composerModeIcons from "../../lib/composer-mode-icons.json";
 import {
   executeComposerGoalAction,
@@ -306,6 +307,39 @@ export function NativeComposerModeControls({ sessionId, draftKey, onModeChange, 
 
   useEffect(() => () => onGoalVisibilityChange?.(false), [onGoalVisibilityChange]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === "function") {
+      const id = win.requestIdleCallback(() => {
+        void import("../NativeComposerAddMenu").catch(() => {});
+      }, { timeout: 2200 });
+      return () => { win.cancelIdleCallback?.(id); };
+    }
+    const timer = window.setTimeout(() => {
+      void import("../NativeComposerAddMenu").catch(() => {});
+    }, 2200);
+    return () => { window.clearTimeout(timer); };
+  }, []);
+
+  useEffect(() => {
+    if (!addMenuOpen || typeof window === "undefined") return;
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeAddMenu(true);
+    };
+    window.addEventListener("keydown", onEscape, true);
+    return () => window.removeEventListener("keydown", onEscape, true);
+  }, [addMenuOpen, closeAddMenu]);
+
+  const { locale } = useI18n();
+  const isEnLocale = locale === "en";
+
   return (
     <>
       {goalHost && goalSummary ? createPortal(goalSummary, goalHost) : null}
@@ -313,10 +347,10 @@ export function NativeComposerModeControls({ sessionId, draftKey, onModeChange, 
         ref={addButtonRef}
         type="button"
         className={`chat-composer-add-btn pi-enh-composer-add-btn${addMenuOpen ? " active" : ""}`}
-        aria-label="打开附件与模式菜单"
+        aria-label={isEnLocale ? "Open attachments and mode menu" : "打开附件与模式菜单"}
         aria-haspopup="menu"
         aria-expanded={addMenuOpen}
-        title="添加附件或切换模式"
+        title={isEnLocale ? "Add attachments or switch mode" : "添加附件或切换模式"}
         onPointerEnter={() => { void import("../NativeComposerAddMenu"); }}
         onFocus={() => { void import("../NativeComposerAddMenu"); }}
         onClick={() => setAddMenuOpen(open => !open)}

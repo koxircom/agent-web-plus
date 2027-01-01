@@ -103,7 +103,7 @@ const awaitClockHelpers = await jiti.import("../lib/native-task-clock.ts");
 const ref = (current) => ({ current });
 const noop = () => {};
 function hookHarness() {
-  const state = { messages: [], activeToolResults: new Map(), phase: null, retryInfo: null, dialogs: [], custom: [], restores: [], commands: [], reconciles: [], settlements: [], closes: 0, noticeActions: [] };
+  const state = { messages: [], activeToolResults: new Map(), phase: null, retryInfo: null, dialogs: [], custom: [], restores: [], commands: [], reconciles: [], runtimeChecks: [], settlements: [], closes: 0, noticeActions: [] };
   const setter = (key) => (value) => { state[key] = typeof value === "function" ? value(state[key]) : value; };
   const scope = {
     ...queueHelpers, ...promptRecovery, matchesClientPromptAttempt, getPendingPromptSubmissions: () => [], executionEngine: "pi", sessionIdRef: ref("session"), session: { id: "session" },
@@ -132,6 +132,7 @@ function hookHarness() {
     closeEvents: () => { state.closes++; },
     restoreSubmission: (...args) => state.restores.push(args),
     reconcileAgentState: async (...args) => { state.reconciles.push(args); },
+    settleAfterRuntimeCheck: async (...args) => { state.runtimeChecks.push(args); },
     waitForPromptSettlement: async (...args) => { state.settlements.push(args); },
     sendAgentCommand: async (...args) => { state.commands.push(args); },
     isBlockingExtensionUiRequest: () => true, onAttentionNeeded: noop,
@@ -2025,7 +2026,8 @@ test("an uncorrelated Pi settled event verifies runtime before closing the curre
   scope.setIsCompacting = noop;
   scope.handleAgentEvent({ type: "agent_settled" });
   assert.equal(scope.agentRunningRef.current, true);
-  assert.deepEqual(state.reconciles, [["session"]]);
+  assert.deepEqual(state.runtimeChecks, [["session", scope.promptRunIdRef.current]]);
+  assert.deepEqual(state.reconciles, [], "the runtime snapshot replaces the slow full state read");
 });
 
 test("Pi prompt completion does not end a newer task without an idle runtime check", () => {
@@ -2040,5 +2042,18 @@ test("Pi prompt completion does not end a newer task without an idle runtime che
   scope.notifyPromptStage = noop;
   scope.handleAgentEvent({ type: "prompt_done" });
   assert.equal(scope.agentRunningRef.current, true);
+  assert.deepEqual(state.runtimeChecks, [["session", scope.promptRunIdRef.current]]);
+  assert.deepEqual(state.reconciles, []);
+});
+
+test("a Pi terminal event falls back to the full state check without the runtime snapshot", () => {
+  const { scope, state } = hookHarness();
+  scope.executionEngine = "pi";
+  scope.agentRunningRef.current = true;
+  scope.sdkAgentActiveRef.current = true;
+  scope.isStreamingPromptDispatchingForSession = () => false;
+  scope.settleAfterRuntimeCheck = undefined;
+  scope.handleAgentEvent({ type: "agent_settled" });
+  assert.deepEqual(state.runtimeChecks, []);
   assert.deepEqual(state.reconciles, [["session"]]);
 });

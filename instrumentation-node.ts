@@ -11,15 +11,23 @@ import { getAgentDirSafe, startLockHandoffDispatcher, stopLockHandoffDispatcher 
 import { startCollaborationDispatcher, stopCollaborationDispatcher } from "@/lib/collaboration-runtime";
 import { disposeAllAcpRuntimes } from "@/lib/execution-engines/acp-engine";
 import { startWorkgroupReportDispatcher, stopWorkgroupReportDispatchers } from "@/lib/workgroup-report-extension";
-import { startRuntimeTelemetry, stopRuntimeTelemetry } from "@/lib/runtime-telemetry";
+import {
+  resetRuntimeTelemetryWindowIfNoStalls,
+  startRuntimeTelemetry,
+  stopRuntimeTelemetry,
+} from "@/lib/runtime-telemetry";
+import { warmExtensionCacheForCwd } from "@/lib/extension-cache-warmer";
 import { startUsageLimitRecoveryWorker, stopUsageLimitRecoveryWorker } from "@/lib/usage-limit-recovery";
 import { startIdleCompactionService, stopIdleCompactionService } from "@/lib/idle-compaction";
 import { getSwarmOrchestrator } from "@/lib/swarm-orchestrator";
 import { warmAuthProvidersCache } from "@/lib/auth-providers-cache";
 import { hasWarmNativeCodexCaches, warmNativeCodexDiscoveryCaches } from "@/lib/execution-engines/codex-native-engine";
+import { getLspToolchainStatus } from "@/lib/lsp-toolchain";
 import { getCachedModelsCwds } from "@/lib/models-cache";
 import { warmPiModelsForCwds } from "@/lib/pi-models-loader";
+import { warmSkillsForCwds } from "@/lib/skills-service";
 import { startSessionSearchIndexWarmup } from "@/lib/session-search-index-warmup";
+import { readUsageLedgerResponse } from "@/lib/usage-ledger-worker";
 import { listAllSessions, listSessionSummaries } from "@/lib/session-reader";
 import { findPromptDeliveryHashesWithAcceptedQueue, recoverInterruptedPiPromptsOnBoot } from "@/lib/prompt-delivery";
 import { getRpcSession } from "@/lib/rpc-manager";
@@ -134,14 +142,14 @@ export function registerNodeInstrumentation(): void {
     runSwarmAutoResume();
   }
 
-  // Non-blocking background warmup for ModelRuntime + /api/auth/providers after boot.
-  const authWarmTimer = setTimeout(() => {
-    void warmAuthProvidersCache().catch(() => {});
-  }, 1500);
-  authWarmTimer.unref();
+  const yieldToEventLoop = (ms = 60) => new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
 
-  // Non-blocking in-memory warmup & keep-warm for Pi /api/models and Native Codex
-  // discovery/session caches so cold switches render in <300ms with zero disk writes.
+  // Non-blocking in-memory warmup & keep-warm for AuthProviders, Pi /api/models,
+  // Skills, LSP, Native Codex discovery, SessionSearchIndex, and UsageLedger.
+  // Executed strictly sequentially on cold boot with generous event-loop yields
+  // so NAS I/O bursts never overlap or trigger >2000ms event-loop stalls.
   let catalogWarmInFlight = false;
   const runCatalogWarmup = async (reason: "boot" | "keepwarm") => {
     if (catalogWarmInFlight || process.env.NODE_ENV === "test" || process.env.PI_WEB_CATALOG_WARMUP_DISABLED === "1") {
@@ -149,6 +157,10 @@ export function registerNodeInstrumentation(): void {
     }
     catalogWarmInFlight = true;
     try {
+      if (reason === "boot") {
+        await warmAuthProvidersCache().catch(() => {});
+        await yieldToEventLoop(180);
+      }
       const defaultWarmRoots = (process.env.PI_WEB_WARMUP_CWDS || "/workspace/work,/workspace/odoo")
         .split(",")
         .map((item) => item.trim())
@@ -162,6 +174,7 @@ export function registerNodeInstrumentation(): void {
             if (recentSessionCwds.length >= 4) break;
           }
         }
+        await yieldToEventLoop(80);
       }
       const candidateCwds: string[] = [
         ...getCachedModelsCwds(),
@@ -170,13 +183,38 @@ export function registerNodeInstrumentation(): void {
         process.cwd(),
       ];
       await warmPiModelsForCwds(candidateCwds, 4);
+      await yieldToEventLoop(120);
+      await warmSkillsForCwds(candidateCwds, 4);
+      await yieldToEventLoop(120);
+      if (reason === "boot") {
+        try {
+          getLspToolchainStatus();
+        } catch {
+          // Best-effort LSP binary version cache warmup.
+        }
+        await yieldToEventLoop(80);
+      }
+      const preferredCwd = recentSessionCwds.find((dir) => existsSync(dir))
+        || defaultWarmRoots.find((dir) => existsSync(dir))
+        || process.cwd();
       if (reason === "boot" || !hasWarmNativeCodexCaches()) {
-        const preferredCwd = recentSessionCwds.find((dir) => existsSync(dir))
-          || defaultWarmRoots.find((dir) => existsSync(dir))
-          || process.cwd();
         await warmNativeCodexDiscoveryCaches(preferredCwd).catch((err) => {
           console.warn("[pi-web] Codex catalog warmup skipped:", err instanceof Error ? err.message : "unavailable");
         });
+      }
+      if (reason === "boot") {
+        await yieldToEventLoop(180);
+        try {
+          startSessionSearchIndexWarmup({ source: "startup", listSessions: () => listAllSessions() });
+        } catch (error) {
+          console.error("[pi-web] session search index warmup unavailable:", error instanceof Error ? error.message : String(error));
+        }
+        await yieldToEventLoop(180);
+        await readUsageLedgerResponse(false).catch(() => {});
+        await yieldToEventLoop(120);
+        await warmExtensionCacheForCwd(preferredCwd, getAgentDirSafe()).catch(() => {});
+        await yieldToEventLoop(60);
+        resetRuntimeTelemetryWindowIfNoStalls();
       }
     } catch (err) {
       console.warn("[pi-web] catalog warmup failed:", err instanceof Error ? err.message : "unexpected error");
@@ -187,24 +225,17 @@ export function registerNodeInstrumentation(): void {
 
   const catalogWarmTimer = setTimeout(() => {
     void runCatalogWarmup("boot");
-  }, 2200);
+  }, 2500);
   catalogWarmTimer.unref();
 
   const catalogKeepWarmInterval = setInterval(() => {
     void runCatalogWarmup("keepwarm");
+    if (process.env.NODE_ENV !== "test" && process.env.PI_WEB_CATALOG_WARMUP_DISABLED !== "1") {
+      void warmAuthProvidersCache().catch(() => {});
+      void readUsageLedgerResponse(false).catch(() => {});
+    }
   }, 210_000);
   catalogKeepWarmInterval.unref();
-
-  // Non-blocking background warmup for the persistent session-search index.
-  // Disabled in test runtimes and via PI_WEB_SESSION_SEARCH_INDEX_WARMUP_DISABLED=1.
-  const sessionSearchIndexWarmTimer = setTimeout(() => {
-    try {
-      startSessionSearchIndexWarmup({ source: "startup", listSessions: () => listAllSessions() });
-    } catch (error) {
-      console.error("[pi-web] session search index warmup unavailable:", error instanceof Error ? error.message : String(error));
-    }
-  }, 1500);
-  sessionSearchIndexWarmTimer.unref();
 
   // Non-blocking boot recovery for accepted steer/followUp receipts whose
   // previous runtime process exited before entering the transcript.
@@ -234,17 +265,15 @@ export function registerNodeInstrumentation(): void {
         console.error("[pi-web] prompt boot recovery failed:", error instanceof Error ? error.message : String(error));
       }
     })();
-  }, 1800);
+  }, 1500);
   promptBootRecoveryTimer.unref();
 
   // In production Next 16 answers SIGINT/SIGTERM with server.close() and waits
   // for every connection to end, without a timeout. SSE streams only end when
   // the client disconnects, so stop all registered supervisors & close streams here.
   const shutdownStreams = () => {
-    clearTimeout(authWarmTimer);
     clearTimeout(catalogWarmTimer);
     clearInterval(catalogKeepWarmInterval);
-    clearTimeout(sessionSearchIndexWarmTimer);
     clearTimeout(promptBootRecoveryTimer);
     logConnectionLifecycle("service_stop");
     void supervisors.stopAll();

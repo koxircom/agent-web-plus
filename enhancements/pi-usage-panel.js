@@ -1042,7 +1042,7 @@
           <div class="pi-enh-usage-sub-row pi-enh-usage-grid-col-right" style="justify-self:start;max-width:100%;">
             <label class="pi-enh-usage-filter-label">
               <span style="white-space:nowrap;flex-shrink:0;">筛选模型</span>
-              <select class="pi-enh-pro-select" data-usage-model-select style="max-width:320px;min-width:0;">${stats.allModels.map(([key, label]) => `<option value="${esc(key)}" ${model === key ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>
+              <select class="pi-enh-pro-select" data-usage-model-select style="max-width:320px;min-width:0;">${(!stats.allModels.some(([key]) => key === "all") ? `<option value="all" ${model === "all" ? "selected" : ""}>全部模型</option>` : "")}${stats.allModels.map(([key, label]) => `<option value="${esc(key)}" ${model === key ? "selected" : ""}>${esc(label)}</option>`).join("")}</select>
             </label>
           </div>
           ${engineBanner}

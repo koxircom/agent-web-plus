@@ -1,6 +1,11 @@
 "use client";
 
-import { Component, Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { Component, Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import {
+  invalidateGitDiffBundleCache,
+  readCachedGitDiffBundle,
+  writeCachedGitDiffBundle,
+} from "@/lib/modal-data-prefetch";
 import { listenForStackedDialogEscape } from "@/lib/stacked-dialog";
 import { GitDeliveryPanel } from "./GitDeliveryPanel";
 import {
@@ -57,9 +62,11 @@ function lineSideTag(side: DiffLineSide): string {
   return "上下文";
 }
 
+const EMPTY_FILE_ANNOTATIONS = new Map<string, DiffAnnotation[]>();
+
 interface DiffCodeStreamProps {
   file: GitDiffBundleFile;
-  annotationsByKey: Map<string, DiffAnnotation[]>;
+  annotationsByKey: ReadonlyMap<string, DiffAnnotation[]>;
   activeDraft: AnnotationDraft | null;
   editingAnnotationId: string | null;
   editingComment: string;
@@ -78,7 +85,7 @@ function annotationKey(filePath: string, side: DiffLineSide, lineNumber: number)
   return `${filePath}::${side}:${lineNumber}`;
 }
 
-function DiffCodeStream({
+const DiffCodeStream = memo(function DiffCodeStream({
   file,
   annotationsByKey,
   activeDraft,
@@ -301,7 +308,7 @@ function DiffCodeStream({
       })}
     </div>
   );
-}
+});
 
 class GitMultiDiffErrorBoundary extends Component<
   { onClose: () => void; children: ReactNode },
@@ -395,8 +402,22 @@ function GitMultiDiffModalInner({
   initialBundle = null,
   initialAnnotations = [],
 }: GitMultiDiffModalProps) {
-  const [scope, setScope] = useState<GitDiffBundleScope>(initialBundle?.scope ?? "working");
-  const [bundle, setBundle] = useState<GitDiffBundleResult | null>(initialBundle);
+  const [initialSeed] = useState(() => {
+    if (initialBundle) return { scope: initialBundle.scope, bundle: initialBundle };
+    const workingHit = cwd ? readCachedGitDiffBundle(cwd, "working") : null;
+    if (workingHit) {
+      if (workingHit.totalFiles === 0 && workingHit.aheadOfDefaultCount > 0 && workingHit.baseRef) {
+        const branchHit = readCachedGitDiffBundle(cwd, "branch");
+        if (branchHit) return { scope: "branch" as GitDiffBundleScope, bundle: branchHit };
+      }
+      return { scope: "working" as GitDiffBundleScope, bundle: workingHit };
+    }
+    return null;
+  });
+  const [scope, setScope] = useState<GitDiffBundleScope>(() => initialSeed?.scope ?? "working");
+  const [bundle, setBundle] = useState<GitDiffBundleResult | null>(() => initialSeed?.bundle ?? initialBundle);
+  const bundleRef = useRef<GitDiffBundleResult | null>(initialSeed?.bundle ?? initialBundle);
+  bundleRef.current = bundle;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [filterText, setFilterText] = useState("");
@@ -413,7 +434,13 @@ function GitMultiDiffModalInner({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
-    setLoading(true);
+    const cachedScopeHit = readCachedGitDiffBundle(cwd, targetScope);
+    if (cachedScopeHit && bundleRef.current?.scope !== targetScope) {
+      setBundle(cachedScopeHit);
+    }
+    if (!cachedScopeHit && (!bundleRef.current || bundleRef.current.scope !== targetScope)) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const params = new URLSearchParams({ cwd, scope: targetScope });
@@ -426,6 +453,7 @@ function GitMultiDiffModalInner({
         throw new Error(data.error || `加载多文件 Diff 失败 (${res.status})`);
       }
       if (data.bundle) {
+        writeCachedGitDiffBundle(cwd, targetScope, data.bundle);
         // When opening with a clean working tree on a branch ahead of main, switch smoothly to branch review.
         if (
           allowAutoBranchFallback &&
@@ -476,16 +504,39 @@ function GitMultiDiffModalInner({
     return listenForStackedDialogEscape(document, () => onCloseRef.current());
   }, [open]);
 
-  const annotationsByKey = useMemo(() => {
-    const map = new Map<string, DiffAnnotation[]>();
+  const annotationsByFileAndKey = useMemo(() => {
+    const byFile = new Map<string, Map<string, DiffAnnotation[]>>();
     for (const ann of annotations) {
+      let fileMap = byFile.get(ann.filePath);
+      if (!fileMap) {
+        fileMap = new Map<string, DiffAnnotation[]>();
+        byFile.set(ann.filePath, fileMap);
+      }
       const k = annotationKey(ann.filePath, ann.side, ann.lineNumber);
-      const list = map.get(k);
+      const list = fileMap.get(k);
       if (list) list.push(ann);
-      else map.set(k, [ann]);
+      else fileMap.set(k, [ann]);
     }
-    return map;
+    return byFile;
   }, [annotations]);
+
+  const editingAnnotationFilePath = useMemo(() => {
+    if (!editingAnnotationId) return null;
+    return annotations.find((ann) => ann.id === editingAnnotationId)?.filePath ?? null;
+  }, [annotations, editingAnnotationId]);
+
+  const handleDraftChange = useCallback((comment: string) => {
+    setActiveDraft((prev) => (prev ? { ...prev, comment } : prev));
+  }, []);
+
+  const handleCancelDraft = useCallback(() => {
+    setActiveDraft(null);
+  }, []);
+
+  const handleCancelEdit = useCallback(() => {
+    setEditingAnnotationId(null);
+    setEditingComment("");
+  }, []);
 
   const annotationCountByFile = useMemo(() => {
     const counts = new Map<string, number>();
@@ -908,12 +959,16 @@ function GitMultiDiffModalInner({
             {!loading && !error && filteredFiles.map((file) => {
               const collapsed = Boolean(collapsedFiles[file.filePath]);
               const meta = STATUS_META[file.status] ?? STATUS_META.modified;
+              const fileAnnotations = annotationsByFileAndKey.get(file.filePath) ?? EMPTY_FILE_ANNOTATIONS;
+              const fileDraft = activeDraft?.filePath === file.filePath ? activeDraft : null;
+              const fileHasEdit = editingAnnotationFilePath === file.filePath;
               return (
                 <div
                   key={file.filePath}
                   ref={(el) => {
                     cardRefs.current[file.filePath] = el;
                   }}
+                  className={styles.fileCard}
                   data-diff-file-card={file.filePath}
                   style={{
                     border: "1px solid var(--border)",
@@ -956,23 +1011,18 @@ function GitMultiDiffModalInner({
                   {!collapsed && (
                     <DiffCodeStream
                       file={file}
-                      annotationsByKey={annotationsByKey}
-                      activeDraft={activeDraft}
-                      editingAnnotationId={editingAnnotationId}
-                      editingComment={editingComment}
+                      annotationsByKey={fileAnnotations}
+                      activeDraft={fileDraft}
+                      editingAnnotationId={fileHasEdit ? editingAnnotationId : null}
+                      editingComment={fileHasEdit ? editingComment : ""}
                       onStartDraft={handleStartDraft}
-                      onDraftChange={(comment) =>
-                        setActiveDraft((prev) => (prev ? { ...prev, comment } : prev))
-                      }
+                      onDraftChange={handleDraftChange}
                       onSaveDraft={handleSaveDraft}
-                      onCancelDraft={() => setActiveDraft(null)}
+                      onCancelDraft={handleCancelDraft}
                       onStartEdit={handleStartEdit}
                       onEditChange={setEditingComment}
                       onSaveEdit={handleSaveEdit}
-                      onCancelEdit={() => {
-                        setEditingAnnotationId(null);
-                        setEditingComment("");
-                      }}
+                      onCancelEdit={handleCancelEdit}
                       onDeleteAnnotation={handleDeleteAnnotation}
                     />
                   )}
@@ -990,6 +1040,7 @@ function GitMultiDiffModalInner({
               gitFiles={gitFilesShim}
               refreshToken={refreshToken}
               onDeliveryComplete={() => {
+                invalidateGitDiffBundleCache(cwd);
                 onDeliveryComplete();
                 void loadBundle(scope, false);
               }}

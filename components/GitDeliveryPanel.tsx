@@ -4,6 +4,8 @@ import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, us
 import { createPortal } from "react-dom";
 import { useWebUserCapabilities } from "@/hooks/useWebUserCapabilities";
 import type { GitFileStatus } from "@/lib/git-types";
+import { prefetchGitDiffBundle } from "@/lib/modal-data-prefetch";
+import { preloadGitMultiDiffModal } from "./app-shell/AppShellDynamicPanels";
 import {
   resolveGitQuickAction,
   type GitDeliveryAction,
@@ -133,6 +135,12 @@ function GitDeliveryPanelInner({
   const [feedback, setFeedback] = useState<{ kind: "success" | "error"; text: string; url?: string | null } | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!drawerOpen || !onOpenDiffReview || !cwd) return;
+    void preloadGitMultiDiffModal().catch(() => {});
+    void prefetchGitDiffBundle(cwd, "working");
+  }, [cwd, drawerOpen, onOpenDiffReview]);
 
   const loadDeliveryStatus = useCallback(async () => {
     if (!cwd) return;

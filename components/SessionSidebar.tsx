@@ -115,6 +115,10 @@ const SessionShareModal = dynamic(
   { ssr: false },
 );
 import { setDraft } from "@/lib/draft-store";
+import {
+  prefetchDirectoryBrowse,
+  prefetchSessionHandoffPreview,
+} from "@/lib/modal-data-prefetch";
 import { selectSessionBatch, sessionMenuCall, SESSION_OPTIMISTIC_DELETE_EVENT, useSessionBatchState } from "@/lib/session-row-menu-actions";
 import { skillExpansionToCommand } from "@/lib/slash-display";
 import { missingCwdFromBody } from "@/lib/missing-cwd";
@@ -182,7 +186,7 @@ declare global {
   }
 }
 
-export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorerVisible = false, executionEngine = "pi", connectionId, serverPlatform: serverPlatformProp = null, codexProjects = [], codexProjectCatalogGeneration = null, codexProjectCatalogStatus = "idle", codexEnabled = false, acpEnabled: acpEnabledProp = true, onExecutionEngineChange, initialCwd, selectedSessionId, onSelectSession, onInsertSessionReference, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onFileEntryMoved, onFileEntryDeleted, onOpenTerminal, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, onFocusComposer, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, onProjectsChange, onDiscardPendingSession, startNewSessionRef, localSessions = EMPTY_LOCAL_SESSIONS }: SessionSidebarProps) {
+export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorerVisible = false, executionEngine = "pi", connectionId, serverPlatform: serverPlatformProp = null, codexProjects = [], codexProjectCatalogGeneration = null, codexProjectCatalogStatus = "idle", codexEnabled = false, acpEnabled: acpEnabledProp = true, onExecutionEngineChange, initialCwd, selectedSessionId, onSelectSession, onInsertSessionReference, onNewSession, initialSessionId, skipInitialProjectSelection, onInitialRestoreDone, refreshKey, onSessionDeleted, selectedCwd: selectedCwdProp, onCwdChange, onOpenFile, onFileEntryMoved, onFileEntryDeleted, onOpenTerminal, explorerRefreshKey, onExplorerRefresh, onAtMention, onAtMentions, onFocusComposer, onBackgroundTaskDone, onRunningSessionIdsChange, onSessionsChange, onProjectsChange, onDiscardPendingSession, onCloseSidebar, startNewSessionRef, localSessions = EMPTY_LOCAL_SESSIONS }: SessionSidebarProps) {
   const webUserCaps = useWebUserCapabilities();
   const compactSessionItems = useEnhancementPreference("session-item-compact");
   const workspaceHoverEnabled = useEnhancementPreference("workspace-picker-hover");
@@ -1478,6 +1482,20 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
     }
   }, [customPathValue, customPathValidating, executionEngine, connectionId, onFocusComposer]);
 
+  useEffect(() => {
+    if (!dropdownOpen) return;
+    void import("./DirectoryPicker").catch(() => {});
+    void prefetchDirectoryBrowse(customPathValue || selectedCwd || undefined, executionEngine, connectionId);
+  }, [dropdownOpen, customPathValue, selectedCwd, executionEngine, connectionId]);
+
+  useEffect(() => {
+    if (!openMenuSessionId) return;
+    void import("./SessionHandoffModal").catch(() => {});
+    void import("./NativeSessionTagsPopover").catch(() => {});
+    void import("./SharedSessionView").catch(() => {});
+    void prefetchSessionHandoffPreview(openMenuSessionId);
+  }, [openMenuSessionId]);
+
   const handleCustomPathClick = useCallback(() => {
     setCustomPathOpen(true);
     setCustomPathError(null);
@@ -1812,6 +1830,22 @@ export const SessionSidebar = memo(function SessionSidebar({ bootstrap, explorer
               }}
             />
             <SidebarListModeToggleButton listMode={listMode} onChangeMode={setListMode} />
+            {onCloseSidebar && (
+              <button
+                type="button"
+                onClick={onCloseSidebar}
+                className="ow-sidebar-action-btn"
+                data-sidebar-mobile-close="true"
+                title={t("sidebar.hide")}
+                aria-label={t("sidebar.hide")}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="2" />
+                  <line x1="9" y1="3" x2="9" y2="21" />
+                  <polyline points="15 15 12 12 15 9" />
+                </svg>
+              </button>
+            )}
           </div>} />
         </div>
         {batchModeError && <div role="alert" style={{ padding: "5px 10px", color: "#f87171", fontSize: 11, overflowWrap: "anywhere" }}>{batchModeError}</div>}

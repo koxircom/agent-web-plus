@@ -26,11 +26,18 @@ export async function GET(request: NextRequest) {
   const connectionId = rawConnectionId || undefined;
   if (connectionId && requested === "pi") return NextResponse.json({ error: "connectionId 仅支持 Codex" }, { status: 400 });
   const engine = connectionId ? "codex" : requested === "pi" || requested === "codex" || requested === "acp" ? requested : (await readExecutionEngineSettings()).defaultEngine;
+  const webUser = resolveRequestWebUser(request);
   if (engine === "codex" && !(await isNativeCodexPreferred(connectionId))) {
     const rawPath = url.searchParams.get("path");
     if (!rawPath || rawPath === "/") {
       const projects = await (await import("@/lib/execution-engines/codex-engine")).codexProjects(connectionId);
-      return Response.json(projectCodexDirectories(projects, "/"));
+      const visibleProjects = webUser?.role === "member"
+        ? projects.filter((p) => isCwdAllowedForUser(p.cwd, webUser))
+        : projects;
+      return Response.json(projectCodexDirectories(visibleProjects, "/"));
+    }
+    if (webUser?.role === "member" && !isCwdAllowedForUser(rawPath, webUser)) {
+      return NextResponse.json({ error: "当前账号无权浏览该目录" }, { status: 403 });
     }
     try {
       const { browseCodexDirectories } = await import("@/lib/execution-engines/codex-workspaces");
@@ -44,7 +51,6 @@ export async function GET(request: NextRequest) {
   }
   try {
     const requested = request.nextUrl.searchParams.get("path")?.trim();
-    const webUser = resolveRequestWebUser(request);
 
     if (webUser?.role === "member") {
       const whitelist = [...getMemberWhitelistRoots(webUser)];

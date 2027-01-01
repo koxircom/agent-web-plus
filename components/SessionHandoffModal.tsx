@@ -2,6 +2,11 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import {
+  invalidateSessionHandoffCache,
+  readCachedSessionHandoffPreview,
+  writeCachedSessionHandoffPreview,
+} from "@/lib/modal-data-prefetch";
 import { openStackedDialog } from "@/lib/stacked-dialog";
 import styles from "./SessionHandoffModal.module.css";
 
@@ -49,10 +54,21 @@ export const HANDOFF_SOURCE_EVENT = "pi-web:handoff-source-updated";
 export const HANDOFF_AUTOSEND_STORAGE_PREFIX = "pi-web:handoff-autosend:";
 
 const handoffSourceMemory = new Map<string, HandoffSourceMeta>();
+const MAX_HANDOFF_SOURCE_MEMORY = 128;
+
+function setBoundedHandoffMemory(sessionId: string, meta: HandoffSourceMeta): void {
+  if (handoffSourceMemory.has(sessionId)) handoffSourceMemory.delete(sessionId);
+  handoffSourceMemory.set(sessionId, meta);
+  while (handoffSourceMemory.size > MAX_HANDOFF_SOURCE_MEMORY) {
+    const oldest = handoffSourceMemory.keys().next().value;
+    if (oldest === undefined) break;
+    handoffSourceMemory.delete(oldest);
+  }
+}
 
 export function recordHandoffSourceMeta(sessionId: string, meta: HandoffSourceMeta): void {
   if (!sessionId || !meta.handoffFromSessionId) return;
-  handoffSourceMemory.set(sessionId, meta);
+  setBoundedHandoffMemory(sessionId, meta);
   if (typeof window !== "undefined") {
     try {
       window.sessionStorage.setItem(`${HANDOFF_SOURCE_STORAGE_PREFIX}${sessionId}`, JSON.stringify(meta));
@@ -80,7 +96,7 @@ export function readCachedHandoffSourceMeta(sessionId: string): HandoffSourceMet
               : parsed.handoffFromSessionId,
             ...(typeof parsed.focus === "string" ? { focus: parsed.focus } : {}),
           };
-          handoffSourceMemory.set(sessionId, normalized);
+          setBoundedHandoffMemory(sessionId, normalized);
           return normalized;
         }
       }
@@ -101,13 +117,16 @@ export function SessionHandoffModal({
 }: SessionHandoffModalProps) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const focusInputRef = useRef<HTMLInputElement>(null);
+  const [initialHandoffSeed] = useState(() =>
+    sessionId ? readCachedSessionHandoffPreview<HandoffPreviewSummary>(sessionId, initialFocus) : null,
+  );
   const [focus, setFocus] = useState(initialFocus);
   const [autoSend, setAutoSend] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(() => Boolean(open && sessionId && !initialHandoffSeed));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [preview, setPreview] = useState<HandoffPreviewSummary | null>(null);
-  const [handoffPrompt, setHandoffPrompt] = useState("");
+  const [preview, setPreview] = useState<HandoffPreviewSummary | null>(() => initialHandoffSeed?.preview ?? null);
+  const [handoffPrompt, setHandoffPrompt] = useState(() => initialHandoffSeed?.handoffPrompt ?? "");
   // 用户在预览里删掉的噪声条目（以文本为键），仅影响交接包，不改源会话。
   const [removedCompleted, setRemovedCompleted] = useState<string[]>([]);
   const [removedTodos, setRemovedTodos] = useState<string[]>([]);
@@ -130,7 +149,14 @@ export function SessionHandoffModal({
   useEffect(() => {
     if (!open || !sessionId) return;
     const controller = new AbortController();
-    setLoading(true);
+    const cached = readCachedSessionHandoffPreview<HandoffPreviewSummary>(sessionId, initialFocus);
+    if (cached) {
+      setPreview(cached.preview);
+      setHandoffPrompt(cached.handoffPrompt);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
     setError(null);
     const qs = initialFocus.trim() ? `?focus=${encodeURIComponent(initialFocus.trim())}` : "";
     void fetch(`/api/sessions/${encodeURIComponent(sessionId)}/handoff${qs}`, {
@@ -147,6 +173,10 @@ export function SessionHandoffModal({
         if (!res.ok || !data.ok || !data.preview) {
           throw new Error(data.error || `HTTP ${res.status}`);
         }
+        writeCachedSessionHandoffPreview(sessionId, initialFocus, {
+          preview: data.preview,
+          handoffPrompt: data.handoffPrompt || "",
+        });
         if (!controller.signal.aborted) {
           setPreview(data.preview);
           setHandoffPrompt(data.handoffPrompt || "");
@@ -176,6 +206,7 @@ export function SessionHandoffModal({
 
   const handleSubmit = async () => {
     if (submitting || !sessionId) return;
+    invalidateSessionHandoffCache(sessionId);
     setSubmitting(true);
     setError(null);
     try {

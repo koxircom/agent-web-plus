@@ -872,3 +872,53 @@ test("agent:<sessionId> preserves swarm_panel_open, durable AgentEvents, pending
   abort.abort();
   await sse.cancel();
 });
+
+test("a resumed agent channel replays a live pending extension_ui_request without a fresh snapshot", async () => {
+  const reg = getSharedMultiplexSequenceRegistry();
+  const channel = "agent:resume-pending-s1";
+  const seeded = reg.publish(channel, { type: "agent_start", sessionId: "resume-pending-s1" });
+
+  globalThis[TEST_HOOKS_SYMBOL] = {
+    coalesceMs: 0,
+    heartbeatMs: 60_000,
+    resolveAgentSession: async () => ({
+      isStreaming: false,
+      streamingMessage: undefined,
+      isAlive: () => true,
+      getPendingExtensionUiRequests: () => [
+        { type: "extension_ui_request", id: "ui-resume-pending", method: "custom", lines: [],
+          askUser: { toolCallId: "tool-1", question: "要执行哪些动作？", options: [{ title: "只读分析" }] } },
+      ],
+      onEvent() { return () => {}; },
+    }),
+  };
+
+  const abort = new AbortController();
+  const res = await getMultiplex(
+    new Request(`http://localhost/api/events/multiplex?channels=${encodeURIComponent(channel)}&afterSeq=${seeded.seq - 1}`, {
+      headers: { host: "localhost" },
+      signal: abort.signal,
+    }),
+  );
+  const sse = createSseReader(res);
+
+  const pendingUiEvt = await sse.nextMatching(
+    (f) => f.data.type === "event" && f.data.channel === channel
+      && f.data.data?.type === "extension_ui_request" && f.data.data?.id === "ui-resume-pending",
+  );
+  assert.ok(pendingUiEvt, "resumed subscriber still receives the pre-existing pending question");
+
+  let snapshotConnected = null;
+  try {
+    snapshotConnected = await sse.nextMatching(
+      (f) => f.data.type === "event" && f.data.channel === channel && f.data.data?.type === "connected",
+      300,
+    );
+  } catch {
+    snapshotConnected = null;
+  }
+  assert.equal(snapshotConnected, null, "the resume path does not send a fresh snapshot");
+
+  abort.abort();
+  await sse.cancel();
+});

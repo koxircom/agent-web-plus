@@ -1322,8 +1322,8 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
         {onExecutionEngineChange ? (
           <div className="chat-new-session-context-chip is-interactive" data-pi-composer-engine-picker="true">
             <ModelSelector
-              ariaLabel="切换执行器"
-              title={`${engineLabel} · 切换执行器`}
+              ariaLabel={locale === "en" ? "Switch executor" : "切换执行器"}
+              title={locale === "en" ? `${engineLabel} · Switch executor` : `${engineLabel} · 切换执行器`}
               options={engineOptions}
               value={{ provider: "agent", modelId: executionEngine }}
               selectedLabel={engineLabel}
@@ -1366,7 +1366,7 @@ export const ChatWindow = memo(function ChatWindow({ mobileNavigationOpen = fals
           onSelectProjectCwd && projectSelectorOptions.length > 0 ? (
             <div className="chat-new-session-context-chip is-interactive" title={newSessionCwd} data-pi-composer-project-picker="true">
               <ModelSelector
-                ariaLabel="切换项目"
+                ariaLabel={locale === "en" ? "Switch project" : "切换项目"}
                 title={newSessionCwd}
                 options={projectSelectorOptions}
                 value={{ provider: "workspace", modelId: newSessionCwd }}

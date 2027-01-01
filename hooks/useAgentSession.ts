@@ -1375,6 +1375,7 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
     scheduleEventStreamClose,
     waitForBashSettlement,
     reconcileAgentState,
+    settleAfterRuntimeCheck,
   } = useSessionReconciliation({
     sessionId: session?.id ?? null,
     sessionPending: isPendingLocalOnly,
@@ -1609,6 +1610,7 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
       setAgentRunning,
       setAgentPhase,
       reconcileAgentState,
+      settleAfterRuntimeCheck,
       setRetryInfo,
       stopRequestedRef,
       setIsCompacting,
@@ -1638,7 +1640,7 @@ export function useAgentSession(opts: UseAgentSessionOptions & { onSessionDelete
       recordNativeTaskTiming,
       syncLiveModel,
     });
-  }, [addNotice, cancelEventStreamGrace, executionEngine, handleExtensionUiRequest, loadSession, notifyPromptStage, observeNativeTaskStart, reconcileAgentState, recordNativeTaskTiming, rememberConsumedQueueRequest, scheduleEventStreamClose, scrollToBottom, settleUiStage, syncLiveModel]);
+  }, [addNotice, cancelEventStreamGrace, executionEngine, handleExtensionUiRequest, loadSession, notifyPromptStage, observeNativeTaskStart, reconcileAgentState, recordNativeTaskTiming, rememberConsumedQueueRequest, scheduleEventStreamClose, scrollToBottom, settleAfterRuntimeCheck, settleUiStage, syncLiveModel]);
   handleAgentEventRef.current = handleAgentEvent;
 
   const {

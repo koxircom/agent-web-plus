@@ -2,6 +2,7 @@ import fs from "fs";
 import { NextRequest, NextResponse } from "next/server";
 import { getAllowedFileRootsForRequest, isExistingFilePathAllowed, isFilePathAllowed, isWindowsAbsolutePath } from "@/lib/file-access";
 import { getGitStatus } from "@/lib/git-changes";
+import { authorizeCodexOrRemoteWorkspaceRequest } from "@/lib/codex-workspace-access";
 import { codexGitStatus, codexWorkspaceErrorStatus, resolveCodexWorkspaceConnectionId, shouldUseCodexWorkspace } from "@/lib/execution-engines/codex-files";
 
 export async function GET(request: NextRequest) {
@@ -17,6 +18,8 @@ export async function GET(request: NextRequest) {
     if (rawConnectionId !== null && !rawConnectionId.trim()) return NextResponse.json({ error: "connectionId 无效" }, { status: 400 });
     const connectionId = resolveCodexWorkspaceConnectionId(sessionId, rawConnectionId);
     if (await shouldUseCodexWorkspace(sessionId, requestedEngine, connectionId)) {
+      const denied = await authorizeCodexOrRemoteWorkspaceRequest(request, { targetPaths: [cwd], sessionId });
+      if (denied) return denied;
       return NextResponse.json(await codexGitStatus(cwd, connectionId || undefined, sessionId));
     }
 

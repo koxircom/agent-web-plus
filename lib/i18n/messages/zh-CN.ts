@@ -370,6 +370,7 @@ export const zhCNLocale: LocalePlugin = {
     "sidebar.recentWeek": "过去 7 天",
     "sidebar.recentEarlier": "更早",
     "sidebar.listRecent": "按时间排序",
+    "sidebar.listProjects": "按项目分组",
     "sidebar.noSessions": "未找到会话",
     "sidebar.catalogStale": "列表暂时无法刷新，已保留上次读取的会话。",
     "sidebar.catalogReadFailed": "暂时无法读取会话列表，请稍后重试。",

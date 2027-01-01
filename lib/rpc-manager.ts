@@ -92,6 +92,7 @@ import { resolveShellTools } from "./powershell-settings";
 import { CHAT_ONLY_RESOURCE_LOADER_OPTIONS, contextFilesSystemPrompt } from "./chat-only";
 import { createExactSystemPromptExtension } from "./exact-system-prompt";
 import { createPiWebBuiltinExtensions } from "./builtin-extensions";
+import { withYieldingExtensionServices } from "./extension-cache-warmer";
 import type { McpHost } from "./mcp-host";
 import { mcpPromptPreparation, type McpCommandCandidate } from "./mcp-command";
 import { createReadOnlyMcpPolicyExtension } from "./mcp-read-only-policy";
@@ -590,7 +591,11 @@ export async function startRpcSession(
         : undefined;
     const eventBus = createEventBus();
     const webPlugins = new WebPluginHost(eventBus);
-    const services = await createAgentSessionServices({
+    const services = await withYieldingExtensionServices(
+      sessionCwd,
+      agentDir,
+      { skip: chatOnly || Boolean(subagentResources && !subagentLoadsResources) },
+      () => createAgentSessionServices({
       cwd: sessionCwd,
       agentDir,
       settingsManager,
@@ -698,7 +703,8 @@ export async function startRpcSession(
             extensionsOverride: (base) => preferLinuxComposerRuntime(preferWindowsComposerRuntime(preferUserShellExtensions(preferPiWebSubagentExtension(base)), agentDir), agentDir),
           },
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
-    });
+    }),
+    );
     try {
       const startupIssues = collectStartupIssues({
         diagnostics: services.diagnostics,

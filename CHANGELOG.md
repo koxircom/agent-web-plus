@@ -3,6 +3,52 @@
 All notable changes to Agent Web Plus (AWP) are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and Semantic Versioning.
 
+## [1.53.53] - 2027-01-01
+
+### Fixed
+- 安全加固（多租户 RBAC 越权阻断）：在 /api/files、/api/file-index、/api/git/status、/api/git/diff、/api/worktrees、/api/cwd/browse、/api/cwd/validate、/api/default-cwd 与 /api/home 共 9 条路由中前置校验 member 角色会话归属与 Windows/POSIX 目录白名单，彻底封堵通过 ?engine=codex / connectionId / 远程 ACP 绕过目录沙箱及泄露管理员主目录的隐患。
+- 功能炸弹修复（HTTPS 与跨设备删除会话死锁）：修复会话删除前用量封存硬编码请求 http://<host>:30149/usage/refresh 在 HTTPS 站点触发浏览器 Mixed Content 拦截及远程客户端 127.0.0.1 拒绝连接导致新会话无法删除的问题，优先走同源 HTTPS POST /api/usage/ledger 一步封存校验，并仅在纯 HTTP 集中式模式下回退 :30149。
+- 运行时风暴根治（10 分钟僵尸 RpcSession 无限重启循环）：修复 /api/events/multiplex 与 lib/agent-event-stream.ts 建立 SSE 流后仅申请一次 90 秒存活租约却从未续租的缺陷，新增周期性 lease.renew() 心跳续租，彻底消除打开标签页每 10 分钟空闲误杀并重载 20+ 扩展与 MCP 工具的后台风暴。
+- 多用户隐私隔离（用量账本与协作锁脱敏）：GET/POST /api/usage/ledger 对 member 账号按可见会话实时过滤 sessions/buckets、剥离全局 ACP 统计并重算 totals（100% 通过账本强校验）；GET /api/collaboration 对非管理员脱敏他人占用会话标题与排队提示；清理 /api/provider-usage/query 路由策略方法错配。
+- 显性 UI 修复（用量统计“筛选模型”缺失“全部模型”选项）：修复 UsageDashboardTab.tsx 与 pi-usage-panel.js 模型下拉框直接渲染具体模型列表导致初始误显示首个具体模型且切换后无法切回全部模型的问题，补齐 <option value="all">全部模型</option>。
+- 持久化 Sidecar 稳定性与提速（MCP 并行握手与故障熔断）：lib/durable-parity-bridge.mjs 将 MCP 服务探测由串行改为 Promise.all 并行（保持确定性注册顺序），将启动握手超时收敛至 6 秒并新增 60 秒失败冷却熔断（手动强制重载可穿透），消除离线/未授权 OAuth MCP 反复超时刷屏。
+- 移动端/紧凑视口体验与长连接内存卫生：移动端侧边栏顶栏新增一键收起侧边栏按钮，右侧空文件面板新增“打开工作区终端 / 显示侧边栏”快捷入口，并为本地图片解析、会话交接记忆、PlantUML 授权与队列提交列表加上 LRU 容量上限与失败 Promise 自清理。
+
+## [1.53.52] - 2027-01-01
+
+### Fixed
+- 修复动态懒加载弹窗与设置子页（`AppShellDynamicPanels.tsx`、`AppShellModals.tsx`、`AppShellTopBar.tsx`、`SettingsPanel.tsx`、`SettingsSectionMeta.tsx`）在异步 Chunk 解析完成后由 `Dynamic*` 切换至 `Resolved*` 组件引用导致整窗卸载重挂载、冷启动切换「浏览器标签页 / 帮助」等菜单被强制跳回「常规」及丢失未保存状态的严重缺陷；封装恒定外层组件标识的 `createFastDynamicComponent`，兼顾已预热 0 帧直出与冷加载原地无缝挂载。
+- 修复「设置 › 已归档 › Codex」（`CodexArchivedPanel.tsx`、`app/api/execution-engines/connections/route.ts`、`lib/execution-engines/codex-engine.ts`）未识别内置原生 Codex（`native`）连接、误连历史离线测试桥接导致 HTTP 502 报错，以及 `codex:native:*` 会话分页切片与还原回执（`accepted` / `source`）校验缺失的问题。
+- 修复输入框 `+` 附件与模式菜单（`NativeComposerAddMenu.tsx`、`NativeComposerModeControls.tsx`）焦点在菜单外按 `Escape` 无法关闭、首次点击懒加载延迟，以及英文界面下硬编码中文文案的问题。
+- 修复容器冷启动预热与打开会话 SSE 重连并发初始化重型会话服务造成事件循环阻塞，以及 `lib/runtime-telemetry.ts` 5 分钟直方图滚动重置时漏重置累计 `jankCount` / `maxMs` 导致调试面板永久锁死 `问题：1 / 高负载` 的问题（`lib/extension-cache-warmer.ts`、`lib/runtime-telemetry.ts`、`lib/rpc-manager.ts`、`lib/model-runtime.ts`、`lib/execution-engines/codex-pi-shared-models.ts`、`lib/pi-models-loader.ts`、`lib/skills-service.ts`、`instrumentation-node.ts`）：新增 `withYieldingExtensionServices` 对多模块 TypeScript 扩展子模块分片预热 `/tmp/jiti` 与 `extensionCache`（冷启动 `stallCount = 0`），Codex 共享模型目录切换轻量 `ModelRuntime.create({ refreshOnCreate: false })`（耗时 `2548ms -> 46ms`），并在 5 分钟窗口滚动与零阻塞冷启动收尾时同步重置亚秒级 `jankCount` 窗口，保留真实 `>=2s` 阻塞记录。
+- 修复侧边栏会话排序/分组切换按钮（`SessionSidebarItemHelpers.tsx`）在两种模式下提示恒为「按时间排序」的误导文案、英文（`en`）界面下设置侧栏与主工作台多处中英混排漏翻、左下角账号胶囊与设置齿轮 1px 负边距重叠（`app/globals.css`），以及右侧面板收起后内联 `SwarmPanel` 仍保持 `open={true}` 后台轮询的问题（`AppShell.tsx`）。
+
+## [1.53.51] - 2027-01-01
+
+### Changed
+- 后端热点接口与启动保活提速：/api/skills 跳过扩展/主题冷加载（冷耗时 ~2.9s 降至 ~44ms，保活命中 <5ms）并纳入启动及 210s 保活预热；/api/auth/providers 与 ModelRuntime 在磁盘指纹未变时扩展 24h SWR 窗口并加入定时保活；/api/lsp-policy 与 /api/codex-update 新增二进制 stat(ino/size/mtime) 内存版本缓存与单飞去重，常规页优先 localOnly=1 秒显本地版本；Swarm 看板列表（/api/swarm）新增按文件 stat 指纹的内存摘要缓存，避免重复解析大体积历史 JSON。
+- 全量设置标签与特殊弹窗零瀑布流秒开：新增 lib/modal-data-prefetch.ts 并扩展 lib/settings-tab-prefetch.ts，覆盖全部设置分页（常规/模型/技能/子代理/插件/MCP/执行引擎/协作接力/已归档/用量统计）与特殊弹窗（Git 多文件 Diff、代码快照回滚、会话接力移交、工作区目录选择器）的触发器悬停预取及首帧同步缓存直出（0 骨架闪烁）。
+- 弹窗拆包与主线程渲染减负：将 GitMultiDiffModal 从首屏主包拆分为按需动态加载并恢复 AppShellModals / AppShellTopBar 预加载组件 0 帧直出（getResolved*）；为 GitMultiDiffModal 的 DiffCodeStream 增加文件级 React.memo 隔离与 .fileCard content-visibility: auto 离屏跳过排版；将 ModelSelector 模型过滤与配额锁匹配从 O(N²) 降为 O(N) 预索引查表。
+
+## [1.53.50] - 2027-01-01
+
+### Fixed
+- 消除用量统计 Worker 冷启动加载完整扩展运行时触发外部 MCP 连接超时（11.4s -> ~50ms）：`lib/usage-pricing.ts` 改用轻量 `ModelRuntime.create(getAgentDir())` 读取内置 `openai-codex` 与 `models.json` 费率，不再拉起 `mcp-bridge`。
+- 用量账本 HTTP 载荷瘦身 90% 与内存字节缓存（10.94MB -> 1.16MB / ~192KB gzip，热请求 1457ms -> <5ms）：`lib/usage-ledger-worker-entry.ts` 对超过 3 天的历史分桶裁剪仅 `24h` 窗口所需的逐消息 `timeline` 明细（不改动磁盘账本与任何汇总口径），拆分 GET/POST 独立单飞队列消除全量扫描阻塞读取，并在 `lib/usage-ledger-service.ts` 与 `instrumentation-node.ts` 增加 `statToken` 解析缓存及启动后台预热。
+- 账本校验 `usageLedgerCore.validate` 提速 ~30x（568ms -> ~2-15ms）：预计算北京时间自然日 UTC 毫秒区间替代逐条 `timeline` 构造 `Date().toISOString()`。
+- 全量/后台账本生成增量加速（避免每次重扫 1.5GB+ 未变更 `.jsonl` 会话文件与重复解析 90MB+ 状态文件）：`bin/usage-guard/generate-usage-ledger.js` 对已封存 `complete=true` 且 `size/mtimeMs` 未变的会话按文件头快速跳过并累加 `fileAudit`，状态采用 Copy-On-Write 与增量 `patchLedgerForSessions` 局部更新。
+- 前端用量统计秒开架构（0ms Loading 白屏）：新增 `lib/usage-ledger-client-cache.ts` 提供模块级内存快照单例、`AppShell` 空闲预取、设置入口悬浮预加载、异步非阻塞 `sessionStorage` 持久化（修复原先 >10MB 触发 `QuotaExceededError` 导致每次重拉的问题），并在 `SettingsPanel` 内同步挂载 `UsageDashboardTab` 实现点开即显。
+
+## [1.53.49] - 2026-12-31
+
+### Fixed
+- **会话有待答问题（ask_user）却不自动弹出问答面板**：待答请求属于「当前状态」而非历史事件，只有在订阅建立前刚好被缓冲的事件才会重放。切换/重新打开会话、事件流重连或以 `afterSeq` 续订时，服务端不再下发仍挂起的请求，前端兜底的 `?interactions=1` 读取又可能因事件流版本号变化被作废，于是问题一直挂在那里等回答、界面却什么都不显示。现改为：任何订阅（新建快照、续订、legacy SSE、batch 快照）都会重放当前仍挂起的阻塞式交互请求，并按 id 去重。
+
+## [1.53.48] - 2026-12-30
+
+### Fixed
+- **任务已结束但界面仍显示「运行中」十余秒**：Pi 引擎下 `agent_settled` / `prompt_done` 到达后，界面结束运行态必须等一次 `GET /api/agent/:id`（内部走会话 `get_state` RPC）返回；该读取在回合收尾、代理或服务端负载下变慢时，侧栏早已判定完成并播放完成提示音，主界面却一直停在「运行中」直到读取返回（实测慢响应下滞后约 12 秒）。现改为先用权威运行时快照（`/api/agent/running`，与侧栏完成信号同源、不经 `get_state` RPC，3 秒超时）判定：空闲则立即结束运行态并刷新会话，仍忙、无法判定或仍有提交在途时回退到原有完整状态校验，不会提前结束新任务。
+
 ## [1.53.47] - 2026-12-30
 
 ### Fixed

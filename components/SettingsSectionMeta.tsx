@@ -2,22 +2,59 @@
 
 import type { SettingsSection } from "@/lib/settings-navigation";
 import {
+  prefetchAgentsTabData,
+  prefetchArchivedTabData,
+  prefetchCollaborationTabData,
+  prefetchExecutionEngineTabData,
+  prefetchGeneralTabData,
+  prefetchMcpTabData,
   prefetchModelsTabData,
   prefetchPluginsTabData,
   prefetchSkillsTabData,
 } from "@/lib/settings-tab-prefetch";
+import { prefetchUsageLedgerSnapshot } from "@/lib/usage-ledger-client-cache";
 import { preloadSettingsPanel } from "./app-shell/AppShellDynamicPanels";
 
-export const loadModelsConfig = () => import("./ModelsConfig").then((module) => module.ModelsConfig);
-export const loadSkillsConfig = () => import("./SkillsConfig").then((module) => module.SkillsConfig);
-export const loadAgentsConfig = () => import("./AgentsConfig").then((module) => module.AgentsConfig);
-export const loadPluginsConfig = () => import("./PluginsConfig").then((module) => module.PluginsConfig);
-export const loadMcpConfig = () => import("./McpConfig").then((module) => module.McpConfig);
-export const loadExecutionEngineSettings = () => import("./ExecutionEngineSettings").then((module) => module.ExecutionEngineSettings);
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const resolvedSections: Partial<Record<SettingsSection, any>> = {};
+let modelsPromise: Promise<typeof import("./ModelsConfig").ModelsConfig> | null = null;
+let skillsPromise: Promise<typeof import("./SkillsConfig").SkillsConfig> | null = null;
+let agentsPromise: Promise<typeof import("./AgentsConfig").AgentsConfig> | null = null;
+let pluginsPromise: Promise<typeof import("./PluginsConfig").PluginsConfig> | null = null;
+let mcpPromise: Promise<typeof import("./McpConfig").McpConfig> | null = null;
+let enginePromise: Promise<typeof import("./ExecutionEngineSettings").ExecutionEngineSettings> | null = null;
+let collabPromise: Promise<typeof import("./CollaborationSettings").CollaborationSettings> | null = null;
+let learningPromise: Promise<typeof import("./LearningSettings").LearningSettings> | null = null;
+let enhancementsPromise: Promise<typeof import("./settings/EnhancementsSettingsTab").EnhancementsSettingsTab> | null = null;
+let archivedPromise: Promise<typeof import("./settings/PiArchivedSessionsTab").PiArchivedSessionsTab> | null = null;
+let usagePromise: Promise<typeof import("./settings/UsageDashboardTab").UsageDashboardTab> | null = null;
+
+export const loadModelsConfig = () => (modelsPromise ??= import("./ModelsConfig").then((module) => (resolvedSections.models = module.ModelsConfig)));
+export const loadSkillsConfig = () => (skillsPromise ??= import("./SkillsConfig").then((module) => (resolvedSections.skills = module.SkillsConfig)));
+export const loadAgentsConfig = () => (agentsPromise ??= import("./AgentsConfig").then((module) => (resolvedSections.agents = module.AgentsConfig)));
+export const loadPluginsConfig = () => (pluginsPromise ??= import("./PluginsConfig").then((module) => (resolvedSections.plugins = module.PluginsConfig)));
+export const loadMcpConfig = () => (mcpPromise ??= import("./McpConfig").then((module) => (resolvedSections.mcp = module.McpConfig)));
+export const loadExecutionEngineSettings = () => (enginePromise ??= import("./ExecutionEngineSettings").then((module) => (resolvedSections["execution-engine"] = module.ExecutionEngineSettings)));
 export const loadCollaborationSettings = () => import("./CollaborationSettings").then((module) => module.CollaborationSettings);
-export const loadLearningSettings = () => import("./LearningSettings").then((module) => module.LearningSettings);
+export const warmCollaborationSettings = () => (collabPromise ??= loadCollaborationSettings().then((comp) => (resolvedSections.collaboration = comp)));
+export const loadLearningSettings = () => (learningPromise ??= import("./LearningSettings").then((module) => (resolvedSections.learning = module.LearningSettings)));
 export const loadUsersSettings = () => import("./settings/UsersSettingsPanel").then((module) => module.UsersSettingsPanel);
 export const loadLspPolicySection = () => import("./settings/LspPolicySection").then((module) => module.LspPolicySection);
+export const loadOmpCapabilitiesSection = () => import("./settings/OmpCapabilitiesSection").then((module) => module.OmpCapabilitiesSection);
+export const loadEnhancementsSettingsTab = () => (enhancementsPromise ??= import("./settings/EnhancementsSettingsTab").then((module) => (resolvedSections.enhancements = module.EnhancementsSettingsTab)));
+export const loadPiArchivedSessionsTab = () => (archivedPromise ??= import("./settings/PiArchivedSessionsTab").then((module) => (resolvedSections.archived = module.PiArchivedSessionsTab)));
+export const loadUsageDashboardTab = () => (usagePromise ??= import("./settings/UsageDashboardTab").then((module) => (resolvedSections.usage = module.UsageDashboardTab)));
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export function getResolvedSettingsSectionComponent<T = any>(section: SettingsSection): T | null {
+  void collabPromise;
+  return (resolvedSections[section] as T | undefined) ?? null;
+}
+
+export function getResolvedSettingsSection<T>(section: SettingsSection, fallback: T): T {
+  void collabPromise;
+  return (resolvedSections[section] as T | undefined) ?? fallback;
+}
 
 const sectionLoaders = {
   models: loadModelsConfig,
@@ -26,18 +63,35 @@ const sectionLoaders = {
   plugins: loadPluginsConfig,
   mcp: loadMcpConfig,
   "execution-engine": loadExecutionEngineSettings,
-  collaboration: loadCollaborationSettings,
+  collaboration: warmCollaborationSettings,
   learning: loadLearningSettings,
+  enhancements: loadEnhancementsSettingsTab,
+  archived: loadPiArchivedSessionsTab,
+  usage: loadUsageDashboardTab,
 };
 
-export function preloadSettingsSection(section: SettingsSection, cwd?: string | null, prefetchData = false) {
+export function preloadSettingsSection(
+  section: SettingsSection,
+  cwd?: string | null,
+  prefetchData = false,
+  isMember = false,
+) {
   const loader = sectionLoaders[section as keyof typeof sectionLoaders];
   void preloadSettingsPanel().catch(() => {});
   if (loader) void loader().catch(() => {});
+  if (section === "usage") {
+    prefetchUsageLedgerSnapshot();
+  }
   if (!prefetchData) return;
-  if (section === "models") prefetchModelsTabData(cwd);
+  if (section === "general") prefetchGeneralTabData(cwd, !isMember);
+  else if (section === "models") prefetchModelsTabData(cwd);
   else if (section === "plugins") prefetchPluginsTabData(cwd);
   else if (section === "skills") prefetchSkillsTabData(cwd);
+  else if (section === "agents") prefetchAgentsTabData(cwd);
+  else if (section === "mcp") prefetchMcpTabData(cwd);
+  else if (section === "execution-engine") prefetchExecutionEngineTabData();
+  else if (section === "collaboration") prefetchCollaborationTabData();
+  else if (section === "archived") prefetchArchivedTabData(isMember);
 }
 
 export function SettingsSectionIcon({ section, size = 16, strokeWidth = 1.8 }: { section: SettingsSection; size?: number; strokeWidth?: number }) {

@@ -2,6 +2,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import usageLedgerCore from "@/enhancements/usage-ledger-core";
+import {
+  commitUsageLedgerSnapshot,
+  fetchUsageLedgerSnapshot,
+  prefetchUsageLedgerSnapshot,
+  readInitialUsageSnapshot,
+  subscribeUsageLedgerSnapshot,
+  USAGE_LEDGER_CLIENT_FRESH_MS,
+  USAGE_LEDGER_SNAPSHOT_TIMEOUT_MS,
+} from "@/lib/usage-ledger-client-cache";
 import styles from "./UsageDashboardTab.module.css";
 
 interface Props {
@@ -123,11 +132,9 @@ interface UsageLedgerSnapshot {
 }
 
 const FILTER_STORAGE_KEY = "pi-enh-usage-filters";
-const LEDGER_CACHE_KEY = "pi-enh-usage-ledger-cache";
-const MODE_CACHE_KEY = "pi-enh-usage-ledger-mode";
-const SNAPSHOT_TIMEOUT_MS = 15000;
+const SNAPSHOT_TIMEOUT_MS = USAGE_LEDGER_SNAPSHOT_TIMEOUT_MS;
 const RESCAN_TIMEOUT_MS = 40000;
-const AUTO_REFRESH_INTERVAL_MS = 15000;
+const AUTO_REFRESH_INTERVAL_MS = USAGE_LEDGER_CLIENT_FRESH_MS;
 const ENGINE_POLL_INTERVAL_MS = 2000;
 
 const VALID_TIME_RANGES = new Set<TimeRange>(["today", "yesterday", "24h", "7d", "30d", "all", "custom"]);
@@ -219,68 +226,6 @@ function formatLocalDateTime(value: string | undefined): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
-function validateAndNormalizeLedger(raw: unknown): UsageLedgerSnapshot {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error("账本快照格式或版本无效");
-  }
-  const ledger = raw as UsageLedgerSnapshot;
-  if (ledger.version !== 2 || !Array.isArray(ledger.buckets)) {
-    throw new Error("账本快照格式或版本无效");
-  }
-  try {
-    usageLedgerCore.validate(ledger);
-  } catch (valErr) {
-    const msg = valErr instanceof Error ? valErr.message : String(valErr);
-    if (msg.includes("Snapshot mismatch: costNano") || msg.includes("Snapshot mismatch: unpricedTokens")) {
-      const agg = usageLedgerCore.aggregate(ledger) as unknown as AggregatedStats;
-      if (!agg || !ledger.totals) throw valErr;
-      ledger.totals.costNano = agg.costNano;
-      ledger.totals.unpricedTokens = agg.unpricedTokens;
-      usageLedgerCore.validate(ledger);
-    } else {
-      throw valErr;
-    }
-  }
-  return ledger;
-}
-
-function readCachedLedger(): { ledger: UsageLedgerSnapshot | null; mode: string | null } {
-  let mode: string | null = null;
-  const storages: Storage[] = [];
-  try { if (window.sessionStorage) storages.push(window.sessionStorage); } catch {}
-  try { if (window.localStorage && !storages.includes(window.localStorage)) storages.push(window.localStorage); } catch {}
-
-  for (const storage of storages) {
-    try {
-      const m = storage.getItem(MODE_CACHE_KEY);
-      if (m === "native-local" || m === "legacy-central") mode = m;
-      const cached = storage.getItem(LEDGER_CACHE_KEY);
-      if (cached) {
-        const validated = validateAndNormalizeLedger(JSON.parse(cached));
-        return { ledger: validated, mode };
-      }
-    } catch {
-      try { storage.removeItem(LEDGER_CACHE_KEY); } catch {}
-    }
-  }
-  return { ledger: null, mode };
-}
-
-function persistCachedLedger(ledger: UsageLedgerSnapshot, mode: string | null): void {
-  const storages: Storage[] = [];
-  try { if (window.sessionStorage) storages.push(window.sessionStorage); } catch {}
-  try { if (window.localStorage && !storages.includes(window.localStorage)) storages.push(window.localStorage); } catch {}
-  for (const storage of storages) {
-    try {
-      storage.setItem(LEDGER_CACHE_KEY, JSON.stringify(ledger));
-      if (mode === "native-local" || mode === "legacy-central") {
-        storage.setItem(MODE_CACHE_KEY, mode);
-      }
-      break;
-    } catch {}
-  }
-}
-
 function readSavedFilters(): {
   timeRange: TimeRange;
   role: RoleFilter;
@@ -324,15 +269,14 @@ export function UsageDashboardTab({ active = true, onClose }: Props) {
     endDate: "",
   }), []);
 
-  const [ledger, setLedger] = useState<UsageLedgerSnapshot | null>(() => {
-    if (typeof window === "undefined") return null;
-    return readCachedLedger().ledger;
-  });
-  const [usageMode, setUsageMode] = useState<string | null>(() => {
-    if (typeof window === "undefined") return null;
-    return readCachedLedger().mode;
-  });
-  const [loading, setLoading] = useState(() => ledger === null);
+  const initialCached = useMemo(
+    () => (typeof window !== "undefined" ? readInitialUsageSnapshot<UsageLedgerSnapshot>() : null),
+    [],
+  );
+
+  const [ledger, setLedger] = useState<UsageLedgerSnapshot | null>(() => initialCached?.ledger ?? null);
+  const [usageMode, setUsageMode] = useState<string | null>(() => initialCached?.mode ?? null);
+  const [loading, setLoading] = useState(() => (initialCached?.ledger ?? null) === null);
   const [rescanning, setRescanning] = useState(false);
   const [errorText, setErrorText] = useState<string | null>(null);
   const [refreshStatus, setRefreshStatus] = useState<string>("");
@@ -347,7 +291,7 @@ export function UsageDashboardTab({ active = true, onClose }: Props) {
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
   const dropdownRef = useRef<HTMLDivElement | null>(null);
-  const lastAutoRefreshAtRef = useRef<number>(0);
+  const lastAutoRefreshAtRef = useRef<number>(initialCached?.fetchedAt ?? 0);
 
   useEffect(() => {
     try {
@@ -378,42 +322,32 @@ export function UsageDashboardTab({ active = true, onClose }: Props) {
     };
   }, [moreMenuOpen]);
 
-  const fetchSnapshot = useCallback(async (signal?: AbortSignal): Promise<UsageLedgerSnapshot> => {
-    const controller = typeof AbortController === "function" ? new AbortController() : null;
-    const onParentAbort = () => controller?.abort();
-    signal?.addEventListener("abort", onParentAbort, { once: true });
-    const timer = window.setTimeout(() => controller?.abort(), SNAPSHOT_TIMEOUT_MS);
-    try {
-      const response = await fetch(`/api/usage/ledger?usageSnapshot=${Date.now()}`, {
-        cache: "no-store",
-        signal: controller?.signal,
-      });
-      const text = (await response.text()).trimStart();
-      let body: Record<string, unknown> | null = null;
-      try {
-        body = text ? (JSON.parse(text) as Record<string, unknown>) : null;
-      } catch {}
-      if (!response.ok) {
-        throw new Error(typeof body?.error === "string" ? body.error : `账本快照请求失败: HTTP ${response.status}`);
-      }
-      const rawLedger = body?.ledger && typeof body.ledger === "object" ? body.ledger : body;
-      const validated = validateAndNormalizeLedger(rawLedger);
-      const modeHeader = response.headers?.get?.("X-Pi-Usage-Mode") || response.headers?.get?.("x-pi-usage-mode");
-      const nextMode = modeHeader === "native-local" || modeHeader === "legacy-central" ? modeHeader : usageMode;
-      if (nextMode) setUsageMode(nextMode);
-      persistCachedLedger(validated, nextMode);
-      lastAutoRefreshAtRef.current = Date.now();
-      return validated;
-    } catch (err) {
-      if (controller?.signal.aborted && !signal?.aborted) {
-        throw new Error("用量快照请求超时，请重试");
-      }
-      throw err;
-    } finally {
-      window.clearTimeout(timer);
-      signal?.removeEventListener("abort", onParentAbort);
+  useEffect(() => {
+    return subscribeUsageLedgerSnapshot((record) => {
+      setLedger(record.ledger as unknown as UsageLedgerSnapshot);
+      if (record.mode) setUsageMode(record.mode);
+      lastAutoRefreshAtRef.current = record.fetchedAt;
+      setLoading(false);
+      setErrorText(null);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!ledger) {
+      prefetchUsageLedgerSnapshot();
     }
-  }, [usageMode]);
+  }, [ledger]);
+
+  const fetchSnapshot = useCallback(async (signal?: AbortSignal, force = false): Promise<UsageLedgerSnapshot> => {
+    const record = await fetchUsageLedgerSnapshot<UsageLedgerSnapshot>({
+      force,
+      signal,
+      timeoutMs: SNAPSHOT_TIMEOUT_MS,
+    });
+    if (record.mode) setUsageMode(record.mode);
+    lastAutoRefreshAtRef.current = record.fetchedAt;
+    return record.ledger;
+  }, []);
 
   useEffect(() => {
     if (!active) return;
@@ -437,7 +371,7 @@ export function UsageDashboardTab({ active = true, onClose }: Props) {
         });
     } else if (now - lastAutoRefreshAtRef.current > AUTO_REFRESH_INTERVAL_MS) {
       lastAutoRefreshAtRef.current = now;
-      void fetchSnapshot(controller?.signal)
+      void fetchSnapshot(controller?.signal, true)
         .then((fresh) => {
           if (controller?.signal.aborted) return;
           setLedger(fresh);
@@ -455,7 +389,7 @@ export function UsageDashboardTab({ active = true, onClose }: Props) {
     if (!active || enginePollState !== "loading") return;
     let cancelled = false;
     const timer = window.setInterval(() => {
-      void fetchSnapshot()
+      void fetchSnapshot(undefined, true)
         .then((fresh) => {
           if (!cancelled) setLedger(fresh);
         })
@@ -490,12 +424,13 @@ export function UsageDashboardTab({ active = true, onClose }: Props) {
         throw new Error(typeof body?.error === "string" ? body.error : `全量刷新失败: HTTP ${response.status}`);
       }
       const rawLedger = body?.ledger && typeof body.ledger === "object" ? body.ledger : body;
-      const fresh = validateAndNormalizeLedger(rawLedger);
       const modeHeader = response.headers?.get?.("X-Pi-Usage-Mode") || response.headers?.get?.("x-pi-usage-mode");
-      const nextMode = modeHeader === "native-local" || modeHeader === "legacy-central" ? modeHeader : usageMode;
+      const committed = commitUsageLedgerSnapshot<UsageLedgerSnapshot>(rawLedger, modeHeader);
+      const fresh = committed.ledger;
+      const nextMode = committed.mode ?? usageMode;
       if (nextMode) setUsageMode(nextMode);
-      persistCachedLedger(fresh, nextMode);
       setLedger(fresh);
+      lastAutoRefreshAtRef.current = committed.fetchedAt;
       const d = new Date();
       const pad = (n: number) => String(n).padStart(2, "0");
       const timeStr = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
@@ -812,6 +747,9 @@ export function UsageDashboardTab({ active = true, onClose }: Props) {
                 value={model}
                 onChange={(e) => setModel(e.target.value)}
               >
+                {!stats.allModels.some(([key]) => key === "all") && (
+                  <option value="all">全部模型</option>
+                )}
                 {stats.allModels.map(([key, label]) => (
                   <option key={key} value={key}>
                     {label}

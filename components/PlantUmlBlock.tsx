@@ -15,9 +15,16 @@ import { DiagramZoomDialog, PreviewFrame, PreviewToggleButton } from "./DiagramP
  * source nobody approved.
  */
 const approvedSources = new Set<string>();
+const MAX_APPROVED_PLANTUML_SOURCES = 128;
 
 export function approvePlantUmlSource(code: string): void {
+  if (approvedSources.has(code)) approvedSources.delete(code);
   approvedSources.add(code);
+  while (approvedSources.size > MAX_APPROVED_PLANTUML_SOURCES) {
+    const oldest = approvedSources.values().next().value;
+    if (oldest === undefined) break;
+    approvedSources.delete(oldest);
+  }
 }
 
 export type PlantUmlResult =
